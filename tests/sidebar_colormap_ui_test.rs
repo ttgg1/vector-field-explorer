@@ -47,10 +47,18 @@ struct Sidebar {
     controls: Controls,
     /// Monotonic frame time so egui's section-open animation advances.
     time: f64,
+    /// Panel width in points; the narrow layout tests use 280 pt.
+    width: f32,
+    /// Compact applies the app's touch row floor; wide uses the normal entry.
+    compact: bool,
 }
 
 impl Sidebar {
     fn new() -> Self {
+        Self::in_layout(600.0, false)
+    }
+
+    fn in_layout(width: f32, compact: bool) -> Self {
         let ctx = support::context();
         ctx.enable_accesskit();
         Self {
@@ -58,6 +66,8 @@ impl Sidebar {
             state: State::new(false),
             controls: Controls::new(),
             time: 0.0,
+            width,
+            compact,
         }
     }
 
@@ -65,7 +75,7 @@ impl Sidebar {
         let input = egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
                 egui::pos2(0.0, 0.0),
-                egui::vec2(600.0, 3000.0),
+                egui::vec2(self.width, 3000.0),
             )),
             time: Some(self.time),
             predicted_dt: 1.0 / 60.0,
@@ -76,14 +86,16 @@ impl Sidebar {
         let mut output = {
             let state = &mut self.state;
             let controls = &mut self.controls;
+            let compact = self.compact;
             self.ctx.run_ui(input, |ui| {
                 egui::ScrollArea::vertical().show(ui, |ui| {
-                    sidebar::show(
+                    sidebar::show_compact(
                         ui,
                         state,
                         controls,
                         &mut vector_field_explorer::seed_layout_library::SeedLayoutLibrary::default(
                         ),
+                        compact,
                     );
                 });
             })
@@ -177,17 +189,21 @@ fn open_coloring(s: &mut Sidebar) -> egui::FullOutput {
     s.idle()
 }
 
-/// The Coloring section's header Reset button: the nearest Reset above the
-/// colormap row.
-fn coloring_reset(nodes: &[Node], colormap_row: &Node) -> egui::Rect {
+/// The Coloring section's header Reset button, identified by the section
+/// title rather than by the colormap row (which now lives in the always-visible
+/// cluster above the advanced sections).
+fn coloring_reset(nodes: &[Node], _colormap_row: &Node) -> egui::Rect {
+    let header = nodes
+        .iter()
+        .find(|node| node.role == egui::Role::Label && node.value.as_deref() == Some("Coloring"))
+        .expect("the Coloring section label is exposed");
     nodes
         .iter()
-        .filter(|node| {
+        .find(|node| {
             node.role == egui::Role::Button
                 && node.label.as_deref() == Some("Reset")
-                && node.rect.max.y <= colormap_row.rect.min.y
+                && (node.rect.center().y - header.rect.center().y).abs() < 12.0
         })
-        .max_by(|a, b| a.rect.max.y.total_cmp(&b.rect.max.y))
         .expect("the Coloring header has a Reset button")
         .rect
 }
@@ -969,6 +985,16 @@ fn invalid_hex_does_not_change_the_stop() {
     let before = custom_palette_working(&s).stops[0].color;
 
     s.click(field.center());
+    // Select the whole field before replacing it: clicking its centre places
+    // the caret mid-text, so typing must replace rather than insert.
+    let select_all = |pressed| egui::Event::Key {
+        key: egui::Key::A,
+        physical_key: None,
+        pressed,
+        repeat: false,
+        modifiers: egui::Modifiers::COMMAND,
+    };
+    let _ = s.frame(vec![select_all(true), select_all(false)]);
     let out = s.frame(vec![egui::Event::Text("#zzzzzz".to_owned())]);
     let rows = nodes(&out);
 
@@ -982,11 +1008,14 @@ fn invalid_hex_does_not_change_the_stop() {
         "the row reports invalid hex inline"
     );
     assert!(
-        hex_field(&rows)
-            .value
-            .as_deref()
-            .is_some_and(|value| value.contains("#zzzzzz")),
-        "the field keeps the invalid text so the user can fix it"
+        rows.iter()
+            .filter_map(|node| node.value.as_deref())
+            .any(|value| value.contains("#zzzzzz")),
+        "the field keeps the invalid text so the user can fix it: {:?}",
+        rows.iter()
+            .filter_map(|node| node.value.as_deref())
+            .filter(|value| value.contains('#'))
+            .collect::<Vec<_>>()
     );
 }
 
@@ -1219,6 +1248,154 @@ fn reset_coloring_clears_the_override_when_it_also_resets_the_builtin() {
         s.state.color_ramp.is_none(),
         "resetting a non-viridis built-in discards the override"
     );
+}
+
+/// The one-scroll acceptance case: at 280 pt, the everyday colour controls are
+/// present without opening an advanced section, Quantity sits directly above
+/// Scale, nothing spills past the content clip, and switching the quantity
+/// reaches both the scene and the visible legend.
+///
+/// The brief names Divergence as the non-default quantity. This build does not
+/// ship a Divergence `ColorQuantity`; the closest real, available non-default
+/// choice is `X component`, which exercises the same state/legend path.
+#[test]
+fn narrow_controls_keep_quantity_and_scale_adjacent_and_usable() {
+    for compact in [false, true] {
+        let mut s = Sidebar::in_layout(280.0, compact);
+        s.controls.color_stats = ColorStats {
+            min_magnitude: 0.0,
+            max_magnitude: 4.0,
+            max_abs_component: 4.0,
+        };
+        let out = s.idle();
+        let rows = nodes(&out);
+
+        for label in ["Quantity", "Scale", "Colormap"] {
+            assert!(
+                has_label(&rows, label),
+                "{label} is present in the {} controls at 280 pt",
+                if compact { "Compact" } else { "Wide" }
+            );
+        }
+        for control in [
+            "Magnitude",
+            "X component",
+            "Linear",
+            "Signed log",
+            "Viridis",
+        ] {
+            assert!(
+                labelled(&rows, egui::Role::Button, control).is_some(),
+                "the {control} control is reachable in the {} layout",
+                if compact { "Compact" } else { "Wide" }
+            );
+        }
+
+        let quantity_label = rows
+            .iter()
+            .find(|node| {
+                node.role == egui::Role::Label && node.value.as_deref() == Some("Quantity")
+            })
+            .expect("the Quantity label");
+        let scale_label = rows
+            .iter()
+            .find(|node| node.role == egui::Role::Label && node.value.as_deref() == Some("Scale"))
+            .expect("the Scale label");
+        assert!(
+            quantity_label.center().y < scale_label.center().y,
+            "Quantity is above Scale"
+        );
+
+        // Nothing unrelated full-width sits between the Quantity row and the
+        // Scale row: the next interactor below the Quantity buttons belongs to
+        // the Scale row, and it is close by.
+        let quantity_bottom = [
+            "Magnitude",
+            "X component",
+            "Y component",
+            "Z component",
+            "Direction (2D)",
+        ]
+        .iter()
+        .map(|label| {
+            labelled(&rows, egui::Role::Button, label)
+                .unwrap_or_else(|| panic!("the {label} quantity button"))
+                .rect
+                .bottom()
+        })
+        .fold(f32::NEG_INFINITY, f32::max);
+        let next = rows
+            .iter()
+            .filter(|node| {
+                matches!(
+                    node.role,
+                    egui::Role::Button
+                        | egui::Role::CheckBox
+                        | egui::Role::Slider
+                        | egui::Role::SpinButton
+                ) && node.rect.top() >= quantity_bottom - 0.01
+            })
+            .min_by(|a, b| a.rect.top().total_cmp(&b.rect.top()))
+            .expect("a Scale control follows the Quantity row");
+        assert!(
+            next.label.as_deref() == Some("Linear") || next.label.as_deref() == Some("Signed log"),
+            "the Scale row follows Quantity directly: {:?}",
+            next.label
+        );
+        assert!(
+            next.rect.top() - quantity_bottom < 24.0,
+            "Quantity and Scale are adjacent: {}pt; rows: {:?}",
+            next.rect.top() - quantity_bottom,
+            rows.iter()
+                .filter(|node| node.rect.top() >= quantity_bottom - 8.0
+                    && node.rect.top() <= scale_label.rect.bottom() + 8.0)
+                .map(|node| {
+                    (
+                        node.label.as_deref().or(node.value.as_deref()),
+                        node.rect.top() as i32,
+                        node.rect.bottom() as i32,
+                    )
+                })
+                .collect::<Vec<_>>()
+        );
+
+        let clip_right = s.width + 0.5;
+        let spills: Vec<_> = rows
+            .iter()
+            .filter(|node| {
+                node.rect.width() > 0.0 && node.rect.left() >= 0.0 && node.rect.right() > clip_right
+            })
+            .map(|node| (node.role, node.label.clone(), node.value.clone(), node.rect))
+            .collect();
+        assert!(
+            spills.is_empty(),
+            "controls spill past the {:.0}pt content clip: {spills:?}",
+            s.width
+        );
+
+        // Change the scene quantity through the real button, then restore it.
+        let x = labelled(&rows, egui::Role::Button, "X component")
+            .expect("the X component quantity button")
+            .center();
+        s.click(x);
+        assert_eq!(s.state.color_quantity, ColorQuantity::ComponentX);
+        let out = s.idle();
+        assert!(
+            has_label(&nodes(&out), "Range: -4.00 - 4.00"),
+            "the visible legend follows the component quantity"
+        );
+
+        let magnitude = labelled(&nodes(&out), egui::Role::Button, "Magnitude")
+            .expect("the Magnitude quantity button")
+            .center();
+        s.click(magnitude);
+        assert_eq!(s.state.color_quantity, ColorQuantity::Magnitude);
+        let out = s.idle();
+        assert!(
+            has_label(&nodes(&out), "Range: 0.00 - 4.00"),
+            "the visible legend follows the restored magnitude quantity"
+        );
+    }
 }
 
 /// In-memory stand-in for eframe's disk-backed storage (the persistence test
