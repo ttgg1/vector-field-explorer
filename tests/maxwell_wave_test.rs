@@ -1,12 +1,14 @@
 //! Tests for the bounded source-free plane-wave teaching model (issue #97 slice A).
 
 use glam::Vec3;
+use vector_field_explorer::field::FieldExpr;
 use vector_field_explorer::maxwell_learning::MaxwellEquation;
 use vector_field_explorer::maxwell_residual::{FieldTerms, TermStatus, residual};
 use vector_field_explorer::maxwell_wave::{
-    MAX_AMPLITUDE, MIN_WAVELENGTH, TEACHING_SPEED, WaveSample, WaveSpec, equation_terms,
-    sample_wave,
+    MAX_AMPLITUDE, MIN_WAVELENGTH, TEACHING_SPEED, WaveFamily, WaveSample, WaveSpec,
+    equation_terms, plane_wave_formula, sample_wave,
 };
+use vector_field_explorer::parameters::ParameterSet;
 
 /// Relative tolerance for `f32` public samples (unit axes, orthogonality).
 const SAMPLE_TOLERANCE: f32 = 1e-5;
@@ -38,6 +40,42 @@ fn assert_sample_finite(sample: &WaveSample) {
     assert!(sample.e.is_finite(), "E is not finite: {:?}", sample.e);
     assert!(sample.b.is_finite(), "B is not finite: {:?}", sample.b);
     assert!(sample.phase.is_finite(), "phase is not finite");
+}
+
+fn assert_formula_matches_sampler(family: WaveFamily, expected: impl Fn(&WaveSample) -> Vec3) {
+    let spec = validated_spec();
+    let formula = plane_wave_formula(&spec, family).expect("valid wave has formula");
+    let field = FieldExpr::parse_with_parameters(&formula, &ParameterSet::default())
+        .expect("generated formula parses");
+    assert_eq!(field.dimension, 3, "transfer keeps the complete vector");
+    assert!(
+        field.is_time_dependent(),
+        "the shared playback variable remains live"
+    );
+
+    for (point, time) in [
+        (Vec3::new(0.2, -0.7, 1.1), 0.0),
+        (Vec3::new(-1.3, 0.4, 0.8), 0.37),
+        (Vec3::new(2.0, -1.0, -0.5), -0.61),
+    ] {
+        let sample = sample_wave(&spec, point, time).expect("analytic sample");
+        let actual = field.eval3_at(point, time as f32).expect("formula sample");
+        let wanted = expected(&sample);
+        assert!(
+            actual.abs_diff_eq(wanted, 2e-5),
+            "{family:?} at {point:?}, t={time}: {actual:?} != {wanted:?}; formula={formula}"
+        );
+    }
+}
+
+#[test]
+fn electric_plane_wave_formula_matches_independent_sampler() {
+    assert_formula_matches_sampler(WaveFamily::Electric, |sample| sample.e);
+}
+
+#[test]
+fn magnetic_plane_wave_formula_matches_independent_sampler() {
+    assert_formula_matches_sampler(WaveFamily::Magnetic, |sample| sample.b);
 }
 
 #[test]

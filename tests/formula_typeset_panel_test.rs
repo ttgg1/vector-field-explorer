@@ -11,6 +11,7 @@ use eframe::egui::{self, vec2};
 use crate::support;
 
 use vector_field_explorer::VfApp;
+use vector_field_explorer::maxwell_wave::{WaveFamily, WaveSpec, plane_wave_formula};
 use vector_field_explorer::parameters::{Parameter, ParameterSet};
 use vector_field_explorer::source_scene::FieldMode;
 use vector_field_explorer::ui::formula_typeset_panel::{
@@ -62,6 +63,134 @@ fn app_idle(ctx: &egui::Context, app: &mut VfApp, size: egui::Vec2, frames: usiz
     for _ in 0..frames {
         let _ = app_output(ctx, app, size, Vec::new());
     }
+}
+
+fn equation_output(
+    ctx: &egui::Context,
+    panel: &mut FormulaTypesetPanelState,
+    state: &State,
+    events: Vec<egui::Event>,
+) -> (egui::FullOutput, Option<String>) {
+    let mut action = None;
+    let mut draw = |ui: &mut egui::Ui, action: &mut Option<String>| {
+        *action = vector_field_explorer::ui::formula_typeset_panel::show(
+            ui.ctx(),
+            VIEWPORT,
+            panel,
+            &state.formula,
+            state,
+        )
+        .inner;
+    };
+    let out = frame_at(ctx, vec2(1280.0, 1000.0), events, |ui| {
+        draw(ui, &mut action)
+    });
+    let out = if action.is_none() {
+        frame_at(ctx, vec2(1280.0, 1000.0), Vec::new(), |ui| {
+            draw(ui, &mut action)
+        })
+    } else {
+        out
+    };
+    (out, action)
+}
+
+fn click_equation_action(
+    ctx: &egui::Context,
+    panel: &mut FormulaTypesetPanelState,
+    state: &State,
+    label: &str,
+) -> String {
+    let (out, _) = equation_output(ctx, panel, state, Vec::new());
+    let pos = node_rect(&out, label)
+        .unwrap_or_else(|| panic!("missing {label}: {:?}", texts(&out)))
+        .center();
+    let _ = equation_output(ctx, panel, state, vec![egui::Event::PointerMoved(pos)]);
+    let (_, _) = equation_output(
+        ctx,
+        panel,
+        state,
+        vec![egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: egui::Modifiers::NONE,
+        }],
+    );
+    equation_output(
+        ctx,
+        panel,
+        state,
+        vec![egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        }],
+    )
+    .1
+    .expect("equation action returns its Formula")
+}
+
+#[test]
+fn committed_maxwell_wave_offers_separate_live_e_and_b_formula_actions() {
+    let ctx = context();
+    let mut panel = FormulaTypesetPanelState::default();
+    let mut state = State::new(false);
+    state.set_field_mode(FieldMode::Maxwell);
+    let mut wave = WaveSpec {
+        amplitude: 1.25,
+        wavelength: 2.5,
+        direction: glam::Vec3::new(1.0, 2.0, 0.5),
+        polarization: glam::Vec3::new(1.0, -0.2, 0.0),
+        phase: 0.3,
+    };
+    wave.validate().unwrap();
+    state.set_maxwell_wave(Some(wave));
+
+    let (out, _) = equation_output(&ctx, &mut panel, &state, Vec::new());
+    let labels = texts(&out).join(" ");
+    assert!(
+        labels.contains("c = 1"),
+        "normalized teaching units are stated: {labels}"
+    );
+    assert!(
+        node_rect(&out, "Use E as Formula").is_some(),
+        "E action is distinct"
+    );
+    assert!(
+        node_rect(&out, "Use B as Formula").is_some(),
+        "B action is distinct"
+    );
+
+    let electric = click_equation_action(&ctx, &mut panel, &state, "Use E as Formula");
+    let magnetic = click_equation_action(&ctx, &mut panel, &state, "Use B as Formula");
+    assert_eq!(
+        electric,
+        plane_wave_formula(&wave, WaveFamily::Electric).unwrap()
+    );
+    assert_eq!(
+        magnetic,
+        plane_wave_formula(&wave, WaveFamily::Magnetic).unwrap()
+    );
+    assert_ne!(electric, magnetic, "families remain separate");
+}
+
+#[test]
+fn static_maxwell_equation_panel_reports_formula_transfer_unavailable() {
+    let ctx = context();
+    let mut panel = FormulaTypesetPanelState::default();
+    let mut state = State::new(false);
+    state.set_field_mode(FieldMode::Maxwell);
+    let (out, action) = equation_output(&ctx, &mut panel, &state, Vec::new());
+    let labels = texts(&out).join(" ");
+    assert!(
+        labels.contains("unavailable"),
+        "static case explains availability: {labels}"
+    );
+    assert!(node_rect(&out, "Use E as Formula").is_none());
+    assert!(node_rect(&out, "Use B as Formula").is_none());
+    assert!(action.is_none());
 }
 
 fn texts(out: &egui::FullOutput) -> Vec<String> {

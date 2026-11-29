@@ -123,6 +123,48 @@ pub struct WaveSample {
     pub phase: f64,
 }
 
+/// One of the two synchronized plane-wave field families.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WaveFamily {
+    Electric,
+    Magnetic,
+}
+
+/// Build one live three-component Formula expression from a validated wave.
+///
+/// The expression keeps the common phase and playback variable `t`; it does
+/// not freeze a sample or combine the electric and magnetic families.
+pub fn plane_wave_formula(spec: &WaveSpec, family: WaveFamily) -> Option<String> {
+    let mut spec = *spec;
+    spec.validate().ok()?;
+
+    let direction = spec.direction.normalize();
+    let polarization =
+        (spec.polarization - direction * spec.polarization.dot(direction)).normalize();
+    if !direction.is_finite() || !polarization.is_finite() {
+        return None;
+    }
+    let k = direction * (std::f64::consts::TAU / spec.wavelength) as f32;
+    let electric = polarization * spec.amplitude as f32;
+    let coefficients = match family {
+        WaveFamily::Electric => electric,
+        WaveFamily::Magnetic => direction.cross(electric) / TEACHING_SPEED as f32,
+    };
+    let phase = format!(
+        "({})*x+({})*y+({})*z-({})*t+({})",
+        k.x,
+        k.y,
+        k.z,
+        spec.omega(),
+        spec.phase
+    );
+    let cosine = format!("cos({phase})");
+    Some(format!(
+        "(({})*{cosine},({})*{cosine},({})*{cosine})",
+        coefficients.x, coefficients.y, coefficients.z
+    ))
+}
+
 /// Sample `E` and `B` at one finite point and time.
 ///
 /// Returns `None` for an invalid spec or a non-finite point/time, and never
