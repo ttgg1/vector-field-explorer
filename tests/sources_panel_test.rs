@@ -2000,7 +2000,66 @@ fn sources_trace_at_most_32_seeds_and_keep_the_saved_layout_and_count() {
             .any(|n| n.label.contains("32 of 36 seeds")),
         "the active layout takes precedence over the count"
     );
+    assert!(
+        nodes(&out)
+            .iter()
+            .any(|node| node.label.contains("saved seed count and layout")
+                && node.label.contains("Formula")
+                && node.label.contains("Features"))
+    );
     state.set_field_mode(FieldMode::Formula);
     assert_eq!(state.seed_layout(), &layout);
     assert_eq!(state.streamline_count, 45);
+}
+
+#[test]
+fn source_panel_explains_when_charge_exceeds_the_streamline_range() {
+    let mut state = State::new(true);
+    state.set_field_mode(FieldMode::Sources);
+    state.set_streamlines(true);
+    let mut scene = state.sources.clone();
+    scene.display = SourceDisplay::Electric;
+    scene.softening = 1.0;
+    let mut source = SourceKindTag::PointCharge.default_source();
+    source.kind = SourceKind::PointCharge { charge: 1e100 };
+    scene.add(source).unwrap();
+    scene.add(source).unwrap();
+    state.set_source_scene(scene);
+    let out = paint_panel(
+        &context(),
+        1200.0,
+        &mut state,
+        &mut SourcesPanelState::default(),
+        false,
+        3,
+    );
+    assert!(
+        nodes(&out)
+            .iter()
+            .any(|n| n.label.contains("Streamlines unavailable")
+                && n.label.contains("Reduce charge")
+                && n.label.contains("softening 1")
+                && n.label.contains("2 enabled point charges")
+                && n.label.contains("2e100"))
+    );
+    assert!(state.snapshot().lines.is_empty());
+    let mut panel = SourcesPanelState::default();
+    panel.sync(&state.sources);
+    for index in 0..2 {
+        panel.set_strength(index, 1e30);
+        assert!(panel.commit(index, &mut state).is_none());
+    }
+    let recovered = paint_panel(&context(), 1200.0, &mut state, &mut panel, false, 3);
+    assert!(
+        nodes(&recovered)
+            .iter()
+            .any(|n| n.label.contains("static softened point-charge field"))
+    );
+    assert!(
+        state
+            .snapshot()
+            .lines
+            .iter()
+            .any(|line| line.a[..3] != line.b[..3])
+    );
 }

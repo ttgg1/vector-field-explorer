@@ -27,7 +27,8 @@ use super::source_scene::{
     sample_source_scene,
 };
 use super::streamlines::{
-    CLICK_BURST_SEEDS, StreamlineOpts, burst_seeds, explicit_streamline_seeds, seed_grid, trace_at,
+    CLICK_BURST_SEEDS, StreamlineOpts, burst_seeds, explicit_seed_lattice,
+    explicit_streamline_seeds, seed_grid, spatially_spread_seeds, trace_at,
 };
 use crate::arrow_style::{ArrowParams, ArrowStyle, ArrowStyle2D};
 use crate::color_mapping::{ColorMapping, ColorPalette, ColorQuantity, ColorSample, ColorStats};
@@ -4105,11 +4106,13 @@ impl State {
         {
             return Err(reason.clone());
         }
-        let mut has_charge = false;
+        let mut charge_count = 0;
+        let mut absolute_charge = 0.0;
         for source in self.sources.enabled_sources() {
             let kind = SourceKindTag::of(&source.kind);
-            if kind == SourceKindTag::PointCharge {
-                has_charge = true;
+            if let crate::sources::SourceKind::PointCharge { charge } = source.kind {
+                charge_count += 1;
+                absolute_charge += charge.abs();
             } else if kind.family() == FieldFamily::Electric {
                 return Err(format!(
                     "{} is enabled. Only electric point charges can be traced.",
@@ -4117,8 +4120,23 @@ impl State {
                 ));
             }
         }
-        if !has_charge {
+        if charge_count == 0 {
             return Err("Add or enable a point charge.".into());
+        }
+        // The Plummer field peaks at r = a / sqrt(2). Summing the absolute
+        // maxima bounds the field at every RK4 stage, including off-grid points.
+        let peak =
+            absolute_charge * (2.0 / (3.0 * 3.0_f64.sqrt())) / self.sources.softening.powi(2);
+        if peak > f64::from(f32::MAX) {
+            let noun = if charge_count == 1 {
+                "charge"
+            } else {
+                "charges"
+            };
+            return Err(format!(
+                "The conservative field bound exceeds the streamline numeric range for {charge_count} enabled point {noun}, total absolute charge {absolute_charge:e}, and softening {}. Reduce charge strengths or increase softening.",
+                self.sources.softening
+            ));
         }
         Ok(())
     }
@@ -4732,26 +4750,21 @@ impl State {
             self.seed_layout
                 .seeds
                 .iter()
-                .take(if capped {
-                    SOURCE_STREAMLINE_SEED_LIMIT
-                } else {
-                    self.seed_layout.len()
-                })
                 .map(|seed| seed.position)
                 .collect()
-        } else if capped {
-            explicit_streamline_seeds(
-                &self.scene_domain(),
-                SOURCE_STREAMLINE_SEED_LIMIT as u32,
-                self.is_3d(),
-                0,
-            )
         } else if self.streamline_count == 0 {
             let axis = (self.density / 3).clamp(1, 24);
             let salt = grid.x as u64 ^ ((grid.y as u64) << 16);
             seed_grid(&self.scene_domain(), axis, STREAMLINE_JITTER, salt)
+        } else if capped {
+            explicit_seed_lattice(&self.scene_domain(), self.streamline_count, self.is_3d(), 0)
         } else {
             explicit_streamline_seeds(&self.scene_domain(), self.streamline_count, self.is_3d(), 0)
+        };
+        let seeds = if capped {
+            spatially_spread_seeds(seeds, SOURCE_STREAMLINE_SEED_LIMIT)
+        } else {
+            seeds
         };
         let opts = self.streamline_opts();
         let range = self.color_range(sampled);

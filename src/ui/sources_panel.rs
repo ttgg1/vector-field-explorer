@@ -770,6 +770,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut State, panel: &mut SourcesPanelState,
     show_density_section(ui, state, panel);
 
     show_streamline_status(ui, state);
+    ui.label("To revise the saved seed count and layout, switch to Formula and open Controls → Features.");
 }
 
 pub(crate) fn show_streamline_status(ui: &mut egui::Ui, state: &State) -> bool {
