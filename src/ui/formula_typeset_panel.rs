@@ -297,6 +297,30 @@ pub fn show_slide(
                 if state.field_mode == FieldMode::Ode {
                     return show_ode_equation(ui, state, body_height);
                 }
+                if state.field_mode == FieldMode::Maxwell {
+                    use crate::maxwell_wave::{WaveFamily, plane_wave_formula};
+                    ui.label("Maxwell plane-wave equations");
+                    let Some(wave) = state.maxwell_wave() else {
+                        ui.label("Formula transfer unavailable for static Maxwell cases and Conductor2D BEM.");
+                        return None;
+                    };
+                    ui.label("Normalized teaching units with c = 1 (not SI); t follows the shared playback clock.");
+                    let electric = plane_wave_formula(&wave, WaveFamily::Electric)
+                        .expect("committed Maxwell wave is valid");
+                    let magnetic = plane_wave_formula(&wave, WaveFamily::Magnetic)
+                        .expect("committed Maxwell wave is valid");
+                    ui.label("E = A p cos(k·r − ωt + φ)");
+                    ui.label("B = (k̂ × E)/c");
+                    return ui.horizontal_wrapped(|ui| {
+                        if ui.button("Use E as Formula").on_hover_text("Replace the current field with the electric wave family").clicked() {
+                            return Some(electric.clone());
+                        }
+                        if ui.button("Use B as Formula").on_hover_text("Replace the current field with the magnetic wave family").clicked() {
+                            return Some(magnetic.clone());
+                        }
+                        None
+                    }).inner;
+                }
                 let note = if state.field_mode == FieldMode::Formula {
                     NOTE
                 } else {

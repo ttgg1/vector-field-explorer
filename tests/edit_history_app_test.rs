@@ -20,6 +20,7 @@ use vector_field_explorer::custom_density::{
 use vector_field_explorer::domain::Domain;
 use vector_field_explorer::edit_history::EditScope;
 use vector_field_explorer::material::{MaterialCase, MaterialScene};
+use vector_field_explorer::maxwell_wave::{WaveFamily, WaveSpec, plane_wave_formula};
 use vector_field_explorer::parameters::{Parameter, ParameterSet};
 use vector_field_explorer::persistence::ViewRecord;
 use vector_field_explorer::plane::{PlaneAxis, PlaneFrame, PlaneView};
@@ -146,6 +147,81 @@ fn menu_action(ctx: &egui::Context, app: &mut VfApp, group: &str, item: &str) {
     let item =
         labelled_rect(&out, item).unwrap_or_else(|| panic!("the {group:?} menu paints {item:?}"));
     click(ctx, app, item.center());
+}
+
+#[test]
+fn menu_undo_and_redo_restore_maxwell_wave_formula_transfer_in_one_step() {
+    let ctx = support::context();
+    ctx.enable_accesskit();
+    let mut app = VfApp::new();
+    app.layout.help_visible = false;
+    let mut wave = WaveSpec {
+        amplitude: 1.4,
+        wavelength: 2.3,
+        direction: Vec3::new(1.0, 2.0, 0.5),
+        polarization: Vec3::new(1.0, -0.2, 0.0),
+        phase: 0.31,
+    };
+    wave.validate().expect("wave validates");
+    app.state.set_field_mode(FieldMode::Maxwell);
+    app.state.set_maxwell_wave(Some(wave));
+    app.formula_typeset.open = true;
+    let starting_parameters = app.state.parameters.clone();
+    let starting_scene = app.state.maxwell.clone();
+    let expected = plane_wave_formula(&wave, WaveFamily::Magnetic).unwrap();
+
+    let out = settle(&ctx, &mut app);
+    let pause = labelled_rect(&out, "❚❚ Pause").expect("Maxwell wave shows the shared transport");
+    click(&ctx, &mut app, pause.center());
+    let _ = settle(&ctx, &mut app);
+    app.orbit.distance = 4.25;
+    app.orbit.ortho_zoom = 1.7;
+    let out = settle(&ctx, &mut app);
+    let starting_orbit = app.orbit;
+    let starting_camera_position = app.camera.position;
+    let starting_camera_scale = app.camera.scale;
+    let starting_clock = app.state.time;
+    let history_before_transfer = app.history_len();
+    let action = labelled_rect(&out, "Use B as Formula")
+        .expect("normal Equation panel exposes the magnetic transfer");
+    let pos = action.center();
+    let _ = frame(&ctx, &mut app, vec![moved(pos)]);
+    let _ = frame(&ctx, &mut app, vec![button(pos, true)]);
+    let _ = frame(&ctx, &mut app, vec![button(pos, false)]);
+    assert_eq!(app.state.field_mode, FieldMode::Formula);
+    assert_eq!(app.state.formula, expected);
+    assert_eq!(
+        app.history_len(),
+        history_before_transfer + 1,
+        "both state changes form one edit"
+    );
+
+    menu_action(&ctx, &mut app, "Edit", "Undo");
+    assert_eq!(app.state.field_mode, FieldMode::Maxwell);
+    assert_eq!(app.state.maxwell_wave(), Some(wave));
+    assert_eq!(
+        app.state.formula,
+        vector_field_explorer::viewmodel::FORMULA_2D
+    );
+    assert_eq!(app.state.maxwell, starting_scene);
+    assert_eq!(app.state.parameters, starting_parameters);
+    assert_eq!(app.state.time, starting_clock);
+    assert_eq!(app.orbit, starting_orbit);
+    assert_eq!(app.camera.position, starting_camera_position);
+    assert_eq!(app.camera.scale, starting_camera_scale);
+    assert_eq!(app.history_redo_len(), 1);
+
+    menu_action(&ctx, &mut app, "Edit", "Redo");
+    assert_eq!(app.state.field_mode, FieldMode::Formula);
+    assert_eq!(app.state.formula, expected);
+    assert_eq!(app.state.maxwell_wave(), Some(wave));
+    assert_eq!(app.state.maxwell, starting_scene);
+    assert_eq!(app.state.parameters, starting_parameters);
+    assert_eq!(app.state.time, starting_clock);
+    assert_eq!(app.orbit, starting_orbit);
+    assert_eq!(app.camera.position, starting_camera_position);
+    assert_eq!(app.camera.scale, starting_camera_scale);
+    assert_eq!(app.history_len(), history_before_transfer + 1);
 }
 
 fn spin_button_center(output: &egui::FullOutput, label_prefix: &str) -> Option<egui::Pos2> {
