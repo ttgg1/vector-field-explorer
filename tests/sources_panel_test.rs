@@ -352,7 +352,7 @@ fn sources_panel_adds_removes_and_resets_through_real_widgets() {
         ));
         assert!(has(
             &painted,
-            "Streamlines and particles use the formula field; switch to Formula to use them."
+            "Streamlines unavailable: Both displays two fields. Select Electric to trace one field."
         ));
         let add = find(&painted, "Add").unwrap().rect.center();
         click_sources(&ctx, width, add, &mut state, &mut panel, compact);
@@ -1891,4 +1891,116 @@ fn a_text_edit_and_an_in_flight_omega_drag_commit_both_in_one_frame() {
         "the text edit reaches the committed spec"
     );
     assert_ne!(omega, 1.0, "the dragged omega reaches the committed spec");
+}
+
+#[test]
+fn unavailable_source_streamlines_explain_the_selected_scene() {
+    use vector_field_explorer::flow::Flow;
+    for (display, kind, softening, in_3d, reason) in [
+        (
+            SourceDisplay::Magnetic,
+            SourceKindTag::PointCharge,
+            0.1,
+            true,
+            "Magnetic",
+        ),
+        (
+            SourceDisplay::Both,
+            SourceKindTag::PointCharge,
+            0.1,
+            true,
+            "Both",
+        ),
+        (
+            SourceDisplay::Electric,
+            SourceKindTag::ChargedRing,
+            0.1,
+            true,
+            "Charged ring",
+        ),
+        (
+            SourceDisplay::Electric,
+            SourceKindTag::PointCharge,
+            0.0,
+            true,
+            "Softening",
+        ),
+        (
+            SourceDisplay::Electric,
+            SourceKindTag::PointCharge,
+            0.1,
+            false,
+            "plane",
+        ),
+    ] {
+        let ctx = context();
+        let mut state = State::new(in_3d);
+        state.set_formula("1, 1, 1".into());
+        state.set_field_mode(FieldMode::Sources);
+        let mut scene = state.sources.clone();
+        scene.display = display;
+        scene
+            .add(SourceKindTag::PointCharge.default_source())
+            .unwrap();
+        scene.add(kind.default_source()).unwrap();
+        scene.softening = softening;
+        state.set_source_scene(scene);
+        state.set_streamlines(true);
+        let output = paint_panel(
+            &ctx,
+            1200.0,
+            &mut state,
+            &mut SourcesPanelState::default(),
+            false,
+            3,
+        );
+        assert!(
+            nodes(&output)
+                .iter()
+                .any(|node| node.label.contains("Streamlines unavailable")
+                    && node.label.contains(reason)),
+            "{reason}"
+        );
+        assert!(state.snapshot().lines.is_empty(), "{reason}");
+        assert!(state.scene_flow().eval(glam::Vec3::ONE, 0.0).is_none());
+    }
+}
+
+#[test]
+fn sources_trace_at_most_32_seeds_and_keep_the_saved_layout_and_count() {
+    let mut state = State::new(true);
+    let mut scene = state.sources.clone();
+    scene.display = SourceDisplay::Electric;
+    scene.softening = 1.0;
+    scene
+        .add(SourceKindTag::PointCharge.default_source())
+        .unwrap();
+    state.set_source_scene(scene);
+    state.set_streamlines(true);
+    state.set_streamline_count(45);
+    let seed = glam::Vec3::splat(0.5);
+    state.apply_generated_seeds(&[seed]).unwrap();
+    state.set_field_mode(FieldMode::Sources);
+    let segments_per_seed = state.snapshot().lines.len();
+    assert!(segments_per_seed > 0);
+    state.apply_generated_seeds(&[seed; 35]).unwrap();
+    let layout = state.seed_layout().clone();
+    assert_eq!(state.snapshot().lines.len(), 32 * segments_per_seed);
+    let out = paint_panel(
+        &context(),
+        1200.0,
+        &mut state,
+        &mut SourcesPanelState::default(),
+        false,
+        3,
+    );
+    assert!(
+        nodes(&out)
+            .iter()
+            .any(|n| n.label.contains("32 of 36 seeds")),
+        "the active layout takes precedence over the count"
+    );
+    state.set_field_mode(FieldMode::Formula);
+    assert_eq!(state.seed_layout(), &layout);
+    assert_eq!(state.streamline_count, 45);
 }

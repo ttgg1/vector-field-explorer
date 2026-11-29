@@ -727,6 +727,27 @@ impl FamilyScratch {
     }
 }
 
+/// Evaluate a validated set of softened electric point charges for a continuous trace.
+pub(crate) fn point_charge_field<'a>(
+    sources: impl Iterator<Item = &'a Source>,
+    point: DVec3,
+    softening: f64,
+) -> Option<DVec3> {
+    let mut sums = [CompensatedSum::default(); 3];
+    for source in sources {
+        let SourceKind::PointCharge { charge } = source.kind else {
+            return None;
+        };
+        let contribution =
+            super::numeric::point_field(point - source.center, softening, charge).ok()?;
+        for (sum, component) in sums.iter_mut().zip(contribution.value.to_array()) {
+            sum.add(component);
+        }
+    }
+    let field = DVec3::from_array(sums.map(CompensatedSum::total));
+    field.is_finite().then_some(field)
+}
+
 #[derive(Debug, Clone, Copy, Default)]
 struct CompensatedSum {
     value: f64,

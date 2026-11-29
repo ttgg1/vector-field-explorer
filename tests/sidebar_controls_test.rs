@@ -3182,3 +3182,45 @@ fn scalar_analysis_commits_only_while_the_scalar_view_is_applicable() {
         "the retained series draft commits"
     );
 }
+
+#[test]
+fn controls_toggle_traces_only_eligible_source_fields() {
+    use vector_field_explorer::source_scene::{SourceDisplay, SourceKindTag};
+    let mut panel = NamedLayouts::new(SeedLayoutLibrary::default());
+    panel.controls.streamlines = false;
+    panel.state.set_mode(true);
+    panel.state.set_field_mode(FieldMode::Sources);
+    let mut scene = panel.state.sources.clone();
+    scene
+        .add(SourceKindTag::PointCharge.default_source())
+        .unwrap();
+    panel.state.set_source_scene(scene.clone());
+    let checkbox = |out: &egui::FullOutput| {
+        let update = out.platform_output.accesskit_update.as_ref().unwrap();
+        let node = update
+            .nodes
+            .iter()
+            .find(|(_, n)| n.label() == Some("Streamlines") && n.role() == egui::Role::CheckBox)
+            .expect("Features exposes the Streamlines checkbox");
+        let bounds = node.1.bounds().unwrap();
+        (
+            egui::pos2(
+                (bounds.x0 + bounds.x1) as f32 / 2.0,
+                (bounds.y0 + bounds.y1) as f32 / 2.0,
+            ),
+            node.1.is_disabled(),
+        )
+    };
+    panel.idle();
+    let (_, disabled) = checkbox(&panel.idle());
+    assert!(disabled);
+    scene.display = SourceDisplay::Electric;
+    panel.state.set_source_scene(scene);
+    let (position, disabled) = checkbox(&panel.idle());
+    assert!(!disabled);
+    panel.click(position);
+    assert!(panel.state.streamlines);
+    assert!(!panel.state.snapshot().lines.is_empty());
+    panel.click(position);
+    assert!(!panel.state.streamlines);
+}

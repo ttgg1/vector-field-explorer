@@ -39,17 +39,25 @@ impl Flow for FieldExpr {
 /// Positions are `(u, v, 0)` in [`PlaneFrame`]'s basis; evaluation lifts the
 /// point to world space for the field, then projects the world velocity back
 /// onto the plane so the tracer never leaves the slice.
-#[derive(Debug, Clone, Copy)]
-pub struct PlaneFlow<'a> {
-    pub field: &'a FieldExpr,
+#[derive(Debug)]
+pub struct PlaneFlow<'a, F: Flow = FieldExpr> {
+    pub field: &'a F,
     pub frame: PlaneFrame,
 }
 
-impl Flow for PlaneFlow<'_> {
+impl<F: Flow> Copy for PlaneFlow<'_, F> {}
+
+impl<F: Flow> Clone for PlaneFlow<'_, F> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<F: Flow> Flow for PlaneFlow<'_, F> {
     fn eval(&self, point: Vec3, t: f32) -> Option<Vec3> {
         let world = self.frame.to_world(point);
         self.field
-            .eval3_at(world, t)
+            .eval(world, t)
             .map(|velocity| self.frame.project(velocity))
     }
 
@@ -99,11 +107,30 @@ impl Flow for BakedFlow<'_> {
     }
 }
 
+/// Electric field of committed softened point charges, in world coordinates.
+#[derive(Debug, Clone, Copy)]
+pub struct PointChargeFlow<'a>(pub(crate) &'a crate::source_scene::SourceScene);
+
+impl Flow for PointChargeFlow<'_> {
+    fn eval(&self, point: Vec3, _t: f32) -> Option<Vec3> {
+        let electric = self
+            .0
+            .enabled_sources()
+            .filter(|source| source.kind.family() == crate::sources::FieldFamily::Electric);
+        let vector =
+            crate::sources::point_charge_field(electric, point.as_dvec3(), self.0.softening)?
+                .as_vec3();
+        vector.is_finite().then_some(vector)
+    }
+}
+
 /// The field the current scene traces: the world field, a projected slice or an
 /// opt-in baked lattice.
 #[derive(Debug, Clone, Copy)]
 pub enum SceneFlow<'a> {
     World(&'a FieldExpr),
+    Sources(PointChargeFlow<'a>, Option<PlaneFrame>),
+    Unavailable,
     Plane(PlaneFlow<'a>),
     Baked(BakedFlow<'a>),
 }
@@ -112,6 +139,13 @@ impl Flow for SceneFlow<'_> {
     fn eval(&self, point: Vec3, t: f32) -> Option<Vec3> {
         match self {
             SceneFlow::World(field) => field.eval(point, t),
+            SceneFlow::Sources(field, Some(frame)) => PlaneFlow {
+                field,
+                frame: *frame,
+            }
+            .eval(point, t),
+            SceneFlow::Sources(field, None) => field.eval(point, t),
+            SceneFlow::Unavailable => None,
             SceneFlow::Plane(flow) => flow.eval(point, t),
             SceneFlow::Baked(flow) => flow.eval(point, t),
         }
@@ -119,7 +153,8 @@ impl Flow for SceneFlow<'_> {
 
     fn zero_velocity_is_stationary(&self) -> bool {
         match self {
-            SceneFlow::World(_) => false,
+            SceneFlow::Sources(_, plane) => plane.is_some(),
+            SceneFlow::Unavailable | SceneFlow::World(_) => false,
             SceneFlow::Plane(flow) => flow.zero_velocity_is_stationary(),
             // A baked lattice is a sampled approximation, so an exact zero is
             // treated like a plane slice rather than triggering respawn.

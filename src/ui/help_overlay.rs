@@ -392,7 +392,7 @@ pub static SOURCES_HELP_ROWS: &[HelpRow] = &[
     },
     HelpRow {
         input: "Streamlines / particles / click seeds",
-        action: "streamlines, particles and click seeding are formula-only; Sources mode leaves them off",
+        action: "Select Electric to trace streamlines from softened electric point charges. In 2D, enable a plane in 3D first. Sources keeps particles and click seeding off.",
     },
 ];
 

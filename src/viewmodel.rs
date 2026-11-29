@@ -160,6 +160,9 @@ pub const DEFAULT_MAGNITUDE_SCALE: f32 = 1.0;
 /// per-frame handoff take the bound from.
 pub const MIN_DOMAIN_EXTENT: f32 = -100.0;
 pub const MAX_DOMAIN_EXTENT: f32 = 100.0;
+/// Maximum number of seed traces in one Sources snapshot.
+pub(crate) const SOURCE_STREAMLINE_SEED_LIMIT: usize = 32;
+
 /// Line width streamlines are painted with, world units.
 pub const STREAMLINE_WIDTH: f32 = 0.012;
 /// Fixed point budget per streamline. Streamlines are not clock consumers, so
@@ -4077,10 +4080,62 @@ impl State {
         }
     }
 
+    /// Whether streamlines can evaluate the selected committed Sources field.
+    pub(crate) fn source_streamline_availability(&self) -> Result<(), String> {
+        use crate::source_scene::{SourceDisplay, SourceKindTag, scene_error_message};
+        match self.sources.display {
+            SourceDisplay::Magnetic => {
+                return Err("Magnetic streamlines are unavailable. Select Electric.".into());
+            }
+            SourceDisplay::Both => {
+                return Err("Both displays two fields. Select Electric to trace one field.".into());
+            }
+            SourceDisplay::Electric => {}
+        }
+        if !self.mode_3d && !self.plane.enabled {
+            return Err("Enable plane-by-plane in 3D before returning to the 2D plane.".into());
+        }
+        self.sources
+            .validate()
+            .map_err(|error| scene_error_message(&error, &self.sources))?;
+        if let Some(reason) = self
+            .source_sampling
+            .as_ref()
+            .and_then(|sampling| sampling.validation_error.as_ref())
+        {
+            return Err(reason.clone());
+        }
+        let mut has_charge = false;
+        for source in self.sources.enabled_sources() {
+            let kind = SourceKindTag::of(&source.kind);
+            if kind == SourceKindTag::PointCharge {
+                has_charge = true;
+            } else if kind.family() == FieldFamily::Electric {
+                return Err(format!(
+                    "{} is enabled. Only electric point charges can be traced.",
+                    kind.label()
+                ));
+            }
+        }
+        if !has_charge {
+            return Err("Add or enable a point charge.".into());
+        }
+        Ok(())
+    }
+
     /// The flow the visible scene traces. A plane slice projects the world
     /// field onto its local frame; every other view traces the world field
     /// over [`scene_domain`](State::scene_domain).
     pub fn scene_flow(self: &State) -> SceneFlow<'_> {
+        if self.field_mode == FieldMode::Sources {
+            if self.source_streamline_availability().is_err() {
+                return SceneFlow::Unavailable;
+            }
+            return SceneFlow::Sources(
+                super::flow::PointChargeFlow(&self.sources),
+                self.plane_frame(),
+            );
+        }
         if self.field_bake_enabled
             && let Some(baked) = self
                 .field_bake
@@ -4626,20 +4681,35 @@ impl State {
         self.streamlines_snapshot_with_styles(sampled, self.layer_styles())
     }
 
+    /// The seed count requested by the active layout, manual count or automatic grid.
+    pub(crate) fn requested_streamline_seeds(&self) -> usize {
+        if !self.seed_layout.is_empty() {
+            return self.seed_layout.len();
+        }
+        if self.seed_mode == StreamlineSeedMode::Click {
+            return 0;
+        }
+        if self.streamline_count > 0 {
+            return self.streamline_count as usize;
+        }
+        let axis = (self.density / 3).clamp(1, 24) as usize;
+        self.scene_domain()
+            .domain_size()
+            .to_array()
+            .into_iter()
+            .map(|size| if size == 0.0 { 1 } else { axis })
+            .product()
+    }
+
     fn streamlines_snapshot_with_styles(
         self: &State,
         sampled: &[ArrowData],
         styles: &LayerStyles,
     ) -> Vec<LineInstanceGPU> {
-        // Source/induction draw arrows only and Ode draws its own
-        // trajectories; formula streamlines never leak into any of them.
+        // Other adapters own their own snapshot paths.
         if matches!(
             self.field_mode,
-            FieldMode::Sources
-                | FieldMode::Induction
-                | FieldMode::Materials
-                | FieldMode::Ode
-                | FieldMode::Maxwell
+            FieldMode::Induction | FieldMode::Materials | FieldMode::Ode | FieldMode::Maxwell
         ) {
             return Vec::new();
         }
@@ -4656,12 +4726,26 @@ impl State {
         // An explicit count instead uses a density-independent lattice; its
         // fixed salt keeps the seeds stable as the density changes.
         let grid = self.grid();
+        let capped = self.field_mode == FieldMode::Sources
+            && self.requested_streamline_seeds() > SOURCE_STREAMLINE_SEED_LIMIT;
         let seeds: Vec<Vec3> = if !self.seed_layout.is_empty() {
             self.seed_layout
                 .seeds
                 .iter()
+                .take(if capped {
+                    SOURCE_STREAMLINE_SEED_LIMIT
+                } else {
+                    self.seed_layout.len()
+                })
                 .map(|seed| seed.position)
                 .collect()
+        } else if capped {
+            explicit_streamline_seeds(
+                &self.scene_domain(),
+                SOURCE_STREAMLINE_SEED_LIMIT as u32,
+                self.is_3d(),
+                0,
+            )
         } else if self.streamline_count == 0 {
             let axis = (self.density / 3).clamp(1, 24);
             let salt = grid.x as u64 ^ ((grid.y as u64) << 16);
@@ -4686,9 +4770,7 @@ impl State {
         let coloring = mapping.as_ref().zip(stats.as_ref());
         let layer = self.flow_layer_style_for(styles);
         let mut lines: Vec<LineInstanceGPU> = Vec::new();
-        for seed in seeds {
-            self.push_line(&mut lines, seed, &opts, range, coloring, layer);
-        }
+        self.push_lines(&mut lines, seeds, &opts, range, coloring, layer);
         lines
     }
 
@@ -4712,10 +4794,10 @@ impl State {
     /// mapping and its arrow-derived stats; `None` keeps the legacy colormap
     /// path byte-identical. Shared by the grid seeds and the click bursts so
     /// both paint identically.
-    fn push_line(
+    fn push_lines(
         self: &State,
         lines: &mut Vec<LineInstanceGPU>,
-        seed: Vec3,
+        seeds: impl IntoIterator<Item = Vec3>,
         opts: &StreamlineOpts,
         range: (f32, f32),
         coloring: Option<(&ColorMapping, &ColorStats)>,
@@ -4723,45 +4805,50 @@ impl State {
     ) {
         let (lo, hi) = range;
         let flow = self.scene_flow();
-        let path = trace_at(&flow, seed, &self.scene_domain(), opts, self.time);
-        for i in 0..path.len().saturating_sub(1) {
-            let pa = path[i];
-            let pb = path[i + 1];
-            let vector = flow.eval(pa, self.time);
-            let rgb = match coloring {
-                Some((mapping, stats)) => match vector {
-                    Some(v) if v.length().is_finite() && v.length() != 0.0 => {
-                        let magnitude = v.length();
-                        mapping
-                            .sample(
-                                &ColorSample {
-                                    magnitude,
-                                    dir: v / magnitude,
-                                },
-                                stats,
-                            )
-                            .rgb
+        if matches!(flow, SceneFlow::Unavailable) {
+            return;
+        }
+        for seed in seeds {
+            let path = trace_at(&flow, seed, &self.scene_domain(), opts, self.time);
+            for i in 0..path.len().saturating_sub(1) {
+                let pa = path[i];
+                let pb = path[i + 1];
+                let vector = flow.eval(pa, self.time);
+                let rgb = match coloring {
+                    Some((mapping, stats)) => match vector {
+                        Some(v) if v.length().is_finite() && v.length() != 0.0 => {
+                            let magnitude = v.length();
+                            mapping
+                                .sample(
+                                    &ColorSample {
+                                        magnitude,
+                                        dir: v / magnitude,
+                                    },
+                                    stats,
+                                )
+                                .rgb
+                        }
+                        _ => STREAMLINE_MID_GRAY,
+                    },
+                    None => {
+                        let mag = match vector {
+                            Some(v) => v.length(),
+                            None => 0.0,
+                        };
+                        self.colormap.colormap(mag, lo, hi)
                     }
-                    _ => STREAMLINE_MID_GRAY,
-                },
-                None => {
-                    let mag = match vector {
-                        Some(v) => v.length(),
-                        None => 0.0,
-                    };
-                    self.colormap.colormap(mag, lo, hi)
-                }
-            };
-            lines.push(LineInstanceGPU {
-                a: [pa.x, pa.y, pa.z, 1.0],
-                b: [pb.x, pb.y, pb.z, STREAMLINE_WIDTH * layer.width],
-                color: [
-                    rgb[0] as f32 / 255.0,
-                    rgb[1] as f32 / 255.0,
-                    rgb[2] as f32 / 255.0,
-                    sanitized_opacity(layer.opacity),
-                ],
-            });
+                };
+                lines.push(LineInstanceGPU {
+                    a: [pa.x, pa.y, pa.z, 1.0],
+                    b: [pb.x, pb.y, pb.z, STREAMLINE_WIDTH * layer.width],
+                    color: [
+                        rgb[0] as f32 / 255.0,
+                        rgb[1] as f32 / 255.0,
+                        rgb[2] as f32 / 255.0,
+                        sanitized_opacity(layer.opacity),
+                    ],
+                });
+            }
         }
     }
 
@@ -4813,11 +4900,10 @@ impl State {
         let coloring = mapping.as_ref().zip(stats.as_ref());
         let layer = self.flow_layer_style_for(styles);
         let mut lines: Vec<LineInstanceGPU> = Vec::new();
-        for click in clicks {
-            for seed in burst_seeds(*click, &self.scene_domain(), CLICK_BURST_SEEDS, dimension) {
-                self.push_line(&mut lines, seed, &opts, color_range, coloring, layer);
-            }
-        }
+        let seeds = clicks.iter().flat_map(|click| {
+            burst_seeds(*click, &self.scene_domain(), CLICK_BURST_SEEDS, dimension)
+        });
+        self.push_lines(&mut lines, seeds, &opts, color_range, coloring, layer);
         lines
     }
 
@@ -4889,7 +4975,14 @@ impl State {
             };
             return SceneGPU {
                 arrows: Arc::new(arrows),
-                lines: Arc::new(Vec::new()),
+                lines: Arc::new(
+                    self.streamlines_snapshot_with_styles(
+                        self.source_sampling
+                            .as_ref()
+                            .map_or(&[], |sampling| sampling.arrows.as_slice()),
+                        styles,
+                    ),
+                ),
                 trails: Arc::new(Vec::new()),
                 dots: Arc::new(Vec::new()),
                 combined: Arc::new(Vec::new()),

@@ -9,8 +9,8 @@ use vector_field_explorer::ui::help_overlay::{
     FLY_HELP_ACTION, HELP_ROW_SIZE, HELP_SECTION_TITLE_SIZE, HELP_SECTIONS, HELP_WINDOW_TITLE_SIZE,
     HelpRow, LEFT_CLICK_HELP_ACTION, LEFT_CLICK_HELP_INPUT, LEFT_CLICK_HELP_TOOLTIP, LiveRow,
     OVERLAY_HEADING_COLOR, SEED_HELP_ACTION, SEED_HELP_INPUT, SEED_HELP_TOOLTIP,
-    SOURCES_HELP_SECTION, all_rows, help_window, live_global_rows, rows_for,
-    section_heading_style, sections_for, sources_help_rows, window_heading_color,
+    SOURCES_HELP_SECTION, all_rows, help_window, live_global_rows, rows_for, section_heading_style,
+    sections_for, sources_help_rows, window_heading_color,
 };
 
 const VIEW_3D_BINDINGS: &[(&str, &str)] = &[
@@ -508,9 +508,9 @@ fn help_explains_source_mode_and_accuracy_opt_in() {
         sources_help_rows().iter().any(|row| {
             row.action.contains("streamlines")
                 && row.action.contains("particles")
-                && row.action.contains("formula")
+                && row.action.contains("electric point charges")
         }),
-        "source help says streamlines, particles and click seeding stay formula features: {text}"
+        "source help identifies the supported electric point charges: {text}"
     );
 }
 
