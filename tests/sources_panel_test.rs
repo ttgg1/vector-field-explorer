@@ -2137,3 +2137,37 @@ fn source_panel_keeps_weak_fields_above_the_subnormal_rounding_threshold_availab
             .any(|line| line.a[..3] != line.b[..3])
     );
 }
+
+#[test]
+fn source_panel_disables_fields_at_the_subnormal_rounding_tie() {
+    let mut state = State::new(true);
+    state.set_field_mode(FieldMode::Sources);
+    state.set_streamlines(true);
+    let mut scene = state.sources.clone();
+    scene.display = SourceDisplay::Electric;
+    scene.softening = 1.0;
+    let rounding_tie = 2.0_f64.powi(-150) / (2.0 / (3.0 * 3.0_f64.sqrt()));
+    let mut source = SourceKindTag::PointCharge.default_source();
+    source.kind = SourceKind::PointCharge {
+        charge: rounding_tie,
+    };
+    scene.add(source).unwrap();
+    state.set_source_scene(scene);
+
+    let output = paint_panel(
+        &context(),
+        1200.0,
+        &mut state,
+        &mut SourcesPanelState::default(),
+        false,
+        3,
+    );
+    assert!(
+        nodes(&output).iter().any(|node| {
+            node.label.contains("Streamlines unavailable")
+                && node.label.contains("f32 subnormal rounding threshold")
+        }),
+        "a field bound at the ties-to-even zero threshold must be explained as unavailable"
+    );
+    assert!(state.snapshot().lines.is_empty());
+}

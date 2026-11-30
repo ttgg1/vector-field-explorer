@@ -4140,7 +4140,7 @@ impl State {
         }
         let smallest_component = f64::from(f32::from_bits(1));
         let zero_rounding_threshold = smallest_component * 0.5;
-        if absolute_charge == 0.0 || peak < zero_rounding_threshold {
+        if absolute_charge == 0.0 || peak <= zero_rounding_threshold {
             let noun = if charge_count == 1 {
                 "charge"
             } else {
