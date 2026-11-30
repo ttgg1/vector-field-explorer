@@ -54,6 +54,16 @@ pub const WAVE_SVG_NOTE: &str = "PNG and GUI screenshots include the wave arrows
 /// The existing animation control is disabled in Maxwell, so the panel must not
 /// imply that a wave animation can be exported.
 pub const WAVE_ANIMATION_NOTE: &str = "Animation export is unavailable in Maxwell mode, so the wave arrows cannot be exported as video or GIF.";
+/// The wave streamline overlay is an instantaneous slice, not a frozen capture.
+pub const WAVE_STREAMLINES_NOTE: &str = "Instantaneous field lines: they follow the arrow clock between frames but hold time fixed through each trace, using the normalized c = 1 wave, the current plane and 4 x 4 automatic seeds. Click seeds and seed settings are not used.";
+/// Static Maxwell cases have no plane-wave field to trace.
+pub const WAVE_STATIC_LINE_NOTE: &str =
+    "Field lines need an enabled plane wave; static Maxwell cases are unsupported.";
+/// A wave in full 3D has no plane slice to trace.
+pub const WAVE_PLANE_LINE_NOTE: &str =
+    "Field lines need an active plane slice; a wave in full 3D has no in-plane direction to trace.";
+/// A zero field or a family normal to the plane has no in-plane direction.
+pub const WAVE_DIRECTION_LINE_NOTE: &str = "A zero field or a family pointing straight out of the plane has no in-plane direction to trace.";
 
 /// A one-shot request from the panel to the app.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -469,7 +479,7 @@ pub fn show(
 fn show_wave_section(
     ui: &mut egui::Ui,
     panel: &mut MaxwellPanelState,
-    state: &State,
+    state: &mut State,
     commit_now: &mut bool,
 ) {
     let mut wave = panel.wave;
@@ -493,6 +503,21 @@ fn show_wave_section(
                 wave = panel.wave;
                 changed = true;
             }
+
+            ui.label("Field lines");
+            ui.label(WAVE_STREAMLINES_NOTE);
+            let mut selected = state.maxwell_streamline_family();
+            ui.horizontal_wrapped(|ui| {
+                ui.radio_value(&mut selected, None, "Off");
+                ui.radio_value(&mut selected, Some(FieldFamily::Electric), "Electric (E)");
+                ui.radio_value(&mut selected, Some(FieldFamily::Magnetic), "Magnetic (B)");
+            });
+            if selected != state.maxwell_streamline_family() {
+                state.set_maxwell_streamline_family(selected);
+            }
+            ui.label(WAVE_STATIC_LINE_NOTE);
+            ui.label(WAVE_PLANE_LINE_NOTE);
+            ui.label(WAVE_DIRECTION_LINE_NOTE);
 
             if let Some(spec) = wave.as_mut() {
                 let (_, release) =

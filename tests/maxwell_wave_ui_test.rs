@@ -17,16 +17,19 @@ use vector_field_explorer::animation_job::AnimationEligibility;
 use vector_field_explorer::field_probe::{
     CirculationLoop, GaussianSurface, LoopKind, ProbeField, SurfaceKind, circulation, flux,
 };
+use vector_field_explorer::layer_style::LayerId;
 use vector_field_explorer::maxwell_wave::{MAX_AMPLITUDE, WaveSpec, sample_wave};
 use vector_field_explorer::persistence::ViewRecord;
+use vector_field_explorer::plane::{PlaneAxis, PlaneView};
+use vector_field_explorer::renderer::LineInstanceGPU;
 use vector_field_explorer::source_scene::{ELECTRIC_COLOR, FieldMode, MAGNETIC_COLOR};
 use vector_field_explorer::sources::FieldFamily;
 use vector_field_explorer::ui::maxwell_panel::{
     self, MaxwellPanelState, WAVE_ANIMATION_NOTE, WAVE_NORMALIZED_NOTE, WAVE_SCOPE_NOTE,
-    WAVE_STATUS_CLOCK_NOTE, WAVE_SVG_NOTE,
+    WAVE_STATIC_LINE_NOTE, WAVE_STATUS_CLOCK_NOTE, WAVE_STREAMLINES_NOTE, WAVE_SVG_NOTE,
 };
 use vector_field_explorer::ui::sidebar::Controls;
-use vector_field_explorer::viewmodel::State;
+use vector_field_explorer::viewmodel::{STREAMLINE_MAX_LEN, State};
 
 fn valid_wave() -> WaveSpec {
     WaveSpec {
@@ -543,6 +546,458 @@ fn wave_panel_never_promises_an_unsupported_animation_export() {
         "Maxwell animation export is disabled rather than promised"
     );
     assert!(eligibility.reason.is_some());
+}
+
+/// The exact wave the streamline slice checks: +X propagation, +Y
+/// polarization, wavelength 2 (so t = 1 reverses the sampled phase at x = 0).
+fn streamline_wave() -> WaveSpec {
+    WaveSpec {
+        amplitude: 2.0,
+        wavelength: 2.0,
+        direction: Vec3::X,
+        polarization: Vec3::Y,
+        phase: 0.0,
+    }
+}
+
+/// A plane at X = 0, where E points along local +v and B along local -u.
+fn x_plane_wave_state() -> State {
+    let mut state = State::new(true);
+    state.set_field_mode(FieldMode::Maxwell);
+    state.set_mode(false);
+    assert!(state.set_maxwell_wave(Some(streamline_wave())));
+    let grid = state.plane_grid();
+    assert!(grid.x >= 3, "the slice needs a middle x sample");
+    assert!(state.set_plane(PlaneView {
+        enabled: true,
+        axis: PlaneAxis::X,
+        index: grid.x / 2,
+    }));
+    state.time = 0.0;
+    state.refresh_maxwell_sampling();
+    state
+}
+
+/// Segments the selected family adds over the Off baseline. The Maxwell branch
+/// appends the overlay after the unchanged case outline.
+fn added_lines(state: &State) -> Vec<LineInstanceGPU> {
+    let mut off = state.clone();
+    off.set_maxwell_streamline_family(None);
+    let baseline = off.snapshot().lines;
+    state
+        .snapshot()
+        .lines
+        .iter()
+        .skip(baseline.len())
+        .copied()
+        .collect()
+}
+
+fn start(line: &LineInstanceGPU) -> Vec3 {
+    Vec3::new(line.a[0], line.a[1], line.a[2])
+}
+
+fn end(line: &LineInstanceGPU) -> Vec3 {
+    Vec3::new(line.b[0], line.b[1], line.b[2])
+}
+
+/// Lines are GPU pods without `PartialEq`; compare their geometry and paint.
+fn line_key(line: &LineInstanceGPU) -> ([f32; 4], [f32; 4], [f32; 4]) {
+    (line.a, line.b, line.color)
+}
+
+fn arrow_key(
+    arrow: &vector_field_explorer::renderer::ArrowInstanceGPU,
+) -> ([f32; 4], [f32; 4], [f32; 4]) {
+    (arrow.origin, arrow.dir_len, arrow.color)
+}
+
+fn parallel(a: Vec3, b: Vec3) -> bool {
+    let aligned = a.normalize().dot(b.normalize()).abs();
+    aligned.is_finite() && aligned > 0.98
+}
+
+#[test]
+fn maxwell_wave_streamlines_follow_the_selected_family_and_clock() {
+    let mut state = x_plane_wave_state();
+    let frame = state.plane_frame().expect("an active x plane");
+    let spec = streamline_wave();
+    let baseline = state.snapshot().lines.clone();
+    assert!(
+        added_lines(&state).is_empty(),
+        "Off draws no overlay over the outline baseline"
+    );
+    // A dormant Formula parallel to Y + Z must never supply the traced vector.
+    assert!(state.set_formula("(0,1,1)".to_owned()));
+    let dormant = frame.project(Vec3::new(0.0, 1.0, 1.0));
+
+    for (family, color) in [
+        (FieldFamily::Electric, ELECTRIC_COLOR),
+        (FieldFamily::Magnetic, MAGNETIC_COLOR),
+    ] {
+        assert!(state.set_maxwell_streamline_family(Some(family)));
+        let lines = added_lines(&state);
+        assert!(!lines.is_empty(), "the selected family draws overlay lines");
+        for line in &lines {
+            let a = start(line);
+            let b = end(line);
+            assert!(
+                a.is_finite() && b.is_finite(),
+                "overlay segments stay finite"
+            );
+            assert_ne!(a, b, "overlay segments have positive length");
+            let sample = sample_wave(&spec, frame.to_world(a), f64::from(state.time))
+                .expect("an analytic sample at the segment start");
+            let analytic = frame.project(match family {
+                FieldFamily::Electric => sample.e,
+                FieldFamily::Magnetic => sample.b,
+            });
+            assert!(
+                parallel(b - a, analytic),
+                "segments follow the selected family's projected analytic sample"
+            );
+            assert!(
+                !parallel(b - a, dormant),
+                "the dormant Formula must not supply the traced direction"
+            );
+            assert_eq!(
+                line.color[..3],
+                rgb(color),
+                "the overlay uses the selected family's fixed arrow RGB"
+            );
+        }
+        assert_eq!(
+            state.snapshot().lines.len(),
+            baseline.len() + lines.len(),
+            "both arrow families and the outline stay in the scene"
+        );
+    }
+
+    // At t = 1 the wavelength-2 wave has flipped sign at x = 0, so every
+    // directed segment reverses relative to t = 0.
+    assert!(state.set_maxwell_streamline_family(Some(FieldFamily::Electric)));
+    let before = added_lines(&state);
+    assert!(!before.is_empty());
+    state.time = 1.0;
+    let after = added_lines(&state);
+    assert_eq!(
+        after.len(),
+        before.len(),
+        "the same seeds trace at the new clock"
+    );
+    for (first, later) in before.iter().zip(&after) {
+        assert!(
+            parallel(start(first) - end(first), end(later) - start(later)),
+            "the trace reverses with the arrow clock"
+        );
+    }
+
+    // Maxwell rejects the Formula click-seed route even when clicks are enabled.
+    assert!(state.set_streamlines(true));
+    state.set_seed_mode(vector_field_explorer::viewmodel::StreamlineSeedMode::Click);
+    let click = frame.to_world(Vec3::new(0.25, -0.25, 0.0));
+    assert!(
+        state
+            .click_streamlines_snapshot((0.0, 1.0), std::slice::from_ref(&click))
+            .is_empty(),
+        "a click plants no Formula-seeded geometry in Maxwell"
+    );
+}
+
+#[test]
+fn maxwell_wave_streamlines_require_a_committed_wave_and_plane() {
+    let mut state = x_plane_wave_state();
+    assert!(added_lines(&state).is_empty());
+    assert!(state.set_maxwell_streamline_family(Some(FieldFamily::Electric)));
+    assert!(
+        !added_lines(&state).is_empty(),
+        "a committed wave on a plane traces"
+    );
+
+    // Static Maxwell cases and a disabled wave have no field to trace.
+    assert!(state.set_maxwell_wave(None));
+    state.refresh_maxwell_sampling();
+    assert!(
+        added_lines(&state).is_empty(),
+        "static Maxwell cases have no lines"
+    );
+
+    assert!(state.set_maxwell_wave(Some(streamline_wave())));
+    state.refresh_maxwell_sampling();
+
+    // Full 3D has no active plane frame.
+    let plane = state.plane;
+    assert!(state.set_mode(true));
+    assert!(
+        added_lines(&state).is_empty(),
+        "full 3D has no plane to trace"
+    );
+    assert!(state.set_mode(false));
+    assert_eq!(state.plane, plane);
+
+    // A family pointing straight out of the selected plane has no direction.
+    let grid = state.plane_grid();
+    assert!(state.set_plane(PlaneView {
+        enabled: true,
+        axis: PlaneAxis::Y,
+        index: grid.y / 2,
+    }));
+    assert!(
+        added_lines(&state).is_empty(),
+        "E is normal to a Y plane and cannot be traced there"
+    );
+    assert!(state.set_plane(plane));
+
+    // Zero amplitude and a non-finite clock are unavailable too.
+    let zero = WaveSpec {
+        amplitude: 0.0,
+        ..streamline_wave()
+    };
+    assert!(state.set_maxwell_wave(Some(zero)));
+    state.refresh_maxwell_sampling();
+    assert!(
+        added_lines(&state).is_empty(),
+        "a zero field has no in-plane direction"
+    );
+    assert!(state.set_maxwell_wave(Some(streamline_wave())));
+    state.refresh_maxwell_sampling();
+    state.time = f32::NAN;
+    assert!(
+        added_lines(&state).is_empty(),
+        "non-finite time draws no lines"
+    );
+    state.time = 0.0;
+
+    // Repeated snapshots are deterministic and bounded by 16 seeds times the
+    // existing point budget; stored seed settings never change.
+    let seeds_before = (
+        state.seed_mode,
+        state.streamline_count,
+        state.seed_layout.clone(),
+    );
+    let first = added_lines(&state);
+    for _ in 0..3 {
+        assert_eq!(
+            added_lines(&state).iter().map(line_key).collect::<Vec<_>>(),
+            first.iter().map(line_key).collect::<Vec<_>>(),
+            "automatic seeds are deterministic"
+        );
+    }
+    assert!(
+        first.len() <= 16 * (STREAMLINE_MAX_LEN - 1),
+        "the overlay respects the 4x4 seed grid and point budget"
+    );
+    assert_eq!(
+        (
+            state.seed_mode,
+            state.streamline_count,
+            state.seed_layout.clone()
+        ),
+        seeds_before,
+        "the overlay never edits stored seed settings"
+    );
+
+    // Flow width/opacity change only the overlay, not the existing arrows.
+    let arrows_before = state.snapshot().arrows.clone();
+    let lines_before = first.clone();
+    // `LayerId::Flow` is index 1 in `LayerStyles::layers` (layer_style.rs).
+    assert_eq!(LayerId::Flow, LayerId::ALL[1]);
+    state.layer_styles.layers[1] = vector_field_explorer::layer_style::LayerOverride {
+        width: Some(2.0),
+        opacity: Some(0.5),
+        ..Default::default()
+    };
+    let arrows_after = state.snapshot().arrows.clone();
+    let lines_after = added_lines(&state);
+    assert_eq!(
+        arrows_before.iter().map(arrow_key).collect::<Vec<_>>(),
+        arrows_after.iter().map(arrow_key).collect::<Vec<_>>(),
+        "arrow sets are untouched by Flow style"
+    );
+    assert!(!lines_after.is_empty());
+    assert!(
+        lines_after
+            .iter()
+            .all(|line| line.b[3] > lines_before[0].b[3]),
+        "Flow width reaches the overlay"
+    );
+    assert!(
+        lines_after
+            .iter()
+            .all(|line| (line.color[3] - 0.5).abs() < 1e-6),
+        "Flow opacity reaches the overlay"
+    );
+}
+
+fn panel_frame_with_events(
+    ctx: &egui::Context,
+    state: &mut State,
+    panel: &mut MaxwellPanelState,
+    events: Vec<egui::Event>,
+) -> egui::FullOutput {
+    let mut output = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1200.0, 1800.0),
+            )),
+            events,
+            ..Default::default()
+        },
+        |ui| {
+            egui::CentralPanel::default().show(ui, |ui| {
+                let _ = maxwell_panel::show(ui, panel, state, false);
+            });
+        },
+    );
+    output.textures_delta.clear();
+    output
+}
+
+fn widget_rects(output: &egui::FullOutput) -> Vec<(String, egui::Rect)> {
+    let Some(update) = output.platform_output.accesskit_update.as_ref() else {
+        return Vec::new();
+    };
+    update
+        .nodes
+        .iter()
+        .filter_map(|(_, node)| {
+            let bounds = node.bounds()?;
+            let text = node
+                .label()
+                .or_else(|| node.value())
+                .unwrap_or_default()
+                .to_owned();
+            Some((
+                text,
+                egui::Rect::from_min_max(
+                    egui::pos2(bounds.x0 as f32, bounds.y0 as f32),
+                    egui::pos2(bounds.x1 as f32, bounds.y1 as f32),
+                ),
+            ))
+        })
+        .collect()
+}
+
+/// Press and release the widget whose AccessKit label matches `label`.
+fn click_label(ctx: &egui::Context, state: &mut State, panel: &mut MaxwellPanelState, label: &str) {
+    let out = panel_frame(ctx, 1200.0, 1800.0, state, panel);
+    let pos = widget_rects(&out)
+        .into_iter()
+        .find(|(text, _)| text == label)
+        .map(|(_, rect)| rect.center())
+        .unwrap_or_else(|| panic!("no widget labelled {label:?}"));
+    let pointer = |pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    panel_frame_with_events(ctx, state, panel, vec![pointer(true)]);
+    panel_frame_with_events(ctx, state, panel, vec![pointer(false)]);
+}
+
+#[test]
+fn maxwell_wave_panel_selects_the_visible_streamline_family() {
+    let ctx = context();
+    let mut state = x_plane_wave_state();
+    let mut panel = MaxwellPanelState::default();
+    panel.sync_from(&state);
+    panel.wave_open = true;
+    let spec = state.maxwell_wave().expect("a committed wave");
+
+    let texts =
+        painted_texts(&panel_frame(&ctx, 1200.0, 1800.0, &mut state, &mut panel)).join("\n");
+    for note in [
+        WAVE_STREAMLINES_NOTE,
+        WAVE_STATIC_LINE_NOTE,
+        "Enable plane wave",
+    ] {
+        assert!(texts.contains(note), "the panel explains {note:?}: {texts}");
+    }
+    assert!(
+        state.maxwell_streamline_family().is_none(),
+        "Off is the default"
+    );
+    assert!(added_lines(&state).is_empty());
+    assert!(
+        widget_rects(&panel_frame(&ctx, 1200.0, 1800.0, &mut state, &mut panel))
+            .iter()
+            .any(|(text, _)| text == "Electric (E)"),
+        "the panel offers the Electric (E) choice"
+    );
+
+    // Drive the panel itself: enable the wave, choose E, then B, then Off.
+    assert!(state.set_maxwell_wave(None));
+    state.refresh_maxwell_sampling();
+    panel.sync_from(&state);
+    panel.wave_open = true;
+    // The panel's remembered spec is the one the user had before disabling.
+    panel.last_wave = Some(spec);
+    click_label(&ctx, &mut state, &mut panel, "Enable plane wave");
+    assert_eq!(
+        state.maxwell_wave(),
+        Some(spec),
+        "the panel commits the wave"
+    );
+    click_label(&ctx, &mut state, &mut panel, "Electric (E)");
+    assert_eq!(
+        state.maxwell_streamline_family(),
+        Some(FieldFamily::Electric)
+    );
+    let electric = added_lines(&state);
+    assert!(!electric.is_empty(), "E paints traced lines");
+
+    click_label(&ctx, &mut state, &mut panel, "Magnetic (B)");
+    assert_eq!(
+        state.maxwell_streamline_family(),
+        Some(FieldFamily::Magnetic)
+    );
+    let magnetic = added_lines(&state);
+    assert!(!magnetic.is_empty(), "B paints traced lines");
+    assert_ne!(
+        electric[0].color[..3],
+        magnetic[0].color[..3],
+        "E and B draw distinct family colours"
+    );
+    assert_eq!(
+        state.maxwell_wave(),
+        Some(spec),
+        "family changes never commit an edit"
+    );
+
+    // Rotating the plane makes the selected E family normal to the slice.
+    let original_plane = state.plane;
+    let grid = state.plane_grid();
+    click_label(&ctx, &mut state, &mut panel, "Electric (E)");
+    assert!(state.set_plane(PlaneView {
+        enabled: true,
+        axis: PlaneAxis::Y,
+        index: grid.y / 2,
+    }));
+    assert!(
+        added_lines(&state).is_empty(),
+        "a normal family cannot be traced"
+    );
+    let texts =
+        painted_texts(&panel_frame(&ctx, 1200.0, 1800.0, &mut state, &mut panel)).join("\n");
+    assert!(
+        texts.contains("no in-plane direction"),
+        "the panel explains why the trace is unavailable: {texts}"
+    );
+    assert!(state.set_plane(original_plane));
+    assert_eq!(
+        added_lines(&state).len(),
+        electric.len(),
+        "restore the experiment"
+    );
+
+    // Return to Off and keep the committed wave exactly as it started.
+    click_label(&ctx, &mut state, &mut panel, "Off");
+    assert!(state.maxwell_streamline_family().is_none());
+    assert!(added_lines(&state).is_empty());
+    assert_eq!(state.maxwell_wave(), Some(spec));
+    assert_eq!(state.plane, original_plane);
 }
 
 fn rgb(color: [u8; 3]) -> [f32; 3] {

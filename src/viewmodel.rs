@@ -680,6 +680,9 @@ pub struct State {
     /// Optional source-free plane wave; while set it replaces the selected
     /// case's sampling with two fixed-family E/B arrow sets.
     maxwell_wave: Option<WaveSpec>,
+    /// Session-only field family traced by the plane-wave overlay. `None` is
+    /// Off; changing it dirties the scene but never edits the wave or persists.
+    maxwell_streamline_family: Option<FieldFamily>,
     /// The last plane-wave sampling pass, if a wave is enabled.
     pub maxwell_wave_sampling: Option<WaveArrowSets>,
     /// The last rejected wave edit, with the slice A validation message.
@@ -994,6 +997,31 @@ fn gradient_arrow_lines(
         counts.arrows += 1;
     }
     (lines, counts)
+}
+
+/// The committed wave sampled in the current slice, with one clock reading
+/// frozen for the whole trace. The world sample comes from `sample_wave` and
+/// the vector is projected back into the same plane before tracing.
+struct WaveSliceFlow<'a> {
+    spec: &'a WaveSpec,
+    family: FieldFamily,
+    frame: PlaneFrame,
+    time: f64,
+}
+
+impl Flow for WaveSliceFlow<'_> {
+    fn eval(&self, point: Vec3, _t: f32) -> Option<Vec3> {
+        let sample = sample_wave(self.spec, self.frame.to_world(point), self.time)?;
+        let vector = match self.family {
+            FieldFamily::Electric => sample.e,
+            FieldFamily::Magnetic => sample.b,
+        };
+        Some(self.frame.project(vector))
+    }
+
+    fn zero_velocity_is_stationary(&self) -> bool {
+        true
+    }
 }
 
 impl State {
@@ -1646,6 +1674,7 @@ impl State {
             maxwell: MaxwellScene::default(),
             maxwell_sampling: None,
             maxwell_wave: None,
+            maxwell_streamline_family: None,
             maxwell_wave_sampling: None,
             maxwell_wave_error: None,
             maxwell_error: None,
@@ -2229,6 +2258,23 @@ impl State {
     /// The durable optional plane wave.
     pub fn maxwell_wave(self: &State) -> Option<WaveSpec> {
         self.maxwell_wave
+    }
+
+    /// The field family traced by the instantaneous wave overlay; `None` is Off.
+    pub fn maxwell_streamline_family(self: &State) -> Option<FieldFamily> {
+        self.maxwell_streamline_family
+    }
+
+    /// Select the field family traced by the instantaneous wave overlay.
+    /// `None` is Off. This is a session-only view choice: it dirties the scene
+    /// when changed but never edits the committed wave, seed settings or any
+    /// persisted record.
+    pub fn set_maxwell_streamline_family(self: &mut State, family: Option<FieldFamily>) -> bool {
+        if self.maxwell_streamline_family == family {
+            return false;
+        }
+        self.maxwell_streamline_family = family;
+        self.mark_dirty()
     }
 
     /// Restore a stored wave without dirtying the first scene. The spec is
@@ -4815,6 +4861,60 @@ impl State {
         }
     }
 
+    /// Instantaneous field lines for the enabled plane wave. Only a committed
+    /// enabled wave on an active plane qualifies; both arrow families keep
+    /// their own draw. A deterministic 4 x 4 seed grid (no jitter, no clicks,
+    /// no stored seed settings) uses the shared bounded point/step options.
+    fn maxwell_wave_streamlines(self: &State, styles: &LayerStyles) -> Vec<LineInstanceGPU> {
+        let Some(family) = self.maxwell_streamline_family else {
+            return Vec::new();
+        };
+        let Some(spec) = self.maxwell_wave.as_ref() else {
+            return Vec::new();
+        };
+        let Some(frame) = self.plane_frame() else {
+            return Vec::new();
+        };
+        let time = f64::from(self.time);
+        let flow = WaveSliceFlow {
+            spec,
+            family,
+            frame,
+            time,
+        };
+        let domain = frame.local_domain();
+        let opts = self.streamline_opts();
+        let layer = self.flow_layer_style_for(styles);
+        let family_colors = FamilyColors::resolve(styles);
+        let rgb = match family {
+            FieldFamily::Electric => family_colors.electric,
+            FieldFamily::Magnetic => family_colors.magnetic,
+        };
+        let color = [
+            rgb[0] as f32 / 255.0,
+            rgb[1] as f32 / 255.0,
+            rgb[2] as f32 / 255.0,
+            sanitized_opacity(layer.opacity),
+        ];
+        let mut lines: Vec<LineInstanceGPU> = Vec::new();
+        for seed in domain.grid_points(UVec3::new(4, 4, 1)) {
+            let path = trace_at(&flow, seed, &domain, &opts, self.time);
+            for pair in path.windows(2) {
+                lines.push(LineInstanceGPU {
+                    a: [pair[0].x, pair[0].y, pair[0].z, 1.0],
+                    b: [
+                        pair[1].x,
+                        pair[1].y,
+                        pair[1].z,
+                        STREAMLINE_WIDTH * layer.width,
+                    ],
+                    color,
+                });
+            }
+        }
+        lines
+    }
+
     /// Trace one seed and push its coloured segments: one instance per segment,
     /// coloured at the segment's start by the same [`color_range`] the arrows
     /// use. The trace and the colour vector both come from
@@ -4904,7 +5004,13 @@ impl State {
     ) -> Vec<LineInstanceGPU> {
         if matches!(
             self.field_mode,
-            FieldMode::Sources | FieldMode::Induction | FieldMode::Materials | FieldMode::Ode
+            FieldMode::Sources
+                | FieldMode::Induction
+                | FieldMode::Materials
+                | FieldMode::Ode
+                // Maxwell has its own bounded automatic slice overlay; a
+                // Formula click burst must never seed geometry there.
+                | FieldMode::Maxwell
         ) || !self.streamlines
         {
             return Vec::new();
@@ -5059,7 +5165,7 @@ impl State {
             );
             let opacity = sanitized_opacity(resolved.opacity);
             let width_multiplier = sanitized_width_for_style(resolved.width);
-            let lines = maxwell_outline(&self.maxwell, &domain, plane.as_ref())
+            let mut lines = maxwell_outline(&self.maxwell, &domain, plane.as_ref())
                 .into_iter()
                 .map(|segment| LineInstanceGPU {
                     a: [segment.a[0], segment.a[1], segment.a[2], 1.0],
@@ -5072,6 +5178,10 @@ impl State {
                     color: styled_teaching_line_color(segment.color, opacity, resolved.color),
                 })
                 .collect::<Vec<_>>();
+            // The instantaneous wave overlay is appended after the case
+            // outline: reference, outline, click and capture routes stay as
+            // they were, and no other field mode substitutes this adapter.
+            lines.extend(self.maxwell_wave_streamlines(styles));
             return SceneGPU {
                 arrows: Arc::new(arrows),
                 lines: Arc::new(lines),
