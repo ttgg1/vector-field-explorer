@@ -2088,10 +2088,44 @@ fn source_panel_explains_when_charge_falls_below_the_streamline_range() {
     assert!(
         nodes(&output).iter().any(|node| {
             node.label.contains("Streamlines unavailable")
-                && node.label.contains("below the smallest representable")
+                && node.label.contains("below the f32 subnormal rounding threshold")
                 && node.label.contains("Increase charge")
         }),
         "the panel should explain why an unrepresentably weak field cannot be traced"
     );
     assert!(state.snapshot().lines.is_empty());
+}
+
+#[test]
+fn source_panel_keeps_weak_fields_above_the_subnormal_rounding_threshold_available() {
+    use glam::Vec3;
+
+    let mut state = State::new(true);
+    state.set_field_mode(FieldMode::Sources);
+    state.set_streamlines(true);
+    let mut scene = state.sources.clone();
+    scene.display = SourceDisplay::Electric;
+    scene.softening = 1.0;
+    let mut source = SourceKindTag::PointCharge.default_source();
+    source.kind = SourceKind::PointCharge { charge: 2e-45 };
+    scene.add(source).unwrap();
+    state.set_source_scene(scene);
+    let seed = Vec3::new(std::f32::consts::FRAC_1_SQRT_2, 0.0, 0.0);
+    state.apply_generated_seeds(&[seed]).unwrap();
+
+    let output = paint_panel(
+        &context(),
+        1200.0,
+        &mut state,
+        &mut SourcesPanelState::default(),
+        false,
+        3,
+    );
+    assert!(
+        !nodes(&output)
+            .iter()
+            .any(|node| node.label.contains("Streamlines unavailable")),
+        "a field whose peak rounds to a nonzero f32 subnormal remains available"
+    );
+    assert!(state.snapshot().lines.iter().any(|line| line.a[..3] != line.b[..3]));
 }

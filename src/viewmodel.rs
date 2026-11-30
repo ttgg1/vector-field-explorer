@@ -4139,14 +4139,15 @@ impl State {
             ));
         }
         let smallest_component = f64::from(f32::from_bits(1));
-        if absolute_charge == 0.0 || peak < smallest_component {
+        let zero_rounding_threshold = smallest_component * 0.5;
+        if absolute_charge == 0.0 || peak < zero_rounding_threshold {
             let noun = if charge_count == 1 {
                 "charge"
             } else {
                 "charges"
             };
             return Err(format!(
-                "The conservative field bound is below the smallest representable streamline component for {charge_count} enabled point {noun}, total absolute charge {absolute_charge:e}, and softening {}. Increase charge strengths or decrease softening.",
+                "The conservative field bound is below the f32 subnormal rounding threshold for {charge_count} enabled point {noun}, total absolute charge {absolute_charge:e}, and softening {}. Increase charge strengths or decrease softening.",
                 self.sources.softening
             ));
         }
