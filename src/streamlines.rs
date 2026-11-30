@@ -79,13 +79,13 @@ fn integrate<F: Flow + ?Sized>(
     let mut p = start;
     while line.len() < budget {
         let f0 = flow_at(flow, p, sign, t);
-        let mag = f0.length();
-        if mag <= 0.0 {
+        if f0 == Vec3::ZERO {
             break;
         }
-        let next = if mag.is_infinite() {
-            // The components are finite, but squaring them overflowed in f32.
-            // Widen the entire RK4 step, including the weighted slope sum.
+        let mag = f0.length();
+        let next = if !mag.is_finite() || mag == 0.0 {
+            // The components are finite, but their f32 norm overflowed or
+            // underflowed. Widen the entire RK4 step, including its slopes.
             let start = p.as_dvec3();
             let f0 = f0.as_dvec3();
             let h = f64::from(step_scale) / f0.length();

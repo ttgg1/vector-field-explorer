@@ -4138,6 +4138,18 @@ impl State {
                 self.sources.softening
             ));
         }
+        let smallest_component = f64::from(f32::from_bits(1));
+        if absolute_charge == 0.0 || peak < smallest_component {
+            let noun = if charge_count == 1 {
+                "charge"
+            } else {
+                "charges"
+            };
+            return Err(format!(
+                "The conservative field bound is below the smallest representable streamline component for {charge_count} enabled point {noun}, total absolute charge {absolute_charge:e}, and softening {}. Increase charge strengths or decrease softening.",
+                self.sources.softening
+            ));
+        }
         Ok(())
     }
 
@@ -4736,6 +4748,9 @@ impl State {
         if !self.streamlines
             || (self.seed_mode == StreamlineSeedMode::Click && self.seed_layout.is_empty())
         {
+            return Vec::new();
+        }
+        if self.field_mode == FieldMode::Sources && self.source_streamline_availability().is_err() {
             return Vec::new();
         }
         // An explicit layout replaces both the density-derived grid and the

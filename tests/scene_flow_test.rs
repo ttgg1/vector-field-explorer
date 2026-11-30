@@ -199,6 +199,35 @@ fn cancelling_charges_preserve_the_residual_electric_field() {
 }
 
 #[test]
+fn weak_point_charge_traces_when_f32_length_underflows() {
+    use vector_field_explorer::source_scene::{FieldMode, SourceDisplay, SourceKindTag};
+    use vector_field_explorer::sources::SourceKind;
+    let mut state = State::new(true);
+    state.set_field_mode(FieldMode::Sources);
+    let mut scene = state.sources.clone();
+    scene.display = SourceDisplay::Electric;
+    scene.softening = 1.0;
+    let mut source = SourceKindTag::PointCharge.default_source();
+    source.kind = SourceKind::PointCharge { charge: 1e-25 };
+    scene.add(source).unwrap();
+    state.set_source_scene(scene);
+    state.set_streamlines(true);
+    let seed = Vec3::new(0.5, 0.25, 0.0);
+    state.apply_generated_seeds(&[seed]).unwrap();
+
+    let field = state.scene_flow().eval(seed, 0.0).unwrap();
+    assert!(field.is_finite() && field != Vec3::ZERO);
+    assert_eq!(field.length(), 0.0, "the f32 squared norm underflows");
+
+    let lines = state.snapshot().lines;
+    assert!(lines.iter().any(|line| {
+        let a = Vec3::from_slice(&line.a);
+        let b = Vec3::from_slice(&line.b);
+        a == seed && b.is_finite() && (b - a).normalize_or_zero().dot(seed.normalize()) > 0.999
+    }));
+}
+
+#[test]
 fn strong_finite_charge_traces_finite_outward_segments() {
     use vector_field_explorer::source_scene::{FieldMode, SourceDisplay, SourceKindTag};
     use vector_field_explorer::sources::SourceKind;

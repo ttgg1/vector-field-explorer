@@ -2063,3 +2063,35 @@ fn source_panel_explains_when_charge_exceeds_the_streamline_range() {
             .any(|line| line.a[..3] != line.b[..3])
     );
 }
+
+#[test]
+fn source_panel_explains_when_charge_falls_below_the_streamline_range() {
+    let mut state = State::new(true);
+    state.set_field_mode(FieldMode::Sources);
+    state.set_streamlines(true);
+    let mut scene = state.sources.clone();
+    scene.display = SourceDisplay::Electric;
+    scene.softening = 1.0;
+    let mut source = SourceKindTag::PointCharge.default_source();
+    source.kind = SourceKind::PointCharge { charge: 1e-100 };
+    scene.add(source).unwrap();
+    state.set_source_scene(scene);
+
+    let output = paint_panel(
+        &context(),
+        1200.0,
+        &mut state,
+        &mut SourcesPanelState::default(),
+        false,
+        3,
+    );
+    assert!(
+        nodes(&output).iter().any(|node| {
+            node.label.contains("Streamlines unavailable")
+                && node.label.contains("below the smallest representable")
+                && node.label.contains("Increase charge")
+        }),
+        "the panel should explain why an unrepresentably weak field cannot be traced"
+    );
+    assert!(state.snapshot().lines.is_empty());
+}
