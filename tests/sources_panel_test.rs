@@ -352,7 +352,7 @@ fn sources_panel_adds_removes_and_resets_through_real_widgets() {
         ));
         assert!(has(
             &painted,
-            "Streamlines and particles use the formula field; switch to Formula to use them."
+            "Streamlines unavailable: Both displays two fields. Select Electric to trace one field."
         ));
         let add = find(&painted, "Add").unwrap().rect.center();
         click_sources(&ctx, width, add, &mut state, &mut panel, compact);
@@ -1891,4 +1891,283 @@ fn a_text_edit_and_an_in_flight_omega_drag_commit_both_in_one_frame() {
         "the text edit reaches the committed spec"
     );
     assert_ne!(omega, 1.0, "the dragged omega reaches the committed spec");
+}
+
+#[test]
+fn unavailable_source_streamlines_explain_the_selected_scene() {
+    use vector_field_explorer::flow::Flow;
+    for (display, kind, softening, in_3d, reason) in [
+        (
+            SourceDisplay::Magnetic,
+            SourceKindTag::PointCharge,
+            0.1,
+            true,
+            "Magnetic",
+        ),
+        (
+            SourceDisplay::Both,
+            SourceKindTag::PointCharge,
+            0.1,
+            true,
+            "Both",
+        ),
+        (
+            SourceDisplay::Electric,
+            SourceKindTag::ChargedRing,
+            0.1,
+            true,
+            "Charged ring",
+        ),
+        (
+            SourceDisplay::Electric,
+            SourceKindTag::PointCharge,
+            0.0,
+            true,
+            "Softening",
+        ),
+        (
+            SourceDisplay::Electric,
+            SourceKindTag::PointCharge,
+            0.1,
+            false,
+            "plane",
+        ),
+    ] {
+        let ctx = context();
+        let mut state = State::new(in_3d);
+        state.set_formula("1, 1, 1".into());
+        state.set_field_mode(FieldMode::Sources);
+        let mut scene = state.sources.clone();
+        scene.display = display;
+        scene
+            .add(SourceKindTag::PointCharge.default_source())
+            .unwrap();
+        scene.add(kind.default_source()).unwrap();
+        scene.softening = softening;
+        state.set_source_scene(scene);
+        state.set_streamlines(true);
+        let output = paint_panel(
+            &ctx,
+            1200.0,
+            &mut state,
+            &mut SourcesPanelState::default(),
+            false,
+            3,
+        );
+        assert!(
+            nodes(&output)
+                .iter()
+                .any(|node| node.label.contains("Streamlines unavailable")
+                    && node.label.contains(reason)),
+            "{reason}"
+        );
+        assert!(state.snapshot().lines.is_empty(), "{reason}");
+        assert!(state.scene_flow().eval(glam::Vec3::ONE, 0.0).is_none());
+    }
+}
+
+#[test]
+fn sources_trace_at_most_32_seeds_and_keep_the_saved_layout_and_count() {
+    let mut state = State::new(true);
+    let mut scene = state.sources.clone();
+    scene.display = SourceDisplay::Electric;
+    scene.softening = 1.0;
+    scene
+        .add(SourceKindTag::PointCharge.default_source())
+        .unwrap();
+    state.set_source_scene(scene);
+    state.set_streamlines(true);
+    state.set_streamline_count(45);
+    let seed = glam::Vec3::splat(0.5);
+    state.apply_generated_seeds(&[seed]).unwrap();
+    state.set_field_mode(FieldMode::Sources);
+    let segments_per_seed = state.snapshot().lines.len();
+    assert!(segments_per_seed > 0);
+    state.apply_generated_seeds(&[seed; 35]).unwrap();
+    let layout = state.seed_layout().clone();
+    assert_eq!(state.snapshot().lines.len(), 32 * segments_per_seed);
+    let out = paint_panel(
+        &context(),
+        1200.0,
+        &mut state,
+        &mut SourcesPanelState::default(),
+        false,
+        3,
+    );
+    assert!(
+        nodes(&out)
+            .iter()
+            .any(|n| n.label.contains("32 of 36 seeds")),
+        "the active layout takes precedence over the count"
+    );
+    assert!(
+        nodes(&out)
+            .iter()
+            .any(|node| node.label.contains("saved seed count and layout")
+                && node.label.contains("Formula")
+                && node.label.contains("Features"))
+    );
+    state.set_field_mode(FieldMode::Formula);
+    assert_eq!(state.seed_layout(), &layout);
+    assert_eq!(state.streamline_count, 45);
+}
+
+#[test]
+fn source_panel_explains_when_charge_exceeds_the_streamline_range() {
+    let mut state = State::new(true);
+    state.set_field_mode(FieldMode::Sources);
+    state.set_streamlines(true);
+    let mut scene = state.sources.clone();
+    scene.display = SourceDisplay::Electric;
+    scene.softening = 1.0;
+    let mut source = SourceKindTag::PointCharge.default_source();
+    source.kind = SourceKind::PointCharge { charge: 1e100 };
+    scene.add(source).unwrap();
+    scene.add(source).unwrap();
+    state.set_source_scene(scene);
+    let out = paint_panel(
+        &context(),
+        1200.0,
+        &mut state,
+        &mut SourcesPanelState::default(),
+        false,
+        3,
+    );
+    assert!(
+        nodes(&out)
+            .iter()
+            .any(|n| n.label.contains("Streamlines unavailable")
+                && n.label.contains("Reduce charge")
+                && n.label.contains("softening 1")
+                && n.label.contains("2 enabled point charges")
+                && n.label.contains("2e100"))
+    );
+    assert!(state.snapshot().lines.is_empty());
+    let mut panel = SourcesPanelState::default();
+    panel.sync(&state.sources);
+    for index in 0..2 {
+        panel.set_strength(index, 1e30);
+        assert!(panel.commit(index, &mut state).is_none());
+    }
+    let recovered = paint_panel(&context(), 1200.0, &mut state, &mut panel, false, 3);
+    assert!(
+        nodes(&recovered)
+            .iter()
+            .any(|n| n.label.contains("static softened point-charge field"))
+    );
+    assert!(
+        state
+            .snapshot()
+            .lines
+            .iter()
+            .any(|line| line.a[..3] != line.b[..3])
+    );
+}
+
+#[test]
+fn source_panel_explains_when_charge_falls_below_the_streamline_range() {
+    let mut state = State::new(true);
+    state.set_field_mode(FieldMode::Sources);
+    state.set_streamlines(true);
+    let mut scene = state.sources.clone();
+    scene.display = SourceDisplay::Electric;
+    scene.softening = 1.0;
+    let mut source = SourceKindTag::PointCharge.default_source();
+    source.kind = SourceKind::PointCharge { charge: 1e-100 };
+    scene.add(source).unwrap();
+    state.set_source_scene(scene);
+
+    let output = paint_panel(
+        &context(),
+        1200.0,
+        &mut state,
+        &mut SourcesPanelState::default(),
+        false,
+        3,
+    );
+    assert!(
+        nodes(&output).iter().any(|node| {
+            node.label.contains("Streamlines unavailable")
+                && node
+                    .label
+                    .contains("below the f32 subnormal rounding threshold")
+                && node.label.contains("Increase charge")
+        }),
+        "the panel should explain why an unrepresentably weak field cannot be traced"
+    );
+    assert!(state.snapshot().lines.is_empty());
+}
+
+#[test]
+fn source_panel_keeps_weak_fields_above_the_subnormal_rounding_threshold_available() {
+    use glam::Vec3;
+
+    let mut state = State::new(true);
+    state.set_field_mode(FieldMode::Sources);
+    state.set_streamlines(true);
+    let mut scene = state.sources.clone();
+    scene.display = SourceDisplay::Electric;
+    scene.softening = 1.0;
+    let mut source = SourceKindTag::PointCharge.default_source();
+    source.kind = SourceKind::PointCharge { charge: 2e-45 };
+    scene.add(source).unwrap();
+    state.set_source_scene(scene);
+    let seed = Vec3::new(std::f32::consts::FRAC_1_SQRT_2, 0.0, 0.0);
+    state.apply_generated_seeds(&[seed]).unwrap();
+
+    let output = paint_panel(
+        &context(),
+        1200.0,
+        &mut state,
+        &mut SourcesPanelState::default(),
+        false,
+        3,
+    );
+    assert!(
+        !nodes(&output)
+            .iter()
+            .any(|node| node.label.contains("Streamlines unavailable")),
+        "a field whose peak rounds to a nonzero f32 subnormal remains available"
+    );
+    assert!(
+        state
+            .snapshot()
+            .lines
+            .iter()
+            .any(|line| line.a[..3] != line.b[..3])
+    );
+}
+
+#[test]
+fn source_panel_disables_fields_at_the_subnormal_rounding_tie() {
+    let mut state = State::new(true);
+    state.set_field_mode(FieldMode::Sources);
+    state.set_streamlines(true);
+    let mut scene = state.sources.clone();
+    scene.display = SourceDisplay::Electric;
+    scene.softening = 1.0;
+    let rounding_tie = 2.0_f64.powi(-150) / (2.0 / (3.0 * 3.0_f64.sqrt()));
+    let mut source = SourceKindTag::PointCharge.default_source();
+    source.kind = SourceKind::PointCharge {
+        charge: rounding_tie,
+    };
+    scene.add(source).unwrap();
+    state.set_source_scene(scene);
+
+    let output = paint_panel(
+        &context(),
+        1200.0,
+        &mut state,
+        &mut SourcesPanelState::default(),
+        false,
+        3,
+    );
+    assert!(
+        nodes(&output).iter().any(|node| {
+            node.label.contains("Streamlines unavailable")
+                && node.label.contains("f32 subnormal rounding threshold")
+        }),
+        "a field bound at the ties-to-even zero threshold must be explained as unavailable"
+    );
+    assert!(state.snapshot().lines.is_empty());
 }

@@ -2626,7 +2626,26 @@ fn show_inner(
     });
 
     if state.field_mode == crate::source_scene::FieldMode::Sources {
-        ui.label("Streamlines and particles use the formula field; switch to Formula to use them.");
+        section(ui, Section::Features, controls, None, |ui, controls| {
+            let available = super::sources_panel::show_streamline_status(ui, state);
+            ui.add_enabled(
+                available,
+                egui::Checkbox::new(&mut controls.streamlines, "Streamlines"),
+            );
+            if available
+                && controls.streamlines
+                && controls.seed_mode == StreamlineSeedMode::Click
+                && state.seed_layout().is_empty()
+            {
+                ui.label(
+                    "Click seeding is unavailable in Sources. Choose Auto to trace grid seeds.",
+                );
+                if ui.button("Use automatic seeds").clicked() {
+                    controls.seed_mode = StreamlineSeedMode::Auto;
+                }
+            }
+            ui.label("Particles and click seeding are unavailable in Sources.");
+        });
         baked_flow_section(ui, state);
     } else {
         let induction_mode = state.field_mode == crate::source_scene::FieldMode::Induction;

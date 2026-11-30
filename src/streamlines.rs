@@ -79,19 +79,42 @@ fn integrate<F: Flow + ?Sized>(
     let mut p = start;
     while line.len() < budget {
         let f0 = flow_at(flow, p, sign, t);
-        let mag = f0.length();
-        if mag <= 0.0 {
+        if f0 == Vec3::ZERO {
             break;
         }
-        let h = step_scale / mag;
-        let k1 = p + f0 * (h * 0.5);
-        let f1 = flow_at(flow, k1, sign, t);
-        let k2 = p + f1 * (h * 0.5);
-        let f2 = flow_at(flow, k2, sign, t);
-        let k3 = p + f2 * h;
-        let f3 = flow_at(flow, k3, sign, t);
-        let next = p + (f0 + f1 * 2.0 + f2 * 2.0 + f3) * (h / 6.0);
-        if !next.is_finite() || !inside(domain, next) {
+        let mag = f0.length();
+        let next = if !mag.is_finite() || mag == 0.0 {
+            // The components are finite, but their f32 norm overflowed or
+            // underflowed. Widen the entire RK4 step, including its slopes.
+            let start = p.as_dvec3();
+            let f0 = f0.as_dvec3();
+            let h = f64::from(step_scale) / f0.length();
+            let slope = |point: glam::DVec3| {
+                flow.eval(point.as_vec3(), t)
+                    .filter(|v| v.is_finite())
+                    .map(|v| v.as_dvec3() * f64::from(sign))
+            };
+            let Some(f1) = slope(start + f0 * (h * 0.5)) else {
+                break;
+            };
+            let Some(f2) = slope(start + f1 * (h * 0.5)) else {
+                break;
+            };
+            let Some(f3) = slope(start + f2 * h) else {
+                break;
+            };
+            (start + (f0 + 2.0 * f1 + 2.0 * f2 + f3) * (h / 6.0)).as_vec3()
+        } else {
+            let h = step_scale / mag;
+            let k1 = p + f0 * (h * 0.5);
+            let f1 = flow_at(flow, k1, sign, t);
+            let k2 = p + f1 * (h * 0.5);
+            let f2 = flow_at(flow, k2, sign, t);
+            let k3 = p + f2 * h;
+            let f3 = flow_at(flow, k3, sign, t);
+            p + (f0 + f1 * 2.0 + f2 * 2.0 + f3) * (h / 6.0)
+        };
+        if next == p || !next.is_finite() || !inside(domain, next) {
             break;
         }
         line.push(next);
@@ -374,6 +397,18 @@ pub fn explicit_streamline_seeds(
     three_dimensional: bool,
     salt: u64,
 ) -> Vec<Vec3> {
+    let mut seeds = explicit_seed_lattice(domain, count, three_dimensional, salt);
+    seeds.truncate(count as usize);
+    seeds
+}
+
+/// The whole lattice before a count or spatial coverage limit is applied.
+pub(crate) fn explicit_seed_lattice(
+    domain: &Domain,
+    count: u32,
+    three_dimensional: bool,
+    salt: u64,
+) -> Vec<Vec3> {
     if count == 0 {
         return Vec::new();
     }
@@ -385,18 +420,48 @@ pub fn explicit_streamline_seeds(
     let mut per_axis = (nominal.ceil() as u32).max(1);
     let mut previous = 0;
     loop {
-        let mut seeds = seed_grid(domain, per_axis, crate::viewmodel::STREAMLINE_JITTER, salt);
-        if seeds.len() >= count as usize {
-            seeds.truncate(count as usize);
-            return seeds;
-        }
-        // A fully degenerate domain cannot grow: return what one point can be.
-        if seeds.len() == previous {
+        let seeds = seed_grid(domain, per_axis, crate::viewmodel::STREAMLINE_JITTER, salt);
+        // A fully degenerate domain cannot grow beyond a single seed.
+        if seeds.len() >= count as usize || seeds.len() == previous {
             return seeds;
         }
         previous = seeds.len();
         per_axis += 1;
     }
+}
+
+/// Deterministic farthest-point sampling. Normalize axis extents so a thin
+/// plane or an elongated layout still receives coverage along each varying axis.
+pub(crate) fn spatially_spread_seeds(seeds: Vec<Vec3>, limit: usize) -> Vec<Vec3> {
+    if seeds.len() <= limit {
+        return seeds;
+    }
+    let min = seeds.iter().copied().fold(Vec3::MAX, Vec3::min).as_dvec3();
+    let max = seeds.iter().copied().fold(Vec3::MIN, Vec3::max).as_dvec3();
+    let weights = glam::DVec3::from_array(
+        (max - min)
+            .to_array()
+            .map(|span| if span > 0.0 { span.recip() } else { 0.0 }),
+    );
+    let mut candidates: Vec<_> = seeds
+        .into_iter()
+        .map(|seed| (seed, (seed.as_dvec3() - min) * weights, f64::INFINITY))
+        .collect();
+    let mut selected = Vec::with_capacity(limit);
+    let mut next = 0;
+    while selected.len() < limit {
+        let (seed, position, _) = candidates.swap_remove(next);
+        selected.push(seed);
+        let mut farthest = -1.0;
+        for (index, (_, candidate, nearest)) in candidates.iter_mut().enumerate() {
+            *nearest = nearest.min(candidate.distance_squared(position));
+            if *nearest > farthest {
+                next = index;
+                farthest = *nearest;
+            }
+        }
+    }
+    selected
 }
 
 /// Jittered volume lattice, with one layer on each zero-extent axis.

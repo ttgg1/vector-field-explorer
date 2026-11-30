@@ -769,7 +769,28 @@ pub fn show(ui: &mut egui::Ui, state: &mut State, panel: &mut SourcesPanelState,
     advanced(ui, state, panel);
     show_density_section(ui, state, panel);
 
-    ui.label("Streamlines and particles use the formula field; switch to Formula to use them.");
+    show_streamline_status(ui, state);
+    ui.label("To revise the saved seed count and layout, switch to Formula and open Controls → Features.");
+}
+
+pub(crate) fn show_streamline_status(ui: &mut egui::Ui, state: &State) -> bool {
+    match state.source_streamline_availability() {
+        Ok(()) => {
+            ui.label(format!("Electric streamlines follow the static softened point-charge field (softening {}).", state.sources.softening));
+            let requested = state.requested_streamline_seeds();
+            let limit = crate::viewmodel::SOURCE_STREAMLINE_SEED_LIMIT;
+            if requested > limit {
+                ui.label(format!(
+                    "Sources uses {limit} of {requested} seeds per frame."
+                ));
+            }
+            true
+        }
+        Err(reason) => {
+            ui.label(format!("Streamlines unavailable: {reason}"));
+            false
+        }
+    }
 }
 
 fn show_display(ui: &mut egui::Ui, state: &mut State, panel: &mut SourcesPanelState) {
@@ -1347,6 +1368,7 @@ fn advanced(ui: &mut egui::Ui, state: &mut State, panel: &mut SourcesPanelState)
                     .add(
                         egui::DragValue::new(&mut softening)
                             .speed(0.001)
+                            .clamp_existing_to_range(false)
                             .range(MIN_SOFTENING..=MAX_SOFTENING),
                     )
                     .changed()

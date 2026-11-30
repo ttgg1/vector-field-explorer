@@ -15,6 +15,8 @@ mod model;
 mod numeric;
 mod quadrature;
 
+pub(crate) use evaluate::point_charge_field;
+
 pub use evaluate::{Diagnostics, Estimate, Evaluator, FamilyResult, KERNEL_ID, Sample, StopReason};
 pub use model::{
     AccuracyRequest, EvalOptions, FieldFamily, InputError, InvalidOption, MAX_CELLS_PER_FAMILY,
