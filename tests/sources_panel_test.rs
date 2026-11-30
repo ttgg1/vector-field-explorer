@@ -2088,7 +2088,9 @@ fn source_panel_explains_when_charge_falls_below_the_streamline_range() {
     assert!(
         nodes(&output).iter().any(|node| {
             node.label.contains("Streamlines unavailable")
-                && node.label.contains("below the f32 subnormal rounding threshold")
+                && node
+                    .label
+                    .contains("below the f32 subnormal rounding threshold")
                 && node.label.contains("Increase charge")
         }),
         "the panel should explain why an unrepresentably weak field cannot be traced"
@@ -2127,5 +2129,11 @@ fn source_panel_keeps_weak_fields_above_the_subnormal_rounding_threshold_availab
             .any(|node| node.label.contains("Streamlines unavailable")),
         "a field whose peak rounds to a nonzero f32 subnormal remains available"
     );
-    assert!(state.snapshot().lines.iter().any(|line| line.a[..3] != line.b[..3]));
+    assert!(
+        state
+            .snapshot()
+            .lines
+            .iter()
+            .any(|line| line.a[..3] != line.b[..3])
+    );
 }
