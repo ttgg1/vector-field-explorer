@@ -7,13 +7,18 @@
 //! assertion goes through the app's normal UI entry point.
 
 use eframe::egui::{self, vec2};
+use glam::DVec3;
 
 use crate::support;
 
 use vector_field_explorer::VfApp;
 use vector_field_explorer::maxwell_wave::{WaveFamily, WaveSpec, plane_wave_formula};
 use vector_field_explorer::parameters::{Parameter, ParameterSet};
-use vector_field_explorer::source_scene::FieldMode;
+use vector_field_explorer::source_scene::{FieldMode, SourceDisplay, SourceEntry, SourceScene};
+use vector_field_explorer::sources::{
+    AccuracyRequest, EvalOptions, Evaluator, FamilyResult, Source, SourceKind, SourceSet,
+    WorkLimits,
+};
 use vector_field_explorer::ui::formula_typeset_panel::{
     FormulaTypesetPanelState, TOGGLE_HIDE, TOGGLE_SHOW, composed_formula, toggle_button,
 };
@@ -191,6 +196,269 @@ fn static_maxwell_equation_panel_reports_formula_transfer_unavailable() {
     assert!(node_rect(&out, "Use E as Formula").is_none());
     assert!(node_rect(&out, "Use B as Formula").is_none());
     assert!(action.is_none());
+}
+
+fn softened_point_charge_scene() -> SourceScene {
+    SourceScene {
+        display: SourceDisplay::Electric,
+        softening: 0.125,
+        entries: vec![
+            SourceEntry {
+                enabled: true,
+                source: Source {
+                    center: DVec3::new(-0.25, 0.5, 0.75),
+                    axis: DVec3::Z,
+                    kind: SourceKind::PointCharge { charge: 1.5 },
+                },
+            },
+            SourceEntry {
+                enabled: true,
+                source: Source {
+                    center: DVec3::new(0.75, -0.5, 0.25),
+                    axis: DVec3::Z,
+                    kind: SourceKind::PointCharge { charge: -0.4 },
+                },
+            },
+            // Disabled sources do not participate in the displayed field, so the
+            // fixed snapshot should be able to omit them safely.
+            SourceEntry {
+                enabled: false,
+                source: Source {
+                    center: DVec3::new(0.0, 0.0, 0.0),
+                    axis: DVec3::Z,
+                    kind: SourceKind::StraightWire { current: 3.0 },
+                },
+            },
+        ],
+        ..SourceScene::default()
+    }
+}
+
+#[test]
+fn active_softened_point_charges_show_the_equation_and_snapshot_action() {
+    let ctx = context();
+    let mut app = VfApp::new();
+    app.layout.help_visible = false;
+    assert!(app.state.set_source_scene(softened_point_charge_scene()));
+    let size = vec2(1280.0, 1000.0);
+    app_idle(&ctx, &mut app, size, 3);
+    click_app_label(&ctx, &mut app, size, "Sources");
+    assert_eq!(app.state.field_mode, FieldMode::Sources);
+    click_app_button(&ctx, &mut app, TOGGLE_SHOW);
+    app_idle(&ctx, &mut app, size, 3);
+
+    let shown = texts(&app_output(&ctx, &mut app, size, Vec::new())).join("\n");
+    assert!(
+        shown.contains("Electric field from softened point charges"),
+        "the panel names the current electric source model: {shown}"
+    );
+    assert!(
+        shown.to_lowercase().contains("fixed snapshot") && shown.contains("softening"),
+        "the transfer explains what it freezes: {shown}"
+    );
+    assert!(
+        shown.contains("Open snapshot in Formula"),
+        "the supported equation has an explicit transfer action: {shown}"
+    );
+    assert!(
+        shown.contains("(x -") || shown.contains("x -"),
+        "the field equation uses source-relative coordinates: {shown}"
+    );
+}
+
+#[test]
+fn unsupported_source_scenes_explain_why_formula_transfer_is_unavailable() {
+    let ctx = context();
+    let size = vec2(1280.0, 1000.0);
+    let mut app = VfApp::new();
+    app.layout.help_visible = false;
+    let mut cases = Vec::new();
+    for (display, reason) in [
+        (SourceDisplay::Magnetic, "Magnetic"),
+        (SourceDisplay::Both, "Both"),
+    ] {
+        let mut scene = softened_point_charge_scene();
+        scene.display = display;
+        cases.push((scene, reason));
+    }
+    let mut non_point = softened_point_charge_scene();
+    non_point.entries.retain(|entry| !entry.enabled);
+    non_point.entries.push(SourceEntry {
+        enabled: true,
+        source: Source {
+            center: DVec3::ZERO,
+            axis: DVec3::Z,
+            kind: SourceKind::StraightWire { current: 1.0 },
+        },
+    });
+    cases.push((non_point, "every enabled source"));
+
+    for (scene, reason) in cases {
+        app.state.set_source_scene(scene);
+        app.state.set_field_mode(FieldMode::Sources);
+        app.formula_typeset.open = true;
+        app_idle(&ctx, &mut app, size, 2);
+        let shown = texts(&app_output(&ctx, &mut app, size, Vec::new())).join("\n");
+        assert!(
+            shown.contains(reason),
+            "expected {reason:?} refusal: {shown}"
+        );
+        assert!(
+            !shown.contains("Open snapshot in Formula"),
+            "unsupported scene exposes no action: {shown}"
+        );
+    }
+}
+
+#[test]
+fn empty_and_invalid_source_scenes_explain_formula_transfer_refusal() {
+    let ctx = context();
+    let size = vec2(1280.0, 1000.0);
+    for (invalid, reason) in [
+        (false, "no enabled point charges are displayed"),
+        (true, "the committed source scene is invalid"),
+    ] {
+        let mut app = VfApp::new();
+        app.layout.help_visible = false;
+        let empty_electric_scene = SourceScene {
+            display: SourceDisplay::Electric,
+            ..SourceScene::default()
+        };
+        app.state.set_source_scene(empty_electric_scene);
+        app.state.set_field_mode(FieldMode::Sources);
+        if invalid {
+            // Simulate corrupted committed state that bypassed the validating
+            // scene setters (for example, damaged persisted data).
+            app.state.sources.softening = f64::NAN;
+        }
+        app.formula_typeset.open = true;
+        app_idle(&ctx, &mut app, size, 2);
+        let shown = texts(&app_output(&ctx, &mut app, size, Vec::new())).join("\n");
+        assert!(shown.contains(reason), "expected {reason:?}: {shown}");
+        assert!(
+            !shown.contains("Open snapshot in Formula"),
+            "refused Sources scene exposes no transfer action: {shown}"
+        );
+    }
+}
+
+#[test]
+fn sources_snapshot_transfers_and_matches_the_evaluator_and_undo_redo_restores_it() {
+    let ctx = context();
+    let mut app = VfApp::new();
+    app.layout.help_visible = false;
+    let original_formula = app.state.formula.clone();
+    let scene = softened_point_charge_scene();
+    let before_scene = scene.clone();
+    assert!(app.state.set_source_scene(scene));
+    let size = vec2(1280.0, 1000.0);
+    app_idle(&ctx, &mut app, size, 3);
+    click_app_label(&ctx, &mut app, size, "Sources");
+    click_app_button(&ctx, &mut app, TOGGLE_SHOW);
+    app_idle(&ctx, &mut app, size, 2);
+    click_app_button(&ctx, &mut app, "Open snapshot in Formula");
+    app_idle(&ctx, &mut app, size, 3);
+
+    assert_eq!(app.state.field_mode, FieldMode::Formula);
+    assert_eq!(app.state.sources, before_scene);
+    let formula = app.state.formula.clone();
+    assert!(
+        formula.contains("0.125"),
+        "softening is frozen in formula: {formula}"
+    );
+    let expressions = split_formula_components(&formula)
+        .into_iter()
+        .map(|component| component.parse::<meval::Expr>().expect("component parses"))
+        .map(|expression| {
+            expression
+                .bind4("x", "y", "z", "t")
+                .expect("component binds")
+        })
+        .collect::<Vec<_>>();
+    let enabled = before_scene.enabled_sources().copied().collect::<Vec<_>>();
+    let set = SourceSet::new(&enabled, &WorkLimits::default(), &|| false).unwrap();
+    let options = EvalOptions {
+        softening: before_scene.softening,
+        accuracy: AccuracyRequest {
+            epsilon: 1e-10,
+            ..AccuracyRequest::default()
+        },
+        ..EvalOptions::default()
+    };
+    let mut evaluator = Evaluator::new(&set, options, &|| false).unwrap();
+    for (point, time) in [
+        (DVec3::new(1.0, -0.75, 0.5), 0.0),
+        (DVec3::new(-1.25, 0.25, 1.5), 2.0),
+        (DVec3::new(0.1, 0.2, -0.3), -1.0),
+    ] {
+        let sample = evaluator.evaluate(point, &|| false);
+        let estimate = match sample.electric {
+            FamilyResult::TargetMet(estimate) | FamilyResult::AccuracyNotMet(estimate, _) => {
+                estimate
+            }
+            FamilyResult::Unavailable(reason) => panic!("source evaluator unavailable: {reason:?}"),
+        };
+        let actual = DVec3::new(
+            expressions[0](point.x, point.y, point.z, time),
+            expressions[1](point.x, point.y, point.z, time),
+            expressions[2](point.x, point.y, point.z, time),
+        );
+        let tolerance = 1e-12 + 1e-10 * estimate.value.length().max(actual.length());
+        assert!(
+            (actual - estimate.value).length() <= tolerance,
+            "at {point:?}: {actual:?} vs {:?}",
+            estimate.value
+        );
+    }
+
+    click_app_label(&ctx, &mut app, size, "Edit");
+    app_idle(&ctx, &mut app, size, 2);
+    click_app_label(
+        &ctx,
+        &mut app,
+        size,
+        "Undo open Sources snapshot in Formula Ctrl+Z",
+    );
+    app_idle(&ctx, &mut app, size, 3);
+    assert_eq!(app.state.field_mode, FieldMode::Sources);
+    assert_eq!(app.state.sources, before_scene);
+    assert_eq!(app.state.formula, original_formula);
+    click_app_label(&ctx, &mut app, size, "Edit");
+    app_idle(&ctx, &mut app, size, 2);
+    click_app_label(
+        &ctx,
+        &mut app,
+        size,
+        "Redo open Sources snapshot in Formula Ctrl+Shift+Z",
+    );
+    app_idle(&ctx, &mut app, size, 3);
+    assert_eq!(app.state.field_mode, FieldMode::Formula);
+    assert_eq!(app.state.formula, formula);
+    assert_eq!(app.state.sources, before_scene);
+}
+
+fn split_formula_components(formula: &str) -> Vec<&str> {
+    let formula = formula
+        .strip_prefix('(')
+        .unwrap()
+        .strip_suffix(')')
+        .unwrap();
+    let mut depth = 0;
+    let mut start = 0;
+    let mut components = Vec::new();
+    for (index, ch) in formula.char_indices() {
+        match ch {
+            '(' => depth += 1,
+            ')' => depth -= 1,
+            ',' if depth == 0 => {
+                components.push(&formula[start..index]);
+                start = index + 1;
+            }
+            _ => {}
+        }
+    }
+    components.push(&formula[start..]);
+    components
 }
 
 fn texts(out: &egui::FullOutput) -> Vec<String> {
@@ -711,6 +979,9 @@ fn non_formula_vector_mode_never_shows_empty_or_stale_formula_as_active() {
     let mut app = VfApp::new();
     // A distinct committed formula so a stale bar can be detected.
     app.state.set_formula("(-y, x, 0)".into());
+    let mut empty_sources = SourceScene::default();
+    empty_sources.entries.clear();
+    app.state.set_source_scene(empty_sources);
     // The bar mirror never ran in this mode: leave it at its empty default.
     app.bar.text.clear();
     assert!(app.state.set_field_mode(FieldMode::Sources));
@@ -727,7 +998,7 @@ fn non_formula_vector_mode_never_shows_empty_or_stale_formula_as_active() {
     );
     // The separate reference must not be mistaken for an equation of Sources.
     assert!(
-        shown.contains("Active equation unavailable for this mode")
+        shown.contains("Formula transfer unavailable")
             && shown.contains("Inactive Formula reference"),
         "the Sources equation is unavailable and the Formula reference is inactive: {shown}"
     );

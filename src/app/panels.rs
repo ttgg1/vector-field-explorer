@@ -3065,6 +3065,7 @@ impl VfApp {
             if let Some(formula) = action.inner {
                 self.state.set_formula(formula);
                 self.state.set_field_mode(FieldMode::Formula);
+                self.record_explicit_edit("open Sources snapshot in Formula");
                 // The transfer can enter a 2D slice. Keep its framing instead of
                 // triggering the automatic fit for an ordinary plane entry.
                 self.scene_frame = SceneFrameKey::of(&self.state);
