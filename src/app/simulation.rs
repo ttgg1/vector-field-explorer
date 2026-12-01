@@ -134,9 +134,10 @@ impl VfApp {
     }
 
     fn rebuild_scene(&mut self) {
-        // Maxwell is a static arrows + outline branch before the formula path.
-        // It samples only when dirty, keeps click/streamline buffers empty and
-        // never traces or advects the formula field.
+        // Maxwell is an arrows + outline branch before the formula path. It
+        // samples only when dirty, keeps click/Formula-streamline buffers empty
+        // and never traces or advects the formula field. The optional
+        // instantaneous wave lines arrive only through the Maxwell snapshot.
         if self.state.field_mode == FieldMode::Maxwell {
             if !self.state.dirty {
                 return;

@@ -54,7 +54,14 @@ pub const WAVE_SVG_NOTE: &str = "PNG and GUI screenshots include the wave arrows
 /// The existing animation control is disabled in Maxwell, so the panel must not
 /// imply that a wave animation can be exported.
 pub const WAVE_ANIMATION_NOTE: &str = "Animation export is unavailable in Maxwell mode, so the wave arrows cannot be exported as video or GIF.";
-
+/// The wave streamline overlay is an instantaneous slice, not a frozen capture.
+const WAVE_STREAMLINES_NOTE: &str = "Instantaneous field lines: they follow the arrow clock between frames but hold time fixed through each trace, using the normalized c = 1 wave, the current plane and 4 x 4 automatic seeds. Click seeds and seed settings are not used.";
+/// Static Maxwell cases have no plane-wave field to trace.
+const WAVE_STATIC_LINE_NOTE: &str =
+    "Field lines need an enabled plane wave; static Maxwell cases are unsupported.";
+/// A wave in full 3D has no plane slice to trace.
+const WAVE_PLANE_LINE_NOTE: &str =
+    "Field lines need an active plane slice; a wave in full 3D has no in-plane direction to trace.";
 /// A one-shot request from the panel to the app.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MaxwellPanelAction {
@@ -469,7 +476,7 @@ pub fn show(
 fn show_wave_section(
     ui: &mut egui::Ui,
     panel: &mut MaxwellPanelState,
-    state: &State,
+    state: &mut State,
     commit_now: &mut bool,
 ) {
     let mut wave = panel.wave;
@@ -492,6 +499,58 @@ fn show_wave_section(
                 panel.set_wave_enabled(enabled);
                 wave = panel.wave;
                 changed = true;
+            }
+
+            ui.label("Field lines");
+            ui.label(WAVE_STREAMLINES_NOTE);
+            let mut selected = state.maxwell_streamline_family();
+            let electric_status = maxwell_streamline_status(state, FieldFamily::Electric);
+            let magnetic_status = maxwell_streamline_status(state, FieldFamily::Magnetic);
+            ui.horizontal_wrapped(|ui| {
+                ui.radio_value(&mut selected, None, "Off");
+                ui.add_enabled_ui(electric_status.is_none(), |ui| {
+                    ui.radio_value(&mut selected, Some(FieldFamily::Electric), "Electric (E)")
+                });
+                ui.add_enabled_ui(magnetic_status.is_none(), |ui| {
+                    ui.radio_value(&mut selected, Some(FieldFamily::Magnetic), "Magnetic (B)")
+                });
+            });
+            if selected != state.maxwell_streamline_family() {
+                state.set_maxwell_streamline_family(selected);
+            }
+            match state.maxwell_streamline_family() {
+                Some(FieldFamily::Electric) => {
+                    ui.label(electric_status.unwrap_or(
+                        "Field lines are tracing the electric family on the active plane.",
+                    ));
+                }
+                Some(FieldFamily::Magnetic) => {
+                    ui.label(magnetic_status.unwrap_or(
+                        "Field lines are tracing the magnetic family on the active plane.",
+                    ));
+                }
+                None => {
+                    ui.label("Field lines are off.");
+                    if electric_status == magnetic_status {
+                        if let Some(reason) = electric_status {
+                            ui.label(reason);
+                        }
+                    } else {
+                        for (family, status) in [
+                            ("Electric (E)", electric_status),
+                            ("Magnetic (B)", magnetic_status),
+                        ] {
+                            if let Some(reason) = status {
+                                ui.label(format!(
+                                    "{family} unavailable: {}",
+                                    reason
+                                        .strip_prefix("Field lines unavailable: ")
+                                        .unwrap_or(reason)
+                                ));
+                            }
+                        }
+                    }
+                }
             }
 
             if let Some(spec) = wave.as_mut() {
@@ -542,6 +601,33 @@ fn show_wave_section(
     if changed {
         *commit_now = true;
     }
+}
+
+/// Explain whether the committed experiment can produce the selected overlay.
+/// The panel draft is intentionally ignored because snapshots trace committed
+/// state until the user commits an edit.
+fn maxwell_streamline_status(state: &State, family: FieldFamily) -> Option<&'static str> {
+    let Some(spec) = state.maxwell_wave() else {
+        return Some(WAVE_STATIC_LINE_NOTE);
+    };
+    if state.plane_frame().is_none() {
+        return Some(WAVE_PLANE_LINE_NOTE);
+    }
+    if !state.time.is_finite() {
+        return Some("Field lines unavailable: the clock time is not finite.");
+    }
+    if spec.amplitude == 0.0 {
+        return Some("Field lines unavailable: the committed wave has zero amplitude.");
+    }
+    if !state.maxwell_wave_streamline_available(family) {
+        if state.maxwell_wave_family_is_normal_to_plane(family) {
+            return Some("Field lines unavailable: this family points out of the plane.");
+        }
+        return Some(
+            "Field lines unavailable: this family produces no traceable segment in the current plane bounds.",
+        );
+    }
+    None
 }
 
 fn default_wave() -> WaveSpec {
