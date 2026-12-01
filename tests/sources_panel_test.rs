@@ -352,7 +352,7 @@ fn sources_panel_adds_removes_and_resets_through_real_widgets() {
         ));
         assert!(has(
             &painted,
-            "Streamlines unavailable: Both displays two fields. Select Electric to trace one field."
+            "Streamlines unavailable: Both displays two fields. Select Electric point charges or Magnetic straight wires to trace one field."
         ));
         let add = find(&painted, "Add").unwrap().rect.center();
         click_sources(&ctx, width, add, &mut state, &mut panel, compact);
@@ -1964,6 +1964,39 @@ fn unavailable_source_streamlines_explain_the_selected_scene() {
         assert!(state.snapshot().lines.is_empty(), "{reason}");
         assert!(state.scene_flow().eval(glam::Vec3::ONE, 0.0).is_none());
     }
+}
+
+#[test]
+fn magnetic_wire_sources_panel_reports_available_streamlines() {
+    let ctx = context();
+    let mut state = State::new(true);
+    state.set_field_mode(FieldMode::Sources);
+    let mut scene = state.sources.clone();
+    scene.display = SourceDisplay::Magnetic;
+    scene.softening = 1.0;
+    scene
+        .add(SourceKindTag::StraightWire.default_source())
+        .unwrap();
+    state.set_source_scene(scene);
+    state.set_streamlines(true);
+
+    let output = paint_panel(
+        &ctx,
+        1200.0,
+        &mut state,
+        &mut SourcesPanelState::default(),
+        false,
+        3,
+    );
+    let painted = nodes(&output);
+    assert!(
+        painted.iter().any(|node| node.label.contains(
+            "Magnetic streamlines follow the static softened infinite straight-wire field"
+        )),
+        "the panel names the available Magnetic wire flow: {:?}",
+        painted.iter().map(|node| &node.label).collect::<Vec<_>>()
+    );
+    assert!(!state.snapshot().lines.is_empty());
 }
 
 #[test]

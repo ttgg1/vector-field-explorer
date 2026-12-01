@@ -392,7 +392,7 @@ pub static SOURCES_HELP_ROWS: &[HelpRow] = &[
     },
     HelpRow {
         input: "Streamlines / particles / click seeds",
-        action: "Select Electric to trace streamlines from softened electric point charges. In 2D, enable a plane in 3D first. Sources keeps particles and click seeding off.",
+        action: "Select Electric to trace streamlines from softened electric point charges or Magnetic to trace streamlines from softened infinite straight wires. Both displays the families separately and cannot be traced together. In 2D, enable a plane in 3D first. Sources keeps particles and click seeding off.",
     },
 ];
 

@@ -164,6 +164,12 @@ pub const MAX_DOMAIN_EXTENT: f32 = 100.0;
 /// Maximum number of seed traces in one Sources snapshot.
 pub(crate) const SOURCE_STREAMLINE_SEED_LIMIT: usize = 32;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SourceTraceKind {
+    Electric,
+    Magnetic,
+}
+
 /// Line width streamlines are painted with, world units.
 pub const STREAMLINE_WIDTH: f32 = 0.012;
 /// Fixed point budget per streamline. Streamlines are not clock consumers, so
@@ -4138,16 +4144,13 @@ impl State {
     }
 
     /// Whether streamlines can evaluate the selected committed Sources field.
-    pub(crate) fn source_streamline_availability(&self) -> Result<(), String> {
+    pub(crate) fn source_streamline_availability(&self) -> Result<SourceTraceKind, String> {
         use crate::source_scene::{SourceDisplay, SourceKindTag, scene_error_message};
-        match self.sources.display {
-            SourceDisplay::Magnetic => {
-                return Err("Magnetic streamlines are unavailable. Select Electric.".into());
-            }
-            SourceDisplay::Both => {
-                return Err("Both displays two fields. Select Electric to trace one field.".into());
-            }
-            SourceDisplay::Electric => {}
+        if self.sources.display == SourceDisplay::Both {
+            return Err(
+                "Both displays two fields. Select Electric point charges or Magnetic straight wires to trace one field."
+                    .into(),
+            );
         }
         if !self.mode_3d && !self.plane.enabled {
             return Err("Enable plane-by-plane in 3D before returning to the 2D plane.".into());
@@ -4162,13 +4165,24 @@ impl State {
         {
             return Err(reason.clone());
         }
-        let mut charge_count = 0;
-        let mut absolute_charge = 0.0;
+        let magnetic = self.sources.display == SourceDisplay::Magnetic;
+        let mut source_count = 0;
+        let mut absolute_strength = 0.0;
         for source in self.sources.enabled_sources() {
             let kind = SourceKindTag::of(&source.kind);
-            if let crate::sources::SourceKind::PointCharge { charge } = source.kind {
-                charge_count += 1;
-                absolute_charge += charge.abs();
+            if magnetic {
+                if let crate::sources::SourceKind::StraightWire { current } = source.kind {
+                    source_count += 1;
+                    absolute_strength += current.abs();
+                } else {
+                    return Err(format!(
+                        "{} is enabled. Magnetic streamlines require straight wires only.",
+                        kind.label()
+                    ));
+                }
+            } else if let crate::sources::SourceKind::PointCharge { charge } = source.kind {
+                source_count += 1;
+                absolute_strength += charge.abs();
             } else if kind.family() == FieldFamily::Electric {
                 return Err(format!(
                     "{} is enabled. Only electric point charges can be traced.",
@@ -4176,38 +4190,63 @@ impl State {
                 ));
             }
         }
-        if charge_count == 0 {
-            return Err("Add or enable a point charge.".into());
-        }
-        // The Plummer field peaks at r = a / sqrt(2). Summing the absolute
-        // maxima bounds the field at every RK4 stage, including off-grid points.
-        let peak =
-            absolute_charge * (2.0 / (3.0 * 3.0_f64.sqrt())) / self.sources.softening.powi(2);
-        if peak > f64::from(f32::MAX) {
-            let noun = if charge_count == 1 {
-                "charge"
+        if source_count == 0 {
+            return Err(if magnetic {
+                "Add or enable a straight wire.".into()
             } else {
-                "charges"
-            };
+                "Add or enable a point charge.".into()
+            });
+        }
+        // Sum the individual peak magnitudes to bound the field everywhere,
+        // including RK stages between grid points.
+        let peak = if magnetic {
+            absolute_strength / self.sources.softening
+        } else {
+            absolute_strength * (2.0 / (3.0 * 3.0_f64.sqrt())) / self.sources.softening.powi(2)
+        };
+        if peak > f64::from(f32::MAX) {
+            if !magnetic {
+                let noun = if source_count == 1 {
+                    "charge"
+                } else {
+                    "charges"
+                };
+                return Err(format!(
+                    "The conservative field bound exceeds the streamline numeric range for {source_count} enabled point {noun}, total absolute charge {absolute_strength:e}, and softening {}. Reduce charge strengths or increase softening.",
+                    self.sources.softening
+                ));
+            }
+            let noun = if source_count == 1 { "wire" } else { "wires" };
             return Err(format!(
-                "The conservative field bound exceeds the streamline numeric range for {charge_count} enabled point {noun}, total absolute charge {absolute_charge:e}, and softening {}. Reduce charge strengths or increase softening.",
-                self.sources.softening
+                "The conservative field bound exceeds the streamline numeric range for {source_count} enabled {noun}, total absolute strength {absolute_strength:e}, and softening {}. Reduce strengths or increase softening.",
+                self.sources.softening,
             ));
         }
         let smallest_component = f64::from(f32::from_bits(1));
         let zero_rounding_threshold = smallest_component * 0.5;
-        if absolute_charge == 0.0 || peak <= zero_rounding_threshold {
-            let noun = if charge_count == 1 {
-                "charge"
-            } else {
-                "charges"
-            };
+        if absolute_strength == 0.0 || peak <= zero_rounding_threshold {
+            if !magnetic {
+                let noun = if source_count == 1 {
+                    "charge"
+                } else {
+                    "charges"
+                };
+                return Err(format!(
+                    "The conservative field bound is below the f32 subnormal rounding threshold for {source_count} enabled point {noun}, total absolute charge {absolute_strength:e}, and softening {}. Increase charge strengths or decrease softening.",
+                    self.sources.softening
+                ));
+            }
+            let noun = if source_count == 1 { "wire" } else { "wires" };
             return Err(format!(
-                "The conservative field bound is below the f32 subnormal rounding threshold for {charge_count} enabled point {noun}, total absolute charge {absolute_charge:e}, and softening {}. Increase charge strengths or decrease softening.",
+                "The conservative field bound is below the f32 subnormal rounding threshold for {source_count} enabled {noun}, total absolute strength {absolute_strength:e}, and softening {}. Increase strengths or decrease softening.",
                 self.sources.softening
             ));
         }
-        Ok(())
+        Ok(if magnetic {
+            SourceTraceKind::Magnetic
+        } else {
+            SourceTraceKind::Electric
+        })
     }
 
     /// The flow the visible scene traces. A plane slice projects the world
@@ -4215,13 +4254,17 @@ impl State {
     /// over [`scene_domain`](State::scene_domain).
     pub fn scene_flow(self: &State) -> SceneFlow<'_> {
         if self.field_mode == FieldMode::Sources {
-            if self.source_streamline_availability().is_err() {
-                return SceneFlow::Unavailable;
-            }
-            return SceneFlow::Sources(
-                super::flow::PointChargeFlow(&self.sources),
-                self.plane_frame(),
-            );
+            return match self.source_streamline_availability() {
+                Ok(SourceTraceKind::Electric) => SceneFlow::Sources(
+                    super::flow::PointChargeFlow(&self.sources),
+                    self.plane_frame(),
+                ),
+                Ok(SourceTraceKind::Magnetic) => SceneFlow::MagneticSources(
+                    super::flow::StraightWireFlow(&self.sources),
+                    self.plane_frame(),
+                ),
+                Err(_) => SceneFlow::Unavailable,
+            };
         }
         if self.field_bake_enabled
             && let Some(baked) = self

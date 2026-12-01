@@ -124,12 +124,29 @@ impl Flow for PointChargeFlow<'_> {
     }
 }
 
+/// Magnetic field of committed softened infinite straight wires, in world coordinates.
+#[derive(Debug, Clone, Copy)]
+pub struct StraightWireFlow<'a>(pub(crate) &'a crate::source_scene::SourceScene);
+
+impl Flow for StraightWireFlow<'_> {
+    fn eval(&self, point: Vec3, _t: f32) -> Option<Vec3> {
+        let value = crate::sources::straight_wire_field(
+            self.0.enabled_sources(),
+            point.as_dvec3(),
+            self.0.softening,
+        )?
+        .as_vec3();
+        value.is_finite().then_some(value)
+    }
+}
+
 /// The field the current scene traces: the world field, a projected slice or an
 /// opt-in baked lattice.
 #[derive(Debug, Clone, Copy)]
 pub enum SceneFlow<'a> {
     World(&'a FieldExpr),
     Sources(PointChargeFlow<'a>, Option<PlaneFrame>),
+    MagneticSources(StraightWireFlow<'a>, Option<PlaneFrame>),
     Unavailable,
     Plane(PlaneFlow<'a>),
     Baked(BakedFlow<'a>),
@@ -145,6 +162,12 @@ impl Flow for SceneFlow<'_> {
             }
             .eval(point, t),
             SceneFlow::Sources(field, None) => field.eval(point, t),
+            SceneFlow::MagneticSources(field, Some(frame)) => PlaneFlow {
+                field,
+                frame: *frame,
+            }
+            .eval(point, t),
+            SceneFlow::MagneticSources(field, None) => field.eval(point, t),
             SceneFlow::Unavailable => None,
             SceneFlow::Plane(flow) => flow.eval(point, t),
             SceneFlow::Baked(flow) => flow.eval(point, t),
@@ -153,7 +176,7 @@ impl Flow for SceneFlow<'_> {
 
     fn zero_velocity_is_stationary(&self) -> bool {
         match self {
-            SceneFlow::Sources(_, plane) => plane.is_some(),
+            SceneFlow::Sources(_, plane) | SceneFlow::MagneticSources(_, plane) => plane.is_some(),
             SceneFlow::Unavailable | SceneFlow::World(_) => false,
             SceneFlow::Plane(flow) => flow.zero_velocity_is_stationary(),
             // A baked lattice is a sampled approximation, so an exact zero is

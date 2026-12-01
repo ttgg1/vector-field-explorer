@@ -15,7 +15,7 @@ mod model;
 mod numeric;
 mod quadrature;
 
-pub(crate) use evaluate::point_charge_field;
+pub(crate) use evaluate::{point_charge_field, straight_wire_field};
 
 pub use evaluate::{Diagnostics, Estimate, Evaluator, FamilyResult, KERNEL_ID, Sample, StopReason};
 pub use model::{

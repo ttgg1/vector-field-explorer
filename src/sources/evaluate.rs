@@ -748,6 +748,28 @@ pub(crate) fn point_charge_field<'a>(
     field.is_finite().then_some(field)
 }
 
+/// Evaluate a validated set of softened infinite straight wires for a continuous trace.
+pub(crate) fn straight_wire_field<'a>(
+    sources: impl Iterator<Item = &'a Source>,
+    point: DVec3,
+    softening: f64,
+) -> Option<DVec3> {
+    let mut sums = [CompensatedSum::default(); 3];
+    for source in sources {
+        let SourceKind::StraightWire { current } = source.kind else {
+            return None;
+        };
+        let contribution =
+            super::numeric::wire_field(point, source.center, source.axis, softening, current)
+                .ok()?;
+        for (sum, component) in sums.iter_mut().zip(contribution.value.to_array()) {
+            sum.add(component);
+        }
+    }
+    let field = DVec3::from_array(sums.map(CompensatedSum::total));
+    field.is_finite().then_some(field)
+}
+
 #[derive(Debug, Clone, Copy, Default)]
 struct CompensatedSum {
     value: f64,
