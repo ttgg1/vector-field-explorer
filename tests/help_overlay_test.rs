@@ -509,8 +509,10 @@ fn help_explains_source_mode_and_accuracy_opt_in() {
             row.action.contains("streamlines")
                 && row.action.contains("particles")
                 && row.action.contains("electric point charges")
+                && row.action.contains("Magnetic")
+                && row.action.contains("straight wires")
         }),
-        "source help identifies the supported electric point charges: {text}"
+        "source help identifies both supported streamline families: {text}"
     );
 }
 

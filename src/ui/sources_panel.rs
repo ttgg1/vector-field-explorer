@@ -775,8 +775,19 @@ pub fn show(ui: &mut egui::Ui, state: &mut State, panel: &mut SourcesPanelState,
 
 pub(crate) fn show_streamline_status(ui: &mut egui::Ui, state: &State) -> bool {
     match state.source_streamline_availability() {
-        Ok(()) => {
-            ui.label(format!("Electric streamlines follow the static softened point-charge field (softening {}).", state.sources.softening));
+        Ok(trace_kind) => {
+            let description = match trace_kind {
+                crate::viewmodel::SourceTraceKind::Electric => {
+                    "Electric streamlines follow the static softened point-charge field"
+                }
+                crate::viewmodel::SourceTraceKind::Magnetic => {
+                    "Magnetic streamlines follow the static softened infinite straight-wire field"
+                }
+            };
+            ui.label(format!(
+                "{description} (softening {}).",
+                state.sources.softening
+            ));
             let requested = state.requested_streamline_seeds();
             let limit = crate::viewmodel::SOURCE_STREAMLINE_SEED_LIMIT;
             if requested > limit {

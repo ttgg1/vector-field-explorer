@@ -54,6 +54,131 @@ fn automatic_seed_geometry_is_byte_identical_with_an_empty_layout() {
 }
 
 #[test]
+fn sources_magnetic_wire_streamlines_follow_the_selected_wire_and_current_sign() {
+    use vector_field_explorer::source_scene::{FieldMode, SourceDisplay, SourceKindTag};
+    use vector_field_explorer::sources::SourceKind;
+
+    let mut state = State::new(true);
+    state.set_formula("0, 0, -1".into());
+    state.set_field_mode(FieldMode::Sources);
+    let mut scene = state.sources.clone();
+    scene.display = SourceDisplay::Magnetic;
+    scene.softening = 1.0;
+    let mut wire = SourceKindTag::StraightWire.default_source();
+    wire.kind = SourceKind::StraightWire { current: 1.0 };
+    scene.add(wire).unwrap();
+    state.set_source_scene(scene.clone());
+    state.set_streamlines(true);
+    let seed = Vec3::new(1.0, 0.0, 0.0);
+    state.apply_generated_seeds(&[seed]).unwrap();
+
+    let field = state.scene_flow().eval(seed, 17.0).unwrap();
+    assert!((field - Vec3::Y).length() < 1e-6);
+    let snapshot = state.snapshot();
+    let line = snapshot
+        .lines
+        .iter()
+        .find(|line| Vec3::from_slice(&line.a) == seed)
+        .expect("the explicit wire seed produces a line");
+    let tangent = Vec3::from_slice(&line.b) - Vec3::from_slice(&line.a);
+    assert!(tangent.normalize().dot(Vec3::Y) > 0.999);
+
+    scene.entries[0].source.kind = SourceKind::StraightWire { current: -1.0 };
+    state.set_source_scene(scene.clone());
+    let reversed = state.scene_flow().eval(seed, 99.0).unwrap();
+    assert!((reversed + Vec3::Y).length() < 1e-6);
+    let snapshot = state.snapshot();
+    let line = snapshot
+        .lines
+        .iter()
+        .find(|line| Vec3::from_slice(&line.a) == seed)
+        .expect("reversing current keeps the explicit seed line");
+    let tangent = Vec3::from_slice(&line.b) - Vec3::from_slice(&line.a);
+    assert!(tangent.normalize().dot(-Vec3::Y) > 0.999);
+
+    scene.display = SourceDisplay::Both;
+    state.set_source_scene(scene);
+    assert!(state.scene_flow().eval(seed, 0.0).is_none());
+}
+
+#[test]
+fn sources_magnetic_wire_flow_retains_a_cancellation_residual() {
+    use vector_field_explorer::source_scene::{FieldMode, SourceDisplay, SourceKindTag};
+    use vector_field_explorer::sources::SourceKind;
+
+    let mut state = State::new(true);
+    state.set_field_mode(FieldMode::Sources);
+    let mut scene = state.sources.clone();
+    scene.display = SourceDisplay::Magnetic;
+    scene.softening = 1.0;
+    for current in [1.0e20, 1.0, -1.0e20] {
+        let mut wire = SourceKindTag::StraightWire.default_source();
+        wire.kind = SourceKind::StraightWire { current };
+        scene.add(wire).unwrap();
+    }
+    state.set_source_scene(scene);
+
+    let field = state
+        .scene_flow()
+        .eval(Vec3::new(1.0, 0.0, 0.0), 0.0)
+        .unwrap();
+    assert!((field - Vec3::Y).length() < 1e-6);
+}
+
+#[test]
+fn sources_magnetic_wire_plane_flow_projects_the_world_field() {
+    use vector_field_explorer::source_scene::{FieldMode, SourceDisplay, SourceKindTag};
+
+    let mut state = State::new(true);
+    state.set_field_mode(FieldMode::Sources);
+    state.set_plane_enabled(true);
+    state.set_plane_axis(PlaneAxis::X);
+    state.set_mode(false);
+    let frame = state.plane_frame().unwrap();
+    let mut wire = SourceKindTag::StraightWire.default_source();
+    wire.center = frame.to_world(Vec3::ZERO).as_dvec3() - glam::DVec3::Z;
+    wire.axis = glam::DVec3::Y;
+    let mut scene = state.sources.clone();
+    scene.display = SourceDisplay::Magnetic;
+    scene.softening = 1.0;
+    scene.add(wire).unwrap();
+    state.set_source_scene(scene);
+
+    let flow = state.scene_flow();
+    assert_eq!(flow.eval(Vec3::ZERO, 0.0), Some(Vec3::ZERO));
+    assert!(flow.zero_velocity_is_stationary());
+}
+
+#[test]
+fn sources_magnetic_wire_flow_rejects_mixed_and_unsupported_sources() {
+    use vector_field_explorer::source_scene::{FieldMode, SourceDisplay, SourceKindTag};
+
+    for unsupported in [
+        SourceKindTag::PointCharge,
+        SourceKindTag::CurrentLoop,
+        SourceKindTag::Solenoid,
+    ] {
+        let mut state = State::new(true);
+        state.set_field_mode(FieldMode::Sources);
+        let mut scene = state.sources.clone();
+        scene.display = SourceDisplay::Magnetic;
+        scene.softening = 1.0;
+        scene
+            .add(SourceKindTag::StraightWire.default_source())
+            .unwrap();
+        scene.add(unsupported.default_source()).unwrap();
+        state.set_source_scene(scene);
+        assert!(
+            state
+                .scene_flow()
+                .eval(Vec3::new(1.0, 0.0, 0.0), 0.0)
+                .is_none(),
+            "{unsupported:?} cannot enter a Magnetic wire trace"
+        );
+    }
+}
+
+#[test]
 fn constant_field_traces_straight() {
     let f = FieldExpr::parse("(2, 0)").expect("constant field parses");
     let d = Domain::new(Vec3::new(-10.0, -10.0, -1.0), Vec3::new(10.0, 10.0, 1.0));
@@ -769,7 +894,11 @@ fn streamline_segments_follow_the_selected_quantity() {
     let sampled = component.sample();
     let lines = component.streamlines_snapshot(&sampled);
 
-    assert_eq!(lines.len(), magnitude_lines.len(), "both quantities trace the same paths");
+    assert_eq!(
+        lines.len(),
+        magnitude_lines.len(),
+        "both quantities trace the same paths"
+    );
     assert!(
         lines
             .iter()
@@ -829,7 +958,10 @@ fn flow_opacity_and_width_apply_to_streamlines() {
     let baseline = state.streamlines_snapshot(&sampled);
     assert!(!baseline.is_empty(), "the automatic grid paints segments");
     let click_baseline = state.click_streamlines_snapshot(range, &[Vec3::new(0.2, 0.1, 0.0)]);
-    assert!(!click_baseline.is_empty(), "the click burst paints segments");
+    assert!(
+        !click_baseline.is_empty(),
+        "the click burst paints segments"
+    );
 
     let mut styles = *state.layer_styles();
     let flow = LayerId::ALL
