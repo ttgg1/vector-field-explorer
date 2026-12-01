@@ -19,7 +19,7 @@ use crate::maxwell::{
 };
 use crate::maxwell_learning::MaxwellEquation;
 use crate::maxwell_residual::{TermStatus, residual};
-use crate::maxwell_wave::{MAX_AMPLITUDE, MIN_WAVELENGTH, WaveSpec, equation_terms};
+use crate::maxwell_wave::{MAX_AMPLITUDE, MIN_WAVELENGTH, WaveSpec, equation_terms, sample_wave};
 use crate::notebook::Notebook;
 use crate::sources::FieldFamily;
 use crate::ui::gauss_shell::{GaussShellAction, GaussShellState};
@@ -57,14 +57,11 @@ pub const WAVE_ANIMATION_NOTE: &str = "Animation export is unavailable in Maxwel
 /// The wave streamline overlay is an instantaneous slice, not a frozen capture.
 pub const WAVE_STREAMLINES_NOTE: &str = "Instantaneous field lines: they follow the arrow clock between frames but hold time fixed through each trace, using the normalized c = 1 wave, the current plane and 4 x 4 automatic seeds. Click seeds and seed settings are not used.";
 /// Static Maxwell cases have no plane-wave field to trace.
-pub const WAVE_STATIC_LINE_NOTE: &str =
+const WAVE_STATIC_LINE_NOTE: &str =
     "Field lines need an enabled plane wave; static Maxwell cases are unsupported.";
 /// A wave in full 3D has no plane slice to trace.
-pub const WAVE_PLANE_LINE_NOTE: &str =
+const WAVE_PLANE_LINE_NOTE: &str =
     "Field lines need an active plane slice; a wave in full 3D has no in-plane direction to trace.";
-/// A zero field or a family normal to the plane has no in-plane direction.
-pub const WAVE_DIRECTION_LINE_NOTE: &str = "A zero field or a family pointing straight out of the plane has no in-plane direction to trace.";
-
 /// A one-shot request from the panel to the app.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MaxwellPanelAction {
@@ -507,17 +504,23 @@ fn show_wave_section(
             ui.label("Field lines");
             ui.label(WAVE_STREAMLINES_NOTE);
             let mut selected = state.maxwell_streamline_family();
-            ui.horizontal_wrapped(|ui| {
-                ui.radio_value(&mut selected, None, "Off");
-                ui.radio_value(&mut selected, Some(FieldFamily::Electric), "Electric (E)");
-                ui.radio_value(&mut selected, Some(FieldFamily::Magnetic), "Magnetic (B)");
+            let available = maxwell_streamline_status(state);
+            ui.add_enabled_ui(available.is_none(), |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.radio_value(&mut selected, None, "Off");
+                    ui.radio_value(&mut selected, Some(FieldFamily::Electric), "Electric (E)");
+                    ui.radio_value(&mut selected, Some(FieldFamily::Magnetic), "Magnetic (B)");
+                })
             });
             if selected != state.maxwell_streamline_family() {
                 state.set_maxwell_streamline_family(selected);
             }
-            ui.label(WAVE_STATIC_LINE_NOTE);
-            ui.label(WAVE_PLANE_LINE_NOTE);
-            ui.label(WAVE_DIRECTION_LINE_NOTE);
+            ui.label(
+                available.unwrap_or_else(|| match state.maxwell_streamline_family() {
+                    None => "Field lines are off.",
+                    Some(_) => "Field lines are tracing the selected family on the active plane.",
+                }),
+            );
 
             if let Some(spec) = wave.as_mut() {
                 let (_, release) =
@@ -567,6 +570,48 @@ fn show_wave_section(
     if changed {
         *commit_now = true;
     }
+}
+
+/// Explain whether the committed experiment can produce the selected overlay.
+/// The panel draft is intentionally ignored because snapshots trace committed
+/// state until the user commits an edit.
+fn maxwell_streamline_status(state: &State) -> Option<&'static str> {
+    let Some(spec) = state.maxwell_wave() else {
+        return Some(WAVE_STATIC_LINE_NOTE);
+    };
+    let Some(frame) = state.plane_frame() else {
+        return Some(WAVE_PLANE_LINE_NOTE);
+    };
+    if !state.time.is_finite() {
+        return Some("Field lines unavailable: the clock time is not finite.");
+    }
+    if spec.amplitude == 0.0 {
+        return Some("Field lines unavailable: the committed wave has zero amplitude.");
+    }
+    let family = state.maxwell_streamline_family()?;
+    let domain = frame.local_domain();
+    let mut has_field = false;
+    let mut has_in_plane_direction = false;
+    for seed in domain.grid_points(glam::UVec3::new(4, 4, 1)) {
+        let Some(sample) = sample_wave(&spec, frame.to_world(seed), f64::from(state.time)) else {
+            continue;
+        };
+        let vector = match family {
+            FieldFamily::Electric => sample.e,
+            FieldFamily::Magnetic => sample.b,
+        };
+        has_field |= vector.length_squared() > f32::EPSILON;
+        has_in_plane_direction |= frame.project(vector).length_squared() > f32::EPSILON;
+    }
+    if !has_field {
+        return Some(
+            "Field lines unavailable: the selected family is zero at the current clock time.",
+        );
+    }
+    if !has_in_plane_direction {
+        return Some("Field lines unavailable: the selected family has no in-plane direction.");
+    }
+    None
 }
 
 fn default_wave() -> WaveSpec {

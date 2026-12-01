@@ -26,7 +26,7 @@ use vector_field_explorer::source_scene::{ELECTRIC_COLOR, FieldMode, MAGNETIC_CO
 use vector_field_explorer::sources::FieldFamily;
 use vector_field_explorer::ui::maxwell_panel::{
     self, MaxwellPanelState, WAVE_ANIMATION_NOTE, WAVE_NORMALIZED_NOTE, WAVE_SCOPE_NOTE,
-    WAVE_STATIC_LINE_NOTE, WAVE_STATUS_CLOCK_NOTE, WAVE_STREAMLINES_NOTE, WAVE_SVG_NOTE,
+    WAVE_STATUS_CLOCK_NOTE, WAVE_STREAMLINES_NOTE, WAVE_SVG_NOTE,
 };
 use vector_field_explorer::ui::sidebar::Controls;
 use vector_field_explorer::viewmodel::{STREAMLINE_MAX_LEN, State};
@@ -677,17 +677,36 @@ fn maxwell_wave_streamlines_follow_the_selected_family_and_clock() {
     // directed segment reverses relative to t = 0.
     assert!(state.set_maxwell_streamline_family(Some(FieldFamily::Electric)));
     let before = added_lines(&state);
+    let arrows_before = state.snapshot().arrows.clone();
     assert!(!before.is_empty());
     state.time = 1.0;
+    state.refresh_maxwell_sampling();
     let after = added_lines(&state);
+    let arrows_after = state.snapshot().arrows.clone();
     assert_eq!(
         after.len(),
         before.len(),
         "the same seeds trace at the new clock"
     );
+    assert_eq!(arrows_after.len(), arrows_before.len());
+    for (first, later) in arrows_before.iter().zip(arrows_after.iter()) {
+        let direction = |arrow: &vector_field_explorer::renderer::ArrowInstanceGPU| {
+            Vec3::new(arrow.dir_len[0], arrow.dir_len[1], arrow.dir_len[2])
+        };
+        assert!(
+            direction(first)
+                .normalize()
+                .dot(direction(later).normalize())
+                < -0.98,
+            "the displayed wave arrows reverse at the same clock as the trace"
+        );
+    }
     for (first, later) in before.iter().zip(&after) {
         assert!(
-            parallel(start(first) - end(first), end(later) - start(later)),
+            (start(first) - end(first))
+                .normalize()
+                .dot((end(later) - start(later)).normalize())
+                > 0.98,
             "the trace reverses with the arrow clock"
         );
     }
@@ -831,6 +850,8 @@ fn maxwell_wave_streamlines_require_a_committed_wave_and_plane() {
 
 fn panel_frame_with_events(
     ctx: &egui::Context,
+    width: f32,
+    height: f32,
     state: &mut State,
     panel: &mut MaxwellPanelState,
     events: Vec<egui::Event>,
@@ -839,7 +860,7 @@ fn panel_frame_with_events(
         egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
                 egui::Pos2::ZERO,
-                egui::vec2(1200.0, 1800.0),
+                egui::vec2(width, height),
             )),
             events,
             ..Default::default()
@@ -893,8 +914,8 @@ fn click_label(ctx: &egui::Context, state: &mut State, panel: &mut MaxwellPanelS
         pressed,
         modifiers: egui::Modifiers::NONE,
     };
-    panel_frame_with_events(ctx, state, panel, vec![pointer(true)]);
-    panel_frame_with_events(ctx, state, panel, vec![pointer(false)]);
+    panel_frame_with_events(ctx, 1200.0, 1800.0, state, panel, vec![pointer(true)]);
+    panel_frame_with_events(ctx, 1200.0, 1800.0, state, panel, vec![pointer(false)]);
 }
 
 #[test]
@@ -910,7 +931,7 @@ fn maxwell_wave_panel_selects_the_visible_streamline_family() {
         painted_texts(&panel_frame(&ctx, 1200.0, 1800.0, &mut state, &mut panel)).join("\n");
     for note in [
         WAVE_STREAMLINES_NOTE,
-        WAVE_STATIC_LINE_NOTE,
+        "Field lines are off.",
         "Enable plane wave",
     ] {
         assert!(texts.contains(note), "the panel explains {note:?}: {texts}");
@@ -932,6 +953,17 @@ fn maxwell_wave_panel_selects_the_visible_streamline_family() {
     state.refresh_maxwell_sampling();
     panel.sync_from(&state);
     panel.wave_open = true;
+    let texts =
+        painted_texts(&panel_frame(&ctx, 1200.0, 1800.0, &mut state, &mut panel)).join("\n");
+    assert!(
+        texts.contains("Field lines need an enabled plane wave"),
+        "{texts}"
+    );
+    click_label(&ctx, &mut state, &mut panel, "Electric (E)");
+    assert!(
+        state.maxwell_streamline_family().is_none(),
+        "unavailable controls cannot store a selection"
+    );
     // The panel's remembered spec is the one the user had before disabling.
     panel.last_wave = Some(spec);
     click_label(&ctx, &mut state, &mut panel, "Enable plane wave");
@@ -947,6 +979,12 @@ fn maxwell_wave_panel_selects_the_visible_streamline_family() {
     );
     let electric = added_lines(&state);
     assert!(!electric.is_empty(), "E paints traced lines");
+    let texts =
+        painted_texts(&panel_frame(&ctx, 1200.0, 1800.0, &mut state, &mut panel)).join("\n");
+    assert!(
+        texts.contains("Field lines are tracing the selected family on the active plane."),
+        "{texts}"
+    );
 
     click_label(&ctx, &mut state, &mut panel, "Magnetic (B)");
     assert_eq!(
@@ -982,7 +1020,7 @@ fn maxwell_wave_panel_selects_the_visible_streamline_family() {
     let texts =
         painted_texts(&panel_frame(&ctx, 1200.0, 1800.0, &mut state, &mut panel)).join("\n");
     assert!(
-        texts.contains("no in-plane direction"),
+        texts.contains("Field lines unavailable: the selected family has no in-plane direction."),
         "the panel explains why the trace is unavailable: {texts}"
     );
     assert!(state.set_plane(original_plane));
@@ -998,6 +1036,52 @@ fn maxwell_wave_panel_selects_the_visible_streamline_family() {
     assert!(added_lines(&state).is_empty());
     assert_eq!(state.maxwell_wave(), Some(spec));
     assert_eq!(state.plane, original_plane);
+}
+
+#[test]
+fn maxwell_wave_panel_names_each_unavailable_streamline_prerequisite() {
+    let ctx = context();
+    let mut state = x_plane_wave_state();
+    let mut panel = MaxwellPanelState::default();
+    panel.sync_from(&state);
+    panel.wave_open = true;
+    assert!(state.set_maxwell_streamline_family(Some(FieldFamily::Electric)));
+
+    assert!(state.set_maxwell_wave(None));
+    let texts =
+        painted_texts(&panel_frame(&ctx, 1200.0, 1800.0, &mut state, &mut panel)).join("\n");
+    assert!(
+        texts.contains("Field lines need an enabled plane wave"),
+        "{texts}"
+    );
+
+    let mut zero = streamline_wave();
+    zero.amplitude = 0.0;
+    assert!(state.set_maxwell_wave(Some(zero)));
+    let texts =
+        painted_texts(&panel_frame(&ctx, 1200.0, 1800.0, &mut state, &mut panel)).join("\n");
+    assert!(
+        texts.contains("Field lines unavailable: the committed wave has zero amplitude."),
+        "{texts}"
+    );
+
+    assert!(state.set_maxwell_wave(Some(streamline_wave())));
+    state.time = f32::NAN;
+    let texts =
+        painted_texts(&panel_frame(&ctx, 1200.0, 1800.0, &mut state, &mut panel)).join("\n");
+    assert!(
+        texts.contains("Field lines unavailable: the clock time is not finite."),
+        "{texts}"
+    );
+
+    state.time = 0.0;
+    state.set_mode(true);
+    let texts =
+        painted_texts(&panel_frame(&ctx, 1200.0, 1800.0, &mut state, &mut panel)).join("\n");
+    assert!(
+        texts.contains("Field lines need an active plane slice"),
+        "{texts}"
+    );
 }
 
 fn rgb(color: [u8; 3]) -> [f32; 3] {
@@ -1041,20 +1125,5 @@ fn panel_frame(
     state: &mut State,
     panel: &mut MaxwellPanelState,
 ) -> egui::FullOutput {
-    let mut output = ctx.run_ui(
-        egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(
-                egui::Pos2::ZERO,
-                egui::vec2(width, height),
-            )),
-            ..Default::default()
-        },
-        |ui| {
-            egui::CentralPanel::default().show(ui, |ui| {
-                let _ = maxwell_panel::show(ui, panel, state, false);
-            });
-        },
-    );
-    output.textures_delta.clear();
-    output
+    panel_frame_with_events(ctx, width, height, state, panel, Vec::new())
 }
