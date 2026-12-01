@@ -4869,9 +4869,6 @@ impl State {
         let Some(family) = self.maxwell_streamline_family else {
             return Vec::new();
         };
-        let Some(paths) = self.maxwell_wave_streamline_paths(family) else {
-            return Vec::new();
-        };
         let layer = self.flow_layer_style_for(styles);
         let family_colors = FamilyColors::resolve(styles);
         let rgb = match family {
@@ -4885,7 +4882,7 @@ impl State {
             sanitized_opacity(layer.opacity),
         ];
         let mut lines: Vec<LineInstanceGPU> = Vec::new();
-        for path in paths {
+        self.for_each_maxwell_wave_streamline_path(family, |path| {
             for pair in path.windows(2) {
                 lines.push(LineInstanceGPU {
                     a: [pair[0].x, pair[0].y, pair[0].z, 1.0],
@@ -4898,20 +4895,35 @@ impl State {
                     color,
                 });
             }
-        }
+            true
+        });
         lines
     }
 
     /// Whether this family produces at least one renderable segment with the
     /// same bounded seeds, domain and integrator used by the snapshot path.
     pub(crate) fn maxwell_wave_streamline_available(self: &State, family: FieldFamily) -> bool {
-        self.maxwell_wave_streamline_paths(family)
-            .is_some_and(|paths| paths.iter().any(|path| path.len() > 1))
+        let mut available = false;
+        self.for_each_maxwell_wave_streamline_path(family, |path| {
+            available = path.len() > 1;
+            !available
+        });
+        available
     }
 
-    fn maxwell_wave_streamline_paths(self: &State, family: FieldFamily) -> Option<Vec<Vec<Vec3>>> {
-        let spec = self.maxwell_wave.as_ref()?;
-        let frame = self.plane_frame()?;
+    /// Visit each bounded trace until the visitor returns `false`. The panel
+    /// stops at the first drawable path; the snapshot consumes every path.
+    fn for_each_maxwell_wave_streamline_path(
+        self: &State,
+        family: FieldFamily,
+        mut visit: impl FnMut(&[Vec3]) -> bool,
+    ) {
+        let Some(spec) = self.maxwell_wave.as_ref() else {
+            return;
+        };
+        let Some(frame) = self.plane_frame() else {
+            return;
+        };
         let flow = WaveSliceFlow {
             spec,
             family,
@@ -4920,12 +4932,12 @@ impl State {
         };
         let domain = frame.local_domain();
         let opts = self.streamline_opts();
-        Some(
-            domain
-                .grid_points(UVec3::new(4, 4, 1))
-                .map(|seed| trace_at(&flow, seed, &domain, &opts, self.time))
-                .collect(),
-        )
+        for seed in domain.grid_points(UVec3::new(4, 4, 1)) {
+            let path = trace_at(&flow, seed, &domain, &opts, self.time);
+            if !visit(&path) {
+                break;
+            }
+        }
     }
 
     /// Trace one seed and push its coloured segments: one instance per segment,

@@ -1024,7 +1024,7 @@ fn maxwell_wave_panel_selects_the_visible_streamline_family() {
     let texts =
         painted_texts(&panel_frame(&ctx, 1200.0, 1800.0, &mut state, &mut panel)).join("\n");
     assert!(
-        texts.contains("Field lines unavailable: the family has no in-plane direction."),
+        texts.contains("Field lines unavailable: this family produces no traceable segment"),
         "the panel explains why the trace is unavailable: {texts}"
     );
     click_label(&ctx, &mut state, &mut panel, "Off");
@@ -1139,7 +1139,7 @@ fn maxwell_wave_panel_matches_traces_when_an_in_plane_extent_collapses() {
     let texts =
         painted_texts(&panel_frame(&ctx, 1200.0, 1800.0, &mut state, &mut panel)).join("\n");
     assert!(
-        texts.contains("Field lines unavailable: no segment fits within the current plane bounds."),
+        texts.contains("Field lines unavailable: this family produces no traceable segment"),
         "the panel matches the empty E snapshot: {texts}"
     );
 
@@ -1152,12 +1152,23 @@ fn maxwell_wave_panel_matches_traces_when_an_in_plane_extent_collapses() {
         !added_lines(&state).is_empty(),
         "B can advance along the open extent"
     );
+    click_label(&ctx, &mut state, &mut panel, "Electric (E)");
+    assert_eq!(
+        state.maxwell_streamline_family(),
+        Some(FieldFamily::Magnetic),
+        "E stays disabled while its in-plane extent is collapsed"
+    );
     let texts =
         painted_texts(&panel_frame(&ctx, 1200.0, 1800.0, &mut state, &mut panel)).join("\n");
     assert!(texts.contains("tracing the magnetic family"), "{texts}");
 
     assert!(state.set_domain(original_domain.min, original_domain.max));
     click_label(&ctx, &mut state, &mut panel, "Electric (E)");
+    assert_eq!(
+        state.maxwell_streamline_family(),
+        Some(FieldFamily::Electric),
+        "restoring the domain makes E selectable again"
+    );
     assert!(
         !added_lines(&state).is_empty(),
         "restoring the extent restores E"

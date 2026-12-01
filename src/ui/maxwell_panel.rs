@@ -19,7 +19,7 @@ use crate::maxwell::{
 };
 use crate::maxwell_learning::MaxwellEquation;
 use crate::maxwell_residual::{TermStatus, residual};
-use crate::maxwell_wave::{MAX_AMPLITUDE, MIN_WAVELENGTH, WaveSpec, equation_terms, sample_wave};
+use crate::maxwell_wave::{MAX_AMPLITUDE, MIN_WAVELENGTH, WaveSpec, equation_terms};
 use crate::notebook::Notebook;
 use crate::sources::FieldFamily;
 use crate::ui::gauss_shell::{GaussShellAction, GaussShellState};
@@ -531,35 +531,24 @@ fn show_wave_section(
                 }
                 None => {
                     ui.label("Field lines are off.");
-                    match (electric_status, magnetic_status) {
-                        (Some(electric), Some(magnetic)) if electric == magnetic => {
-                            ui.label(electric);
+                    if electric_status == magnetic_status {
+                        if let Some(reason) = electric_status {
+                            ui.label(reason);
                         }
-                        (Some(reason), _) => {
-                            ui.label(format!(
-                                "Electric (E) unavailable: {}",
-                                reason
-                                    .strip_prefix("Field lines unavailable: ")
-                                    .unwrap_or(reason)
-                            ));
-                            if let Some(reason) = magnetic_status {
+                    } else {
+                        for (family, status) in [
+                            ("Electric (E)", electric_status),
+                            ("Magnetic (B)", magnetic_status),
+                        ] {
+                            if let Some(reason) = status {
                                 ui.label(format!(
-                                    "Magnetic (B) unavailable: {}",
+                                    "{family} unavailable: {}",
                                     reason
                                         .strip_prefix("Field lines unavailable: ")
                                         .unwrap_or(reason)
                                 ));
                             }
                         }
-                        (None, Some(reason)) => {
-                            ui.label(format!(
-                                "Magnetic (B) unavailable: {}",
-                                reason
-                                    .strip_prefix("Field lines unavailable: ")
-                                    .unwrap_or(reason)
-                            ));
-                        }
-                        (None, None) => {}
                     }
                 }
             }
@@ -621,37 +610,19 @@ fn maxwell_streamline_status(state: &State, family: FieldFamily) -> Option<&'sta
     let Some(spec) = state.maxwell_wave() else {
         return Some(WAVE_STATIC_LINE_NOTE);
     };
-    let Some(frame) = state.plane_frame() else {
+    if state.plane_frame().is_none() {
         return Some(WAVE_PLANE_LINE_NOTE);
-    };
+    }
     if !state.time.is_finite() {
         return Some("Field lines unavailable: the clock time is not finite.");
     }
     if spec.amplitude == 0.0 {
         return Some("Field lines unavailable: the committed wave has zero amplitude.");
     }
-    let domain = frame.local_domain();
-    let mut has_field = false;
-    let mut has_in_plane_direction = false;
-    for seed in domain.grid_points(glam::UVec3::new(4, 4, 1)) {
-        let Some(sample) = sample_wave(&spec, frame.to_world(seed), f64::from(state.time)) else {
-            continue;
-        };
-        let vector = match family {
-            FieldFamily::Electric => sample.e,
-            FieldFamily::Magnetic => sample.b,
-        };
-        has_field |= vector != Vec3::ZERO;
-        has_in_plane_direction |= frame.project(vector) != Vec3::ZERO;
-    }
-    if !has_field {
-        return Some("Field lines unavailable: the family is zero at the current clock time.");
-    }
-    if !has_in_plane_direction {
-        return Some("Field lines unavailable: the family has no in-plane direction.");
-    }
     if !state.maxwell_wave_streamline_available(family) {
-        return Some("Field lines unavailable: no segment fits within the current plane bounds.");
+        return Some(
+            "Field lines unavailable: this family produces no traceable segment in the current plane bounds.",
+        );
     }
     None
 }
