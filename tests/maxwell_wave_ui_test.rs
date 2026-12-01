@@ -26,7 +26,7 @@ use vector_field_explorer::source_scene::{ELECTRIC_COLOR, FieldMode, MAGNETIC_CO
 use vector_field_explorer::sources::FieldFamily;
 use vector_field_explorer::ui::maxwell_panel::{
     self, MaxwellPanelState, WAVE_ANIMATION_NOTE, WAVE_NORMALIZED_NOTE, WAVE_SCOPE_NOTE,
-    WAVE_STATUS_CLOCK_NOTE, WAVE_STREAMLINES_NOTE, WAVE_SVG_NOTE,
+    WAVE_STATUS_CLOCK_NOTE, WAVE_SVG_NOTE,
 };
 use vector_field_explorer::ui::sidebar::Controls;
 use vector_field_explorer::viewmodel::{STREAMLINE_MAX_LEN, State};
@@ -930,7 +930,7 @@ fn maxwell_wave_panel_selects_the_visible_streamline_family() {
     let texts =
         painted_texts(&panel_frame(&ctx, 1200.0, 1800.0, &mut state, &mut panel)).join("\n");
     for note in [
-        WAVE_STREAMLINES_NOTE,
+        "Instantaneous field lines: they follow the arrow clock between frames but hold time fixed through each trace, using the normalized c = 1 wave, the current plane and 4 x 4 automatic seeds. Click seeds and seed settings are not used.",
         "Field lines are off.",
         "Enable plane wave",
     ] {
@@ -982,7 +982,7 @@ fn maxwell_wave_panel_selects_the_visible_streamline_family() {
     let texts =
         painted_texts(&panel_frame(&ctx, 1200.0, 1800.0, &mut state, &mut panel)).join("\n");
     assert!(
-        texts.contains("Field lines are tracing the selected family on the active plane."),
+        texts.contains("Field lines are tracing the electric family on the active plane."),
         "{texts}"
     );
 
@@ -1020,10 +1020,29 @@ fn maxwell_wave_panel_selects_the_visible_streamline_family() {
     let texts =
         painted_texts(&panel_frame(&ctx, 1200.0, 1800.0, &mut state, &mut panel)).join("\n");
     assert!(
-        texts.contains("Field lines unavailable: the selected family has no in-plane direction."),
+        texts.contains("Field lines unavailable: the family has no in-plane direction."),
         "the panel explains why the trace is unavailable: {texts}"
     );
+    click_label(&ctx, &mut state, &mut panel, "Off");
+    assert!(state.maxwell_streamline_family().is_none());
+    assert!(added_lines(&state).is_empty());
+    click_label(&ctx, &mut state, &mut panel, "Electric (E)");
+    assert!(
+        state.maxwell_streamline_family().is_none(),
+        "an unavailable family cannot be reselected"
+    );
+    click_label(&ctx, &mut state, &mut panel, "Magnetic (B)");
+    assert_eq!(
+        state.maxwell_streamline_family(),
+        Some(FieldFamily::Magnetic),
+        "a usable family remains selectable while E is normal to the plane"
+    );
+    assert!(!added_lines(&state).is_empty());
+    click_label(&ctx, &mut state, &mut panel, "Off");
+    assert!(state.maxwell_streamline_family().is_none());
+    assert!(added_lines(&state).is_empty());
     assert!(state.set_plane(original_plane));
+    click_label(&ctx, &mut state, &mut panel, "Electric (E)");
     assert_eq!(
         added_lines(&state).len(),
         electric.len(),
@@ -1062,6 +1081,20 @@ fn maxwell_wave_panel_names_each_unavailable_streamline_prerequisite() {
         painted_texts(&panel_frame(&ctx, 1200.0, 1800.0, &mut state, &mut panel)).join("\n");
     assert!(
         texts.contains("Field lines unavailable: the committed wave has zero amplitude."),
+        "{texts}"
+    );
+
+    let mut small = streamline_wave();
+    small.amplitude = 1.0e-4;
+    assert!(state.set_maxwell_wave(Some(small)));
+    assert!(
+        !added_lines(&state).is_empty(),
+        "small nonzero amplitude still traces"
+    );
+    let texts =
+        painted_texts(&panel_frame(&ctx, 1200.0, 1800.0, &mut state, &mut panel)).join("\n");
+    assert!(
+        texts.contains("Field lines are tracing the electric family on the active plane."),
         "{texts}"
     );
 

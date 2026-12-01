@@ -55,7 +55,7 @@ pub const WAVE_SVG_NOTE: &str = "PNG and GUI screenshots include the wave arrows
 /// imply that a wave animation can be exported.
 pub const WAVE_ANIMATION_NOTE: &str = "Animation export is unavailable in Maxwell mode, so the wave arrows cannot be exported as video or GIF.";
 /// The wave streamline overlay is an instantaneous slice, not a frozen capture.
-pub const WAVE_STREAMLINES_NOTE: &str = "Instantaneous field lines: they follow the arrow clock between frames but hold time fixed through each trace, using the normalized c = 1 wave, the current plane and 4 x 4 automatic seeds. Click seeds and seed settings are not used.";
+const WAVE_STREAMLINES_NOTE: &str = "Instantaneous field lines: they follow the arrow clock between frames but hold time fixed through each trace, using the normalized c = 1 wave, the current plane and 4 x 4 automatic seeds. Click seeds and seed settings are not used.";
 /// Static Maxwell cases have no plane-wave field to trace.
 const WAVE_STATIC_LINE_NOTE: &str =
     "Field lines need an enabled plane wave; static Maxwell cases are unsupported.";
@@ -504,23 +504,53 @@ fn show_wave_section(
             ui.label("Field lines");
             ui.label(WAVE_STREAMLINES_NOTE);
             let mut selected = state.maxwell_streamline_family();
-            let available = maxwell_streamline_status(state);
-            ui.add_enabled_ui(available.is_none(), |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    ui.radio_value(&mut selected, None, "Off");
-                    ui.radio_value(&mut selected, Some(FieldFamily::Electric), "Electric (E)");
-                    ui.radio_value(&mut selected, Some(FieldFamily::Magnetic), "Magnetic (B)");
-                })
+            let electric_status = maxwell_streamline_status(state, FieldFamily::Electric);
+            let magnetic_status = maxwell_streamline_status(state, FieldFamily::Magnetic);
+            ui.horizontal_wrapped(|ui| {
+                ui.radio_value(&mut selected, None, "Off");
+                ui.add_enabled_ui(electric_status.is_none(), |ui| {
+                    ui.radio_value(&mut selected, Some(FieldFamily::Electric), "Electric (E)")
+                });
+                ui.add_enabled_ui(magnetic_status.is_none(), |ui| {
+                    ui.radio_value(&mut selected, Some(FieldFamily::Magnetic), "Magnetic (B)")
+                });
             });
             if selected != state.maxwell_streamline_family() {
                 state.set_maxwell_streamline_family(selected);
             }
-            ui.label(
-                available.unwrap_or_else(|| match state.maxwell_streamline_family() {
-                    None => "Field lines are off.",
-                    Some(_) => "Field lines are tracing the selected family on the active plane.",
-                }),
-            );
+            match state.maxwell_streamline_family() {
+                Some(FieldFamily::Electric) => {
+                    ui.label(electric_status.unwrap_or(
+                        "Field lines are tracing the electric family on the active plane.",
+                    ));
+                }
+                Some(FieldFamily::Magnetic) => {
+                    ui.label(magnetic_status.unwrap_or(
+                        "Field lines are tracing the magnetic family on the active plane.",
+                    ));
+                }
+                None => {
+                    ui.label("Field lines are off.");
+                    if let Some(reason) = electric_status {
+                        ui.label(format!(
+                            "Electric (E) unavailable: {}",
+                            reason
+                                .strip_prefix("Field lines unavailable: ")
+                                .unwrap_or(reason)
+                        ));
+                    }
+                    if let Some(reason) = magnetic_status
+                        && Some(reason) != electric_status
+                    {
+                        ui.label(format!(
+                            "Magnetic (B) unavailable: {}",
+                            reason
+                                .strip_prefix("Field lines unavailable: ")
+                                .unwrap_or(reason)
+                        ));
+                    }
+                }
+            }
 
             if let Some(spec) = wave.as_mut() {
                 let (_, release) =
@@ -575,7 +605,7 @@ fn show_wave_section(
 /// Explain whether the committed experiment can produce the selected overlay.
 /// The panel draft is intentionally ignored because snapshots trace committed
 /// state until the user commits an edit.
-fn maxwell_streamline_status(state: &State) -> Option<&'static str> {
+fn maxwell_streamline_status(state: &State, family: FieldFamily) -> Option<&'static str> {
     let Some(spec) = state.maxwell_wave() else {
         return Some(WAVE_STATIC_LINE_NOTE);
     };
@@ -588,7 +618,6 @@ fn maxwell_streamline_status(state: &State) -> Option<&'static str> {
     if spec.amplitude == 0.0 {
         return Some("Field lines unavailable: the committed wave has zero amplitude.");
     }
-    let family = state.maxwell_streamline_family()?;
     let domain = frame.local_domain();
     let mut has_field = false;
     let mut has_in_plane_direction = false;
@@ -600,16 +629,14 @@ fn maxwell_streamline_status(state: &State) -> Option<&'static str> {
             FieldFamily::Electric => sample.e,
             FieldFamily::Magnetic => sample.b,
         };
-        has_field |= vector.length_squared() > f32::EPSILON;
-        has_in_plane_direction |= frame.project(vector).length_squared() > f32::EPSILON;
+        has_field |= vector != Vec3::ZERO;
+        has_in_plane_direction |= frame.project(vector) != Vec3::ZERO;
     }
     if !has_field {
-        return Some(
-            "Field lines unavailable: the selected family is zero at the current clock time.",
-        );
+        return Some("Field lines unavailable: the family is zero at the current clock time.");
     }
     if !has_in_plane_direction {
-        return Some("Field lines unavailable: the selected family has no in-plane direction.");
+        return Some("Field lines unavailable: the family has no in-plane direction.");
     }
     None
 }
