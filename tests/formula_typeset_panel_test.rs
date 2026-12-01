@@ -234,6 +234,43 @@ fn softened_point_charge_scene() -> SourceScene {
     }
 }
 
+fn softened_straight_wire_scene() -> SourceScene {
+    SourceScene {
+        display: SourceDisplay::Magnetic,
+        softening: 0.2,
+        entries: vec![
+            SourceEntry {
+                enabled: true,
+                source: Source {
+                    center: DVec3::new(-0.5, 0.25, 0.75),
+                    axis: DVec3::new(0.0, 3.0, 4.0),
+                    kind: SourceKind::StraightWire { current: 1.5 },
+                },
+            },
+            SourceEntry {
+                enabled: true,
+                source: Source {
+                    center: DVec3::new(0.75, -0.5, -0.25),
+                    axis: DVec3::X,
+                    kind: SourceKind::StraightWire { current: -0.4 },
+                },
+            },
+            SourceEntry {
+                enabled: false,
+                source: Source {
+                    center: DVec3::ZERO,
+                    axis: DVec3::Z,
+                    kind: SourceKind::CurrentLoop {
+                        current: 3.0,
+                        radius: 1.0,
+                    },
+                },
+            },
+        ],
+        ..SourceScene::default()
+    }
+}
+
 #[test]
 fn active_softened_point_charges_show_the_equation_and_snapshot_action() {
     let ctx = context();
@@ -267,6 +304,163 @@ fn active_softened_point_charges_show_the_equation_and_snapshot_action() {
 }
 
 #[test]
+fn active_softened_straight_wires_show_the_magnetic_equation_and_snapshot_action() {
+    let ctx = context();
+    let mut app = VfApp::new();
+    app.layout.help_visible = false;
+    assert!(app.state.set_source_scene(softened_straight_wire_scene()));
+    let size = vec2(1280.0, 1000.0);
+    app_idle(&ctx, &mut app, size, 3);
+    click_app_label(&ctx, &mut app, size, "Sources");
+    assert_eq!(app.state.field_mode, FieldMode::Sources);
+    click_app_button(&ctx, &mut app, TOGGLE_SHOW);
+    app_idle(&ctx, &mut app, size, 3);
+
+    let out = app_output(&ctx, &mut app, size, Vec::new());
+    let shown = texts(&out).join("\n");
+    assert!(
+        shown.contains("Magnetic field from softened infinite straight wires"),
+        "the panel names the current magnetic source model: {shown}"
+    );
+    assert!(
+        shown.contains("mu0/(4*pi) = 1")
+            && shown.to_lowercase().contains("fixed snapshot")
+            && shown.contains("softening"),
+        "the transfer explains normalized units and what it freezes: {shown}"
+    );
+    assert!(
+        shown.contains("Open snapshot in Formula"),
+        "the supported equation has an explicit transfer action: {shown}"
+    );
+    assert!(
+        shown.contains("B_x") && shown.contains("B_y"),
+        "the visible equation names magnetic components: {shown}"
+    );
+    let action_rect = node_rect(&out, "Open snapshot in Formula").unwrap();
+    let scroll_pos = action_rect.center() + egui::vec2(0.0, 140.0);
+    let _ = app_output(
+        &ctx,
+        &mut app,
+        size,
+        vec![
+            egui::Event::PointerMoved(scroll_pos),
+            egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: egui::vec2(0.0, -600.0),
+                phase: egui::TouchPhase::Move,
+                source: egui::MouseWheelSource::Wheel,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ],
+    );
+    app_idle(&ctx, &mut app, size, 2);
+    let scrolled = texts(&app_output(&ctx, &mut app, size, Vec::new())).join("\n");
+    assert!(
+        scrolled.contains("B_z"),
+        "the final component is reachable through the panel's scroll region: {scrolled}"
+    );
+}
+
+#[test]
+fn straight_wire_snapshot_matches_the_magnetic_evaluator_and_undo_redo_restores_it() {
+    let ctx = context();
+    let mut app = VfApp::new();
+    app.layout.help_visible = false;
+    let original_formula = app.state.formula.clone();
+    let before_scene = softened_straight_wire_scene();
+    assert!(app.state.set_source_scene(before_scene.clone()));
+    let size = vec2(1280.0, 1000.0);
+    app_idle(&ctx, &mut app, size, 3);
+    click_app_label(&ctx, &mut app, size, "Sources");
+    click_app_button(&ctx, &mut app, TOGGLE_SHOW);
+    app_idle(&ctx, &mut app, size, 2);
+    click_app_button(&ctx, &mut app, "Open snapshot in Formula");
+    app_idle(&ctx, &mut app, size, 3);
+
+    let mode_after_transfer = app.state.field_mode;
+    let after_transfer = texts(&app_output(&ctx, &mut app, size, Vec::new())).join(" | ");
+    assert_eq!(
+        mode_after_transfer,
+        FieldMode::Formula,
+        "transfer click should enter Formula: {after_transfer}"
+    );
+    assert_eq!(app.state.sources, before_scene);
+    let formula = app.state.formula.clone();
+    assert!(formula.contains("0.2"), "softening is frozen: {formula}");
+    let expressions = split_formula_components(&formula)
+        .into_iter()
+        .map(|component| component.parse::<meval::Expr>().expect("component parses"))
+        .map(|expression| {
+            expression
+                .bind4("x", "y", "z", "t")
+                .expect("component binds")
+        })
+        .collect::<Vec<_>>();
+    let enabled = before_scene.enabled_sources().copied().collect::<Vec<_>>();
+    let set = SourceSet::new(&enabled, &WorkLimits::default(), &|| false).unwrap();
+    let options = EvalOptions {
+        softening: before_scene.softening,
+        accuracy: AccuracyRequest {
+            epsilon: 1e-10,
+            ..AccuracyRequest::default()
+        },
+        ..EvalOptions::default()
+    };
+    let mut evaluator = Evaluator::new(&set, options, &|| false).unwrap();
+    for (point, time) in [
+        (DVec3::new(1.0, -0.75, 0.5), 0.0),
+        (DVec3::new(-1.25, 0.25, 1.5), 2.0),
+        (DVec3::new(0.1, 0.2, -0.3), -1.0),
+    ] {
+        let sample = evaluator.evaluate(point, &|| false);
+        let estimate = match sample.magnetic {
+            FamilyResult::TargetMet(estimate) | FamilyResult::AccuracyNotMet(estimate, _) => {
+                estimate
+            }
+            FamilyResult::Unavailable(reason) => {
+                panic!("source evaluator unavailable at {point:?}: {reason:?}")
+            }
+        };
+        let actual = DVec3::new(
+            expressions[0](point.x, point.y, point.z, time),
+            expressions[1](point.x, point.y, point.z, time),
+            expressions[2](point.x, point.y, point.z, time),
+        );
+        let tolerance = 1e-12 + 1e-10 * estimate.value.length().max(actual.length());
+        assert!(
+            (actual - estimate.value).length() <= tolerance,
+            "at {point:?}: formula {actual:?} differs from Sources {:?}",
+            estimate.value
+        );
+    }
+
+    click_app_label(&ctx, &mut app, size, "Edit");
+    app_idle(&ctx, &mut app, size, 2);
+    click_app_label(
+        &ctx,
+        &mut app,
+        size,
+        "Undo open Sources snapshot in Formula Ctrl+Z",
+    );
+    app_idle(&ctx, &mut app, size, 3);
+    assert_eq!(app.state.field_mode, FieldMode::Sources);
+    assert_eq!(app.state.sources, before_scene);
+    assert_eq!(app.state.formula, original_formula);
+    click_app_label(&ctx, &mut app, size, "Edit");
+    app_idle(&ctx, &mut app, size, 2);
+    click_app_label(
+        &ctx,
+        &mut app,
+        size,
+        "Redo open Sources snapshot in Formula Ctrl+Shift+Z",
+    );
+    app_idle(&ctx, &mut app, size, 3);
+    assert_eq!(app.state.field_mode, FieldMode::Formula);
+    assert_eq!(app.state.formula, formula);
+    assert_eq!(app.state.sources, before_scene);
+}
+
+#[test]
 fn unsupported_source_scenes_explain_why_formula_transfer_is_unavailable() {
     let ctx = context();
     let size = vec2(1280.0, 1000.0);
@@ -293,6 +487,10 @@ fn unsupported_source_scenes_explain_why_formula_transfer_is_unavailable() {
     });
     cases.push((non_point, "every enabled source"));
 
+    let mut non_wire_magnetic = softened_straight_wire_scene();
+    non_wire_magnetic.entries[2].enabled = true;
+    cases.push((non_wire_magnetic, "every enabled Magnetic source"));
+
     for (scene, reason) in cases {
         app.state.set_source_scene(scene);
         app.state.set_field_mode(FieldMode::Sources);
@@ -314,17 +512,35 @@ fn unsupported_source_scenes_explain_why_formula_transfer_is_unavailable() {
 fn empty_and_invalid_source_scenes_explain_formula_transfer_refusal() {
     let ctx = context();
     let size = vec2(1280.0, 1000.0);
-    for (invalid, reason) in [
-        (false, "no enabled point charges are displayed"),
-        (true, "the committed source scene is invalid"),
+    for (display, invalid, reason) in [
+        (
+            SourceDisplay::Electric,
+            false,
+            "no enabled point charges are displayed",
+        ),
+        (
+            SourceDisplay::Electric,
+            true,
+            "the committed source scene is invalid",
+        ),
+        (
+            SourceDisplay::Magnetic,
+            false,
+            "no enabled straight wires are displayed",
+        ),
+        (
+            SourceDisplay::Magnetic,
+            true,
+            "the committed source scene is invalid",
+        ),
     ] {
         let mut app = VfApp::new();
         app.layout.help_visible = false;
-        let empty_electric_scene = SourceScene {
-            display: SourceDisplay::Electric,
+        let empty_scene = SourceScene {
+            display,
             ..SourceScene::default()
         };
-        app.state.set_source_scene(empty_electric_scene);
+        app.state.set_source_scene(empty_scene);
         app.state.set_field_mode(FieldMode::Sources);
         if invalid {
             // Simulate corrupted committed state that bypassed the validating

@@ -7,7 +7,7 @@
 
 use eframe::egui::{self, Context, InnerResponse, Pos2, Rect, Ui};
 
-use crate::source_scene::{FieldMode, SourceDisplay};
+use crate::source_scene::{FieldMode, SourceDisplay, SourceScene};
 use crate::sources::SourceKind;
 use crate::ui::viewport_panel::ViewportPanelState;
 use crate::viewmodel::State;
@@ -248,25 +248,7 @@ fn show_ode_equation(ui: &mut Ui, state: &State, body_height: f32) -> Option<Str
     ui.button("Open in Formula").clicked().then_some(formula)
 }
 
-fn sources_point_charge_formula(state: &State) -> Result<String, &'static str> {
-    let scene = &state.sources;
-    if scene.validate().is_err() {
-        return Err("Formula transfer unavailable: the committed source scene is invalid.");
-    }
-    match scene.display {
-        SourceDisplay::Electric => {}
-        SourceDisplay::Magnetic => {
-            return Err(
-                "Formula transfer unavailable: this snapshot supports the Electric family, not the Magnetic display.",
-            );
-        }
-        SourceDisplay::Both => {
-            return Err(
-                "Formula transfer unavailable: this snapshot supports Electric only; the scene displays Both families.",
-            );
-        }
-    }
-
+fn sources_point_charge_formula(scene: &SourceScene) -> Result<String, &'static str> {
     let mut charges = Vec::new();
     for entry in scene.entries.iter().filter(|entry| entry.enabled) {
         let SourceKind::PointCharge { charge } = entry.source.kind else {
@@ -315,22 +297,126 @@ fn sources_point_charge_formula(state: &State) -> Result<String, &'static str> {
     Ok(format!("({})", components.join(", ")))
 }
 
-fn show_sources_equation(ui: &mut Ui, state: &State) -> Option<String> {
-    ui.label("Active Sources equation");
-    match sources_point_charge_formula(state) {
-        Ok(formula) => {
-            ui.label("Electric field from softened point charges");
-            ui.weak(
-                "Fixed snapshot in normalized epsilon_0 = 1 teaching units. Opening in Formula copies enabled charges and softening as constants; it will not follow later Sources edits. Disabled sources are omitted.",
+fn sources_straight_wire_formula(scene: &SourceScene) -> Result<String, &'static str> {
+    let mut wires = Vec::new();
+    for entry in scene.entries.iter().filter(|entry| entry.enabled) {
+        let SourceKind::StraightWire { current } = entry.source.kind else {
+            return Err(
+                "Formula transfer unavailable: every enabled Magnetic source must be a softened straight wire.",
             );
-            for (axis, component) in ["E_x", "E_y", "E_z"].into_iter().zip(components(&formula)) {
-                ui.add(
-                    egui::Label::new(egui::RichText::new(format!("{axis} = {component}"))).wrap(),
-                );
-            }
-            ui.button("Open snapshot in Formula")
-                .clicked()
-                .then_some(formula)
+        };
+
+        let axis = entry.source.axis;
+        let scale = axis.abs().max_element();
+        if !scale.is_finite() || scale == 0.0 {
+            return Err("Formula transfer unavailable: the committed source scene is invalid.");
+        }
+        let scaled_axis = axis / scale;
+        let scaled_norm = scaled_axis.dot(scaled_axis).sqrt();
+        if !scaled_norm.is_finite() || scaled_norm == 0.0 {
+            return Err("Formula transfer unavailable: the committed source scene is invalid.");
+        }
+        let unit_axis = scaled_axis / scaled_norm;
+
+        let axes = ["x", "y", "z"];
+        let displacement = axes
+            .iter()
+            .zip(entry.source.center.to_array())
+            .map(|(axis, origin)| format!("({axis} - ({}))", format_number(origin)))
+            .collect::<Vec<_>>();
+        let axis = unit_axis.to_array().map(format_number);
+        // `u × s_perp = u × s`, and for unit `u`, `|u × s|² = |s_perp|²`.
+        // Reusing the cross components expresses both parts of the exact kernel.
+        let cross = [
+            format!(
+                "(({}) * ({}) - ({}) * ({}))",
+                axis[1], displacement[2], axis[2], displacement[1]
+            ),
+            format!(
+                "(({}) * ({}) - ({}) * ({}))",
+                axis[2], displacement[0], axis[0], displacement[2]
+            ),
+            format!(
+                "(({}) * ({}) - ({}) * ({}))",
+                axis[0], displacement[1], axis[1], displacement[0]
+            ),
+        ];
+        let softening = format_number(scene.softening);
+        let denominator = cross
+            .iter()
+            .map(|component| format!("({component})^2"))
+            .chain(std::iter::once(format!("({softening})^2")))
+            .collect::<Vec<_>>()
+            .join(" + ");
+        wires.push((current, cross, denominator));
+    }
+    if wires.is_empty() {
+        return Err(
+            "Formula transfer unavailable: no enabled straight wires are displayed in Magnetic.",
+        );
+    }
+
+    let components = [0, 1, 2].map(|component| {
+        wires
+            .iter()
+            .map(|(current, cross, denominator)| {
+                format!(
+                    "(2 * ({}) * ({}) / ({}))",
+                    format_number(*current),
+                    cross[component],
+                    denominator
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(" + ")
+    });
+    Ok(format!("({})", components.join(", ")))
+}
+
+fn show_sources_equation(ui: &mut Ui, state: &State, body_height: f32) -> Option<String> {
+    ui.label("Active Sources equation");
+    if state.sources.validate().is_err() {
+        ui.label("Formula transfer unavailable: the committed source scene is invalid.");
+        return None;
+    }
+    let (result, heading, note, axes) = match state.sources.display {
+        SourceDisplay::Electric => (
+            sources_point_charge_formula(&state.sources),
+            "Electric field from softened point charges",
+            "Fixed snapshot in normalized epsilon_0 = 1 teaching units. Opening in Formula copies enabled charges and softening as constants; it will not follow later Sources edits. Disabled sources are omitted.",
+            ["E_x", "E_y", "E_z"],
+        ),
+        SourceDisplay::Magnetic => (
+            sources_straight_wire_formula(&state.sources),
+            "Magnetic field from softened infinite straight wires",
+            "Fixed snapshot in normalized mu0/(4*pi) = 1 teaching units. Wires are infinite; softening is a display regularizer, not a physical wire radius. Opening in Formula copies enabled currents, centres, normalized axes and softening as constants; it will not follow later Sources edits. Disabled sources are omitted.",
+            ["B_x", "B_y", "B_z"],
+        ),
+        SourceDisplay::Both => (
+            Err(
+                "Formula transfer unavailable: Sources displays Electric and Magnetic separately; this snapshot supports one field family at a time.",
+            ),
+            "",
+            "",
+            ["", "", ""],
+        ),
+    };
+    match result {
+        Ok(formula) => {
+            ui.label(heading);
+            ui.weak(note);
+            let open_snapshot = ui.button("Open snapshot in Formula").clicked();
+            egui::ScrollArea::vertical()
+                .max_height(body_height)
+                .show(ui, |ui| {
+                    for (axis, component) in axes.into_iter().zip(components(&formula)) {
+                        ui.add(
+                            egui::Label::new(egui::RichText::new(format!("{axis} = {component}")))
+                                .wrap(),
+                        );
+                    }
+                });
+            open_snapshot.then_some(formula)
         }
         Err(reason) => {
             ui.label(reason);
@@ -414,7 +500,7 @@ pub fn show_slide(
                     }).inner;
                 }
                 if state.field_mode == FieldMode::Sources {
-                    let action = show_sources_equation(ui, state);
+                    let action = show_sources_equation(ui, state, body_height);
                     ui.label("Inactive Formula reference");
                     ui.label(formula);
                     return action;
