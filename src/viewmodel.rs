@@ -4869,21 +4869,9 @@ impl State {
         let Some(family) = self.maxwell_streamline_family else {
             return Vec::new();
         };
-        let Some(spec) = self.maxwell_wave.as_ref() else {
+        let Some(paths) = self.maxwell_wave_streamline_paths(family) else {
             return Vec::new();
         };
-        let Some(frame) = self.plane_frame() else {
-            return Vec::new();
-        };
-        let time = f64::from(self.time);
-        let flow = WaveSliceFlow {
-            spec,
-            family,
-            frame,
-            time,
-        };
-        let domain = frame.local_domain();
-        let opts = self.streamline_opts();
         let layer = self.flow_layer_style_for(styles);
         let family_colors = FamilyColors::resolve(styles);
         let rgb = match family {
@@ -4897,8 +4885,7 @@ impl State {
             sanitized_opacity(layer.opacity),
         ];
         let mut lines: Vec<LineInstanceGPU> = Vec::new();
-        for seed in domain.grid_points(UVec3::new(4, 4, 1)) {
-            let path = trace_at(&flow, seed, &domain, &opts, self.time);
+        for path in paths {
             for pair in path.windows(2) {
                 lines.push(LineInstanceGPU {
                     a: [pair[0].x, pair[0].y, pair[0].z, 1.0],
@@ -4913,6 +4900,32 @@ impl State {
             }
         }
         lines
+    }
+
+    /// Whether this family produces at least one renderable segment with the
+    /// same bounded seeds, domain and integrator used by the snapshot path.
+    pub(crate) fn maxwell_wave_streamline_available(self: &State, family: FieldFamily) -> bool {
+        self.maxwell_wave_streamline_paths(family)
+            .is_some_and(|paths| paths.iter().any(|path| path.len() > 1))
+    }
+
+    fn maxwell_wave_streamline_paths(self: &State, family: FieldFamily) -> Option<Vec<Vec<Vec3>>> {
+        let spec = self.maxwell_wave.as_ref()?;
+        let frame = self.plane_frame()?;
+        let flow = WaveSliceFlow {
+            spec,
+            family,
+            frame,
+            time: f64::from(self.time),
+        };
+        let domain = frame.local_domain();
+        let opts = self.streamline_opts();
+        Some(
+            domain
+                .grid_points(UVec3::new(4, 4, 1))
+                .map(|seed| trace_at(&flow, seed, &domain, &opts, self.time))
+                .collect(),
+        )
     }
 
     /// Trace one seed and push its coloured segments: one instance per segment,

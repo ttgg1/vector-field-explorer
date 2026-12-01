@@ -531,23 +531,35 @@ fn show_wave_section(
                 }
                 None => {
                     ui.label("Field lines are off.");
-                    if let Some(reason) = electric_status {
-                        ui.label(format!(
-                            "Electric (E) unavailable: {}",
-                            reason
-                                .strip_prefix("Field lines unavailable: ")
-                                .unwrap_or(reason)
-                        ));
-                    }
-                    if let Some(reason) = magnetic_status
-                        && Some(reason) != electric_status
-                    {
-                        ui.label(format!(
-                            "Magnetic (B) unavailable: {}",
-                            reason
-                                .strip_prefix("Field lines unavailable: ")
-                                .unwrap_or(reason)
-                        ));
+                    match (electric_status, magnetic_status) {
+                        (Some(electric), Some(magnetic)) if electric == magnetic => {
+                            ui.label(electric);
+                        }
+                        (Some(reason), _) => {
+                            ui.label(format!(
+                                "Electric (E) unavailable: {}",
+                                reason
+                                    .strip_prefix("Field lines unavailable: ")
+                                    .unwrap_or(reason)
+                            ));
+                            if let Some(reason) = magnetic_status {
+                                ui.label(format!(
+                                    "Magnetic (B) unavailable: {}",
+                                    reason
+                                        .strip_prefix("Field lines unavailable: ")
+                                        .unwrap_or(reason)
+                                ));
+                            }
+                        }
+                        (None, Some(reason)) => {
+                            ui.label(format!(
+                                "Magnetic (B) unavailable: {}",
+                                reason
+                                    .strip_prefix("Field lines unavailable: ")
+                                    .unwrap_or(reason)
+                            ));
+                        }
+                        (None, None) => {}
                     }
                 }
             }
@@ -637,6 +649,9 @@ fn maxwell_streamline_status(state: &State, family: FieldFamily) -> Option<&'sta
     }
     if !has_in_plane_direction {
         return Some("Field lines unavailable: the family has no in-plane direction.");
+    }
+    if !state.maxwell_wave_streamline_available(family) {
+        return Some("Field lines unavailable: no segment fits within the current plane bounds.");
     }
     None
 }

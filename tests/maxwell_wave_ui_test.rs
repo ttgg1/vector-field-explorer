@@ -959,6 +959,10 @@ fn maxwell_wave_panel_selects_the_visible_streamline_family() {
         texts.contains("Field lines need an enabled plane wave"),
         "{texts}"
     );
+    assert!(
+        !texts.contains("Electric (E) unavailable"),
+        "a prerequisite shared by both families is reported without a family label: {texts}"
+    );
     click_label(&ctx, &mut state, &mut panel, "Electric (E)");
     assert!(
         state.maxwell_streamline_family().is_none(),
@@ -1114,6 +1118,49 @@ fn maxwell_wave_panel_names_each_unavailable_streamline_prerequisite() {
     assert!(
         texts.contains("Field lines need an active plane slice"),
         "{texts}"
+    );
+}
+
+#[test]
+fn maxwell_wave_panel_matches_traces_when_an_in_plane_extent_collapses() {
+    let ctx = context();
+    let mut state = x_plane_wave_state();
+    let mut panel = MaxwellPanelState::default();
+    panel.sync_from(&state);
+    panel.wave_open = true;
+    assert!(state.set_maxwell_streamline_family(Some(FieldFamily::Electric)));
+    let original_domain = state.domain;
+    assert!(state.set_domain(
+        Vec3::new(original_domain.min.x, 0.0, original_domain.min.z),
+        Vec3::new(original_domain.max.x, 0.0, original_domain.max.z),
+    ));
+
+    assert!(added_lines(&state).is_empty());
+    let texts =
+        painted_texts(&panel_frame(&ctx, 1200.0, 1800.0, &mut state, &mut panel)).join("\n");
+    assert!(
+        texts.contains("Field lines unavailable: no segment fits within the current plane bounds."),
+        "the panel matches the empty E snapshot: {texts}"
+    );
+
+    click_label(&ctx, &mut state, &mut panel, "Magnetic (B)");
+    assert_eq!(
+        state.maxwell_streamline_family(),
+        Some(FieldFamily::Magnetic)
+    );
+    assert!(
+        !added_lines(&state).is_empty(),
+        "B can advance along the open extent"
+    );
+    let texts =
+        painted_texts(&panel_frame(&ctx, 1200.0, 1800.0, &mut state, &mut panel)).join("\n");
+    assert!(texts.contains("tracing the magnetic family"), "{texts}");
+
+    assert!(state.set_domain(original_domain.min, original_domain.max));
+    click_label(&ctx, &mut state, &mut panel, "Electric (E)");
+    assert!(
+        !added_lines(&state).is_empty(),
+        "restoring the extent restores E"
     );
 }
 
