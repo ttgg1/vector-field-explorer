@@ -620,6 +620,9 @@ fn maxwell_streamline_status(state: &State, family: FieldFamily) -> Option<&'sta
         return Some("Field lines unavailable: the committed wave has zero amplitude.");
     }
     if !state.maxwell_wave_streamline_available(family) {
+        if state.maxwell_wave_family_is_normal_to_plane(family) {
+            return Some("Field lines unavailable: this family points out of the plane.");
+        }
         return Some(
             "Field lines unavailable: this family produces no traceable segment in the current plane bounds.",
         );

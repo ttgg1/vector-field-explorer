@@ -1024,7 +1024,7 @@ fn maxwell_wave_panel_selects_the_visible_streamline_family() {
     let texts =
         painted_texts(&panel_frame(&ctx, 1200.0, 1800.0, &mut state, &mut panel)).join("\n");
     assert!(
-        texts.contains("Field lines unavailable: this family produces no traceable segment"),
+        texts.contains("Field lines unavailable: this family points out of the plane."),
         "the panel explains why the trace is unavailable: {texts}"
     );
     click_label(&ctx, &mut state, &mut panel, "Off");

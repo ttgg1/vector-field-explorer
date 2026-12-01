@@ -1024,6 +1024,16 @@ impl Flow for WaveSliceFlow<'_> {
     }
 }
 
+impl WaveSliceFlow<'_> {
+    fn points_out_of_plane(&self) -> bool {
+        let family_direction = match self.family {
+            FieldFamily::Electric => self.spec.polarization,
+            FieldFamily::Magnetic => self.spec.direction.cross(self.spec.polarization),
+        };
+        self.frame.project(family_direction) == Vec3::ZERO
+    }
+}
+
 impl State {
     /// Flag the state as needing a fresh scene, and report that it did.
     ///
@@ -4909,6 +4919,27 @@ impl State {
             !available
         });
         available
+    }
+
+    /// Whether this wave family's fixed polarization axis is normal to the
+    /// active plane. Its phase changes magnitude and sign, never direction.
+    pub(crate) fn maxwell_wave_family_is_normal_to_plane(
+        self: &State,
+        family: FieldFamily,
+    ) -> bool {
+        let Some(spec) = self.maxwell_wave.as_ref() else {
+            return false;
+        };
+        let Some(frame) = self.plane_frame() else {
+            return false;
+        };
+        WaveSliceFlow {
+            spec,
+            family,
+            frame,
+            time: f64::from(self.time),
+        }
+        .points_out_of_plane()
     }
 
     /// Visit each bounded trace until the visitor returns `false`. The panel
