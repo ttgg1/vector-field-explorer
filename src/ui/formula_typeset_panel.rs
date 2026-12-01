@@ -7,7 +7,8 @@
 
 use eframe::egui::{self, Context, InnerResponse, Pos2, Rect, Ui};
 
-use crate::source_scene::FieldMode;
+use crate::source_scene::{FieldMode, SourceDisplay};
+use crate::sources::SourceKind;
 use crate::ui::viewport_panel::ViewportPanelState;
 use crate::viewmodel::State;
 
@@ -247,6 +248,97 @@ fn show_ode_equation(ui: &mut Ui, state: &State, body_height: f32) -> Option<Str
     ui.button("Open in Formula").clicked().then_some(formula)
 }
 
+fn sources_point_charge_formula(state: &State) -> Result<String, &'static str> {
+    let scene = &state.sources;
+    if scene.validate().is_err() {
+        return Err("Formula transfer unavailable: the committed source scene is invalid.");
+    }
+    match scene.display {
+        SourceDisplay::Electric => {}
+        SourceDisplay::Magnetic => {
+            return Err(
+                "Formula transfer unavailable: this snapshot supports the Electric family, not the Magnetic display.",
+            );
+        }
+        SourceDisplay::Both => {
+            return Err(
+                "Formula transfer unavailable: this snapshot supports Electric only; the scene displays Both families.",
+            );
+        }
+    }
+
+    let mut charges = Vec::new();
+    for entry in scene.entries.iter().filter(|entry| entry.enabled) {
+        let SourceKind::PointCharge { charge } = entry.source.kind else {
+            return Err(
+                "Formula transfer unavailable: every enabled source must be a softened point charge.",
+            );
+        };
+        charges.push((charge, entry.source.center.to_array()));
+    }
+    if charges.is_empty() {
+        return Err("Formula transfer unavailable: no enabled point charges are displayed.");
+    }
+
+    let softening = format_number(scene.softening);
+    let axes = ["x", "y", "z"];
+    let components = axes.map(|component| {
+        let terms = charges
+            .iter()
+            .map(|(charge, center)| {
+                let displacement = axes
+                    .iter()
+                    .zip(center)
+                    .map(|(axis, origin)| format!("({axis} - ({}))", format_number(*origin)))
+                    .collect::<Vec<_>>();
+                let squared_distance = displacement
+                    .iter()
+                    .map(|delta| format!("({delta})^2"))
+                    .chain(std::iter::once(format!("({softening})^2")))
+                    .collect::<Vec<_>>()
+                    .join(" + ");
+                format!(
+                    "({}) * ({}) / (({})^(3/2))",
+                    format_number(*charge),
+                    displacement[match component {
+                        "x" => 0,
+                        "y" => 1,
+                        _ => 2,
+                    }],
+                    squared_distance
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(" + ");
+        format!("({terms})")
+    });
+    Ok(format!("({})", components.join(", ")))
+}
+
+fn show_sources_equation(ui: &mut Ui, state: &State) -> Option<String> {
+    ui.label("Active Sources equation");
+    match sources_point_charge_formula(state) {
+        Ok(formula) => {
+            ui.label("Electric field from softened point charges");
+            ui.weak(
+                "Fixed snapshot in normalized epsilon_0 = 1 teaching units. Opening in Formula copies enabled charges and softening as constants; it will not follow later Sources edits. Disabled sources are omitted.",
+            );
+            for (axis, component) in ["E_x", "E_y", "E_z"].into_iter().zip(components(&formula)) {
+                ui.add(
+                    egui::Label::new(egui::RichText::new(format!("{axis} = {component}"))).wrap(),
+                );
+            }
+            ui.button("Open snapshot in Formula")
+                .clicked()
+                .then_some(formula)
+        }
+        Err(reason) => {
+            ui.label(reason);
+            None
+        }
+    }
+}
+
 /// Draw the panel. Callers do the `open` check; the viewport rect is the one
 /// measured by the frame's central panel. Returns the Formula source when the
 /// user opens a typed ODE RHS in Formula.
@@ -320,6 +412,12 @@ pub fn show_slide(
                         }
                         None
                     }).inner;
+                }
+                if state.field_mode == FieldMode::Sources {
+                    let action = show_sources_equation(ui, state);
+                    ui.label("Inactive Formula reference");
+                    ui.label(formula);
+                    return action;
                 }
                 let note = if state.field_mode == FieldMode::Formula {
                     NOTE
