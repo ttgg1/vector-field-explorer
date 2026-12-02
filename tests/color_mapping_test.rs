@@ -9,6 +9,7 @@ use vector_field_explorer::color_ramp::{
     ColorRamp, ColorStop, ColorStyle, RampKind, Rgb, ScaleMode,
 };
 use vector_field_explorer::colormap::Colormap;
+use vector_field_explorer::source_scene::{FieldMode, SourceDisplay};
 use vector_field_explorer::viewmodel::State;
 
 fn make_stats(min_magnitude: f32, max_magnitude: f32, max_abs_component: f32) -> ColorStats {
@@ -16,11 +17,16 @@ fn make_stats(min_magnitude: f32, max_magnitude: f32, max_abs_component: f32) ->
         min_magnitude,
         max_magnitude,
         max_abs_component,
+        max_abs_divergence: 0.0,
     }
 }
 
 fn sample(magnitude: f32, dir: Vec3) -> ColorSample {
-    ColorSample { magnitude, dir }
+    ColorSample {
+        magnitude,
+        dir,
+        divergence: None,
+    }
 }
 
 fn make_mapping(
@@ -195,6 +201,41 @@ fn component_ranges_are_symmetric_and_values_are_signed() {
             "{quantity:?} reads its own axis"
         );
     }
+}
+
+#[test]
+fn divergence_uses_signed_samples_and_a_symmetric_auto_range() {
+    let samples = [
+        ColorSample {
+            magnitude: 1.0,
+            dir: Vec3::X,
+            divergence: Some(-2.0),
+        },
+        ColorSample {
+            magnitude: 1.0,
+            dir: Vec3::X,
+            divergence: Some(4.0),
+        },
+        ColorSample {
+            magnitude: 1.0,
+            dir: Vec3::X,
+            divergence: None,
+        },
+    ];
+    let stats = ColorStats::from_samples(&samples);
+    let mapping = make_mapping(
+        ColorPalette::Builtin(Colormap::Viridis),
+        ScaleMode::Linear,
+        ColorQuantity::Divergence,
+        None,
+    );
+
+    assert_eq!(mapping.effective_range(&stats), (-4.0, 4.0));
+    assert_ne!(
+        mapping.sample(&samples[0], &stats).rgb,
+        mapping.sample(&samples[1], &stats).rgb
+    );
+    assert_eq!(mapping.sample(&samples[2], &stats).rgb, [128, 128, 128]);
 }
 
 #[test]
@@ -708,6 +749,27 @@ fn state_color_mapping_reflects_the_selected_fields() {
 }
 
 #[test]
+fn divergence_selection_requires_one_supported_spatial_field_family() {
+    let mut state = State::new(false);
+    state.field_mode = FieldMode::Sources;
+    state.sources.display = SourceDisplay::Both;
+    assert!(!state.set_color_quantity(ColorQuantity::Divergence));
+    state.sources.display = SourceDisplay::Electric;
+    assert!(state.set_color_quantity(ColorQuantity::Divergence));
+
+    state.set_color_quantity(ColorQuantity::Magnitude);
+    state.field_mode = FieldMode::Induction;
+    state.induction.display = SourceDisplay::Both;
+    assert!(!state.set_color_quantity(ColorQuantity::Divergence));
+    state.induction.display = SourceDisplay::Magnetic;
+    assert!(state.set_color_quantity(ColorQuantity::Divergence));
+
+    state.set_color_quantity(ColorQuantity::Magnitude);
+    state.field_mode = FieldMode::Ode;
+    assert!(!state.set_color_quantity(ColorQuantity::Divergence));
+}
+
+#[test]
 fn color_setters_validate_guard_noops_and_dirty_once() {
     let mut state = State::new(false);
     state.dirty = false;
@@ -838,6 +900,7 @@ fn is_legacy_equivalent_only_accepts_the_default_builtin_path() {
         ColorQuantity::ComponentY,
         ColorQuantity::ComponentZ,
         ColorQuantity::Direction2d,
+        ColorQuantity::Divergence,
     ] {
         assert!(
             !make_mapping(

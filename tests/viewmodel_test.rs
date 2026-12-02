@@ -458,7 +458,7 @@ fn speaking_arrows_are_magnitude_proportional() {
 /// A sampled arrow with a synthetic magnitude, so a test can pin exact
 /// lengths without depending on the sampling grid's own values.
 fn raw_arrow(position: Vec3, dir: Vec3, mag: f32) -> ArrowData {
-    ArrowData { position, dir, mag, color: [128, 128, 128] }
+    ArrowData { position, dir, mag, divergence: None, color: [128, 128, 128] }
 }
 
 #[test]

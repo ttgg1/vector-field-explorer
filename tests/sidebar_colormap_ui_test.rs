@@ -745,6 +745,7 @@ fn freeze_button_commits_the_effective_range_and_turns_off_auto_fit() {
         min_magnitude: 0.5,
         max_magnitude: 4.0,
         max_abs_component: 4.0,
+        max_abs_divergence: 0.0,
     };
     let out = s.idle();
     let rows = nodes(&out);
@@ -774,6 +775,7 @@ fn legend_shows_effective_range_ticks_and_clip_counts() {
         min_magnitude: 0.0,
         max_magnitude: 4.0,
         max_abs_component: 4.0,
+        max_abs_divergence: 0.0,
     };
     s.controls.color_clips = ClipCounts { low: 3, high: 2 };
     let out = s.idle();
@@ -1255,9 +1257,8 @@ fn reset_coloring_clears_the_override_when_it_also_resets_the_builtin() {
 /// Scale, nothing spills past the content clip, and switching the quantity
 /// reaches both the scene and the visible legend.
 ///
-/// The brief names Divergence as the non-default quantity. This build does not
-/// ship a Divergence `ColorQuantity`; the closest real, available non-default
-/// choice is `X component`, which exercises the same state/legend path.
+/// Divergence is a real sampled quantity, and the normal Controls path updates
+/// its signed legend before Magnitude is restored.
 #[test]
 fn narrow_controls_keep_quantity_and_scale_adjacent_and_usable() {
     for compact in [false, true] {
@@ -1266,6 +1267,7 @@ fn narrow_controls_keep_quantity_and_scale_adjacent_and_usable() {
             min_magnitude: 0.0,
             max_magnitude: 4.0,
             max_abs_component: 4.0,
+            max_abs_divergence: 4.0,
         };
         let out = s.idle();
         let rows = nodes(&out);
@@ -1315,6 +1317,7 @@ fn narrow_controls_keep_quantity_and_scale_adjacent_and_usable() {
             "Y component",
             "Z component",
             "Direction (2D)",
+            "Divergence",
         ]
         .iter()
         .map(|label| {
@@ -1374,16 +1377,21 @@ fn narrow_controls_keep_quantity_and_scale_adjacent_and_usable() {
         );
 
         // Change the scene quantity through the real button, then restore it.
-        let x = labelled(&rows, egui::Role::Button, "X component")
-            .expect("the X component quantity button")
+        let divergence = labelled(&rows, egui::Role::Button, "Divergence")
+            .expect("the Divergence quantity button")
             .center();
-        s.click(x);
-        assert_eq!(s.state.color_quantity, ColorQuantity::ComponentX);
+        s.click(divergence);
+        assert_eq!(s.state.color_quantity, ColorQuantity::Divergence);
         let out = s.idle();
         assert!(
             has_label(&nodes(&out), "Range: -4.00 - 4.00"),
-            "the visible legend follows the component quantity"
+            "the visible legend follows sampled divergence"
         );
+        assert!(nodes(&out).iter().any(|node| {
+            node.value
+                .as_deref()
+                .is_some_and(|label| label.contains("Sampled finite-difference divergence"))
+        }));
 
         let magnitude = labelled(&nodes(&out), egui::Role::Button, "Magnitude")
             .expect("the Magnitude quantity button")

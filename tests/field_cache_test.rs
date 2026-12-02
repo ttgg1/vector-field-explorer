@@ -208,6 +208,7 @@ fn oversized_passes_are_not_cached_and_the_cap_is_honoured() {
         position: Vec3::ZERO,
         dir: Vec3::X,
         mag: 1.0,
+        divergence: None,
         color: [0, 0, 0],
     };
     let key = base_key();
@@ -231,6 +232,7 @@ fn changed_view_options_miss_even_without_clearing() {
         position: Vec3::ZERO,
         dir: Vec3::X,
         mag: 1.0,
+        divergence: None,
         color: [0, 0, 0],
     };
     let mut cache = FieldSampleCache::default();
@@ -389,6 +391,7 @@ fn stale_key_entry_is_never_returned_even_without_a_clear() {
         position: Vec3::ZERO,
         dir: Vec3::X,
         mag: 1.0,
+        divergence: None,
         color: [0, 0, 0],
     };
     let mut cache = FieldSampleCache::default();

@@ -23,8 +23,8 @@ use super::renderer::{
 };
 use super::sampling::{ArrowData, ViewOptions, magnitude_range, sample_field_at, sample_plane_at};
 use super::source_scene::{
-    ELECTRIC_COLOR, FamilyColors, FieldMode, MAGNETIC_COLOR, SourceSampling, SourceScene,
-    sample_source_scene,
+    ELECTRIC_COLOR, FamilyColors, FieldMode, MAGNETIC_COLOR, SourceDisplay, SourceSampling,
+    SourceScene, sample_source_scene,
 };
 use super::streamlines::{
     CLICK_BURST_SEEDS, StreamlineOpts, burst_seeds, explicit_seed_lattice,
@@ -412,6 +412,7 @@ fn push_wave_arrow(arrows: &mut Vec<ArrowData>, position: Vec3, vector: Vec3, co
         position,
         dir: direction,
         mag: magnitude,
+        divergence: None,
         color,
     });
 }
@@ -2703,12 +2704,26 @@ impl State {
         if quantity.available(self.is_3d()).is_err() {
             return false;
         }
+        if quantity == ColorQuantity::Divergence && !self.divergence_coloring_available() {
+            return false;
+        }
         if self.color_quantity == quantity {
             return false;
         }
         self.clear_field_sample_cache();
         self.color_quantity = quantity;
         self.mark_dirty()
+    }
+
+    /// Whether one unambiguous spatial vector family feeds the shared color ramp.
+    pub fn divergence_coloring_available(&self) -> bool {
+        self.is_vector_mode()
+            && match self.field_mode {
+                FieldMode::Formula => true,
+                FieldMode::Sources => self.sources.display != SourceDisplay::Both,
+                FieldMode::Induction => self.induction.display != SourceDisplay::Both,
+                FieldMode::Materials | FieldMode::Ode | FieldMode::Maxwell => false,
+            }
     }
 
     /// Commits the current effective range into the manual range and turns
@@ -4925,6 +4940,7 @@ impl State {
                     .map(|arrow| ColorSample {
                         magnitude: arrow.mag,
                         dir: arrow.dir,
+                        divergence: arrow.divergence,
                     })
                     .collect::<Vec<_>>(),
             )
@@ -5085,6 +5101,7 @@ impl State {
                                     &ColorSample {
                                         magnitude,
                                         dir: v / magnitude,
+                                        divergence: None,
                                     },
                                     stats,
                                 )
@@ -5161,6 +5178,7 @@ impl State {
                     .map(|arrow| ColorSample {
                         magnitude: arrow.mag,
                         dir: arrow.dir,
+                        divergence: arrow.divergence,
                     })
                     .collect::<Vec<_>>(),
             )

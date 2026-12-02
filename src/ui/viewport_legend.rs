@@ -147,6 +147,13 @@ fn quantity_labels(state: &State) -> (&'static str, String) {
     };
     if both {
         (short, family.to_owned())
+    } else if state.color_quantity == ColorQuantity::Divergence {
+        (
+            short,
+            format!(
+                "{family} · {quantity} · sampled finite differences; 2D uses the displayed in-plane field, 3D uses full divergence; normalized field units per world-coordinate length; one-sided edges, missing stencils unavailable; off-grid particles and streamlines are neutral gray"
+            ),
+        )
     } else {
         (short, format!("{family} \u{b7} {quantity}"))
     }

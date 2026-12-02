@@ -1278,6 +1278,7 @@ fn sample_conductor_2d(
             position: raw_local,
             dir,
             mag: projected_length as f32,
+            divergence: None,
             color,
         });
     }
@@ -1403,6 +1404,7 @@ fn sample_analytic(
             position,
             dir,
             mag: projected_length as f32,
+            divergence: None,
             color,
         });
     }

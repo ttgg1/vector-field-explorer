@@ -1458,6 +1458,7 @@ fn color_samples_from_arrows(arrows: &[crate::sampling::ArrowData]) -> Vec<Color
         .map(|arrow| ColorSample {
             magnitude: arrow.mag,
             dir: arrow.dir,
+            divergence: arrow.divergence,
         })
         .collect()
 }

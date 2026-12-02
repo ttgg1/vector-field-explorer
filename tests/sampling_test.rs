@@ -5,9 +5,7 @@
 //! all public.
 
 use glam::{UVec3, Vec3};
-use vector_field_explorer::color_mapping::{
-    ColorMapping, ColorPalette, ColorQuantity,
-};
+use vector_field_explorer::color_mapping::{ColorMapping, ColorPalette, ColorQuantity, ColorStats};
 use vector_field_explorer::color_ramp::ScaleMode;
 use vector_field_explorer::colormap::Colormap;
 use vector_field_explorer::domain::Domain;
@@ -18,7 +16,11 @@ use vector_field_explorer::sampling::{
 };
 
 fn opts(colormap: Colormap, color_range: Option<(f32, f32)>) -> ViewOptions {
-    ViewOptions { colormap, color_range, color_mapping: None }
+    ViewOptions {
+        colormap,
+        color_range,
+        color_mapping: None,
+    }
 }
 
 fn mapping(
@@ -40,13 +42,22 @@ fn opts_with_mapping(
     color_range: Option<(f32, f32)>,
     color_mapping: ColorMapping,
 ) -> ViewOptions {
-    ViewOptions { colormap, color_range, color_mapping: Some(color_mapping) }
+    ViewOptions {
+        colormap,
+        color_range,
+        color_mapping: Some(color_mapping),
+    }
 }
 
 #[test]
 fn constant_field_fills_grid() {
     let f = FieldExpr::parse("1, 0, 0").unwrap();
-    let arrows = sample_field(&f, &Domain::default(), UVec3::new(2, 2, 1), &opts(Colormap::Mono, None));
+    let arrows = sample_field(
+        &f,
+        &Domain::default(),
+        UVec3::new(2, 2, 1),
+        &opts(Colormap::Mono, None),
+    );
     assert_eq!(arrows.len(), 4);
     for a in &arrows {
         assert!(a.dir.distance(Vec3::X) < 1e-5, "dir must be unit +X");
@@ -79,7 +90,12 @@ fn sample_field_equals_t_zero() {
 #[test]
 fn magnitude_range_of_constant_field() {
     let f = FieldExpr::parse("1, 0, 0").unwrap();
-    let arrows = sample_field(&f, &Domain::default(), UVec3::new(2, 2, 1), &opts(Colormap::Mono, None));
+    let arrows = sample_field(
+        &f,
+        &Domain::default(),
+        UVec3::new(2, 2, 1),
+        &opts(Colormap::Mono, None),
+    );
     assert_eq!(magnitude_range(&arrows), (1.0, 1.0));
 }
 
@@ -87,7 +103,12 @@ fn magnitude_range_of_constant_field() {
 fn sample_skips_nan_arrows() {
     // 1/x explodes at x == 0; that grid point must be dropped, not crash
     let f = FieldExpr::parse("1/x, 0, 0").unwrap();
-    let arrows = sample_field(&f, &Domain::default(), UVec3::new(5, 1, 1), &opts(Colormap::Mono, None));
+    let arrows = sample_field(
+        &f,
+        &Domain::default(),
+        UVec3::new(5, 1, 1),
+        &opts(Colormap::Mono, None),
+    );
     assert_eq!(arrows.len(), 4, "the x=0 arrow is dropped");
     assert!(arrows.iter().all(|a| a.position.x.abs() > 1e-6));
 }
@@ -96,7 +117,12 @@ fn sample_skips_nan_arrows() {
 fn all_zero_field_yields_no_arrows() {
     // zero-length direction is degenerate - the vector stays empty
     let f = FieldExpr::parse("0, 0, 0").unwrap();
-    let arrows = sample_field(&f, &Domain::default(), UVec3::new(2, 2, 1), &opts(Colormap::Mono, None));
+    let arrows = sample_field(
+        &f,
+        &Domain::default(),
+        UVec3::new(2, 2, 1),
+        &opts(Colormap::Mono, None),
+    );
     assert!(arrows.is_empty());
     assert_eq!(magnitude_range(&arrows), (0.0, 0.0));
 }
@@ -109,7 +135,12 @@ fn color_follows_provided_range() {
     // range) is preserved with an asymmetric sampled domain.
     let f = FieldExpr::parse("x, 0, 0").unwrap();
     let domain = Domain::new(Vec3::new(-0.5, -1.0, -1.0), Vec3::new(1.0, 1.0, 1.0));
-    let arrows = sample_field(&f, &domain, UVec3::new(2, 1, 1), &opts(Colormap::Mono, Some((0.0, 1.0))));
+    let arrows = sample_field(
+        &f,
+        &domain,
+        UVec3::new(2, 1, 1),
+        &opts(Colormap::Mono, Some((0.0, 1.0))),
+    );
     assert_eq!(arrows.len(), 2);
     let (left, right) = (&arrows[0], &arrows[1]);
     assert!(left.mag < right.mag, "mags {} < {}", left.mag, right.mag);
@@ -141,8 +172,158 @@ fn legacy_mapping_is_byte_identical_to_no_mapping() {
         ),
         0.0,
     );
-    assert_eq!(legacy, mapped, "a legacy-equivalent mapping paints the same bytes");
+    assert_eq!(
+        legacy, mapped,
+        "a legacy-equivalent mapping paints the same bytes"
+    );
     assert!(!legacy.is_empty(), "the parity check is not vacuous");
+}
+
+#[test]
+fn divergence_tracks_formula_coefficients_on_the_sampled_lattice() {
+    let domain = Domain::new(Vec3::splat(-1.0), Vec3::splat(1.0));
+    let grid = UVec3::new(3, 3, 1);
+    let view = opts_with_mapping(
+        Colormap::Viridis,
+        None,
+        mapping(
+            Colormap::Viridis,
+            ScaleMode::Linear,
+            ColorQuantity::Divergence,
+            None,
+        ),
+    );
+    let first = FieldExpr::parse("x, y, 0").unwrap();
+    let second = FieldExpr::parse("2*x, y, 0").unwrap();
+    let first_arrows = sample_field_at(&first, &domain, grid, &view, 0.0);
+    let second_arrows = sample_field_at(&second, &domain, grid, &view, 0.0);
+    let first_samples = first_arrows
+        .iter()
+        .map(|arrow| vector_field_explorer::color_mapping::ColorSample {
+            magnitude: arrow.mag,
+            dir: arrow.dir,
+            divergence: arrow.divergence,
+        })
+        .collect::<Vec<_>>();
+    let second_samples = second_arrows
+        .iter()
+        .map(|arrow| vector_field_explorer::color_mapping::ColorSample {
+            magnitude: arrow.mag,
+            dir: arrow.dir,
+            divergence: arrow.divergence,
+        })
+        .collect::<Vec<_>>();
+    let stats_first = ColorStats::from_samples(&first_samples);
+    let stats_second = ColorStats::from_samples(&second_samples);
+
+    assert_eq!(
+        view.color_mapping.unwrap().effective_range(&stats_first),
+        (-2.0, 2.0)
+    );
+    assert_eq!(
+        mapping(
+            Colormap::Viridis,
+            ScaleMode::Linear,
+            ColorQuantity::Divergence,
+            None
+        )
+        .effective_range(&stats_second),
+        (-3.0, 3.0)
+    );
+}
+
+#[test]
+fn divergence_uses_full_three_dimensional_derivatives_and_one_sided_edges() {
+    let domain = Domain::new(Vec3::splat(-1.0), Vec3::splat(1.0));
+    let grid = UVec3::splat(3);
+    let view = opts_with_mapping(
+        Colormap::Viridis,
+        None,
+        mapping(
+            Colormap::Viridis,
+            ScaleMode::Linear,
+            ColorQuantity::Divergence,
+            None,
+        ),
+    );
+    let field = FieldExpr::parse("2*x + 3*y, -x + 4*y + 5*z, 7*z").unwrap();
+    let arrows = sample_field_at(&field, &domain, grid, &view, 0.0);
+
+    assert_eq!(
+        arrows.len(),
+        26,
+        "the zero vector at the origin has no arrow"
+    );
+    assert!(arrows.iter().all(|arrow| arrow.divergence == Some(13.0)));
+}
+
+#[test]
+fn constant_sampled_field_has_zero_divergence_at_edges_too() {
+    let field = FieldExpr::parse("4, 4, 4").unwrap();
+    let domain = Domain::new(Vec3::splat(-1.0), Vec3::splat(1.0));
+    let view = opts_with_mapping(
+        Colormap::Viridis,
+        None,
+        mapping(
+            Colormap::Viridis,
+            ScaleMode::Linear,
+            ColorQuantity::Divergence,
+            None,
+        ),
+    );
+    let arrows = sample_field_at(&field, &domain, UVec3::new(3, 3, 1), &view, 0.0);
+
+    assert_eq!(arrows.len(), 9);
+    assert!(arrows.iter().all(|arrow| arrow.divergence == Some(0.0)));
+}
+
+#[test]
+fn missing_sample_and_missing_axis_neighbors_remain_unavailable() {
+    let field = FieldExpr::parse("1/x, y, 0").unwrap();
+    let domain = Domain::new(Vec3::splat(-1.0), Vec3::splat(1.0));
+    let view = opts_with_mapping(
+        Colormap::Viridis,
+        None,
+        mapping(
+            Colormap::Viridis,
+            ScaleMode::Linear,
+            ColorQuantity::Divergence,
+            None,
+        ),
+    );
+    let arrows = sample_field_at(&field, &domain, UVec3::new(3, 3, 1), &view, 0.0);
+
+    assert_eq!(arrows.len(), 6, "the undefined x=0 column has no arrows");
+    assert!(arrows.iter().all(|arrow| arrow.divergence.is_none()));
+}
+
+#[test]
+fn plane_divergence_uses_the_projected_in_plane_vector() {
+    let field = FieldExpr::parse("x, y, z").unwrap();
+    let domain = Domain::new(Vec3::splat(-1.0), Vec3::splat(1.0));
+    let frame = PlaneFrame::new(
+        &domain,
+        PlaneView {
+            axis: PlaneAxis::X,
+            index: 2,
+            ..Default::default()
+        },
+        UVec3::splat(5),
+    );
+    let view = opts_with_mapping(
+        Colormap::Viridis,
+        None,
+        mapping(
+            Colormap::Viridis,
+            ScaleMode::Linear,
+            ColorQuantity::Divergence,
+            None,
+        ),
+    );
+    let arrows = sample_plane_at(&field, &frame, 5, &view, 0.0);
+
+    assert!(!arrows.is_empty());
+    assert!(arrows.iter().all(|arrow| arrow.divergence == Some(2.0)));
 }
 
 #[test]
@@ -152,13 +333,7 @@ fn legacy_manual_range_parity_includes_out_of_range_values() {
     let grid = UVec3::new(5, 1, 1);
     let range = Some((0.25, 0.5));
 
-    let legacy = sample_field_at(
-        &f,
-        &domain,
-        grid,
-        &opts(Colormap::Viridis, range),
-        0.0,
-    );
+    let legacy = sample_field_at(&f, &domain, grid, &opts(Colormap::Viridis, range), 0.0);
     let mapped = sample_field_at(
         &f,
         &domain,

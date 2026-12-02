@@ -719,41 +719,76 @@ pub fn sample_source_scene(
     let magnetic_displayed = matches!(scene.display, SourceDisplay::Magnetic | SourceDisplay::Both);
     let mut electric_points = Vec::new();
     let mut magnetic_points = Vec::new();
+    let mut electric_vectors = Vec::new();
+    let mut magnetic_vectors = Vec::new();
 
-    let mut visit = |position: Vec3, world: Vec3| {
+    let mut visit = |index: usize, position: Vec3, world: Vec3| {
         let sample = evaluator.evaluate(world.as_dvec3(), &|| false);
-        observe_family(
+        electric_vectors.push(family_vector(
             &sample.electric,
             scene.allow_inaccurate,
-            electric_displayed,
-            position,
+            scene.display == SourceDisplay::Electric,
             plane,
+        ));
+        magnetic_vectors.push(family_vector(
+            &sample.magnetic,
+            scene.allow_inaccurate,
+            scene.display == SourceDisplay::Magnetic,
+            plane,
+        ));
+        observe_family(
+            &sample.electric,
+            FamilyObservation {
+                allow_inaccurate: scene.allow_inaccurate,
+                displayed: electric_displayed,
+                position,
+                index,
+                plane,
+            },
             &mut electric_status,
             &mut electric_points,
         );
         observe_family(
             &sample.magnetic,
-            scene.allow_inaccurate,
-            magnetic_displayed,
-            position,
-            plane,
+            FamilyObservation {
+                allow_inaccurate: scene.allow_inaccurate,
+                displayed: magnetic_displayed,
+                position,
+                index,
+                plane,
+            },
             &mut magnetic_status,
             &mut magnetic_points,
         );
     };
 
+    let dims = if plane.is_some() {
+        UVec3::new(grid.x, grid.y, 1)
+    } else {
+        grid
+    };
+    let sample_domain = plane.map_or(*domain, PlaneFrame::local_domain);
     if let Some(frame) = plane {
-        for local in frame
-            .local_domain()
-            .grid_points(UVec3::new(grid.x, grid.y, 1))
-        {
-            visit(local, frame.to_world(local));
+        for local in frame.local_domain().grid_points(dims).enumerate() {
+            visit(local.0, local.1, frame.to_world(local.1));
         }
     } else {
-        for world in domain.grid_points(grid) {
-            visit(world, world);
+        for (index, world) in domain.grid_points(grid).enumerate() {
+            visit(index, world, world);
         }
     }
+
+    let divergence_spacing = crate::sampling::grid_spacing(sample_domain.domain_size(), dims);
+    let electric_divergence = if scene.display == SourceDisplay::Electric {
+        crate::divergence::sampled_divergence(&electric_vectors, dims, divergence_spacing)
+    } else {
+        Vec::new()
+    };
+    let magnetic_divergence = if scene.display == SourceDisplay::Magnetic {
+        crate::divergence::sampled_divergence(&magnetic_vectors, dims, divergence_spacing)
+    } else {
+        Vec::new()
+    };
 
     let arrows = match scene.display {
         SourceDisplay::Both => {
@@ -761,27 +796,29 @@ pub fn sample_source_scene(
             arrows.extend(
                 electric_points
                     .into_iter()
-                    .map(|(position, dir, mag)| ArrowData {
+                    .map(|(_index, position, dir, mag)| ArrowData {
                         position,
                         dir,
                         mag,
+                        divergence: None,
                         color: family_colors.electric,
                     }),
             );
             arrows.extend(
                 magnetic_points
                     .into_iter()
-                    .map(|(position, dir, mag)| ArrowData {
+                    .map(|(_index, position, dir, mag)| ArrowData {
                         position,
                         dir,
                         mag,
+                        divergence: None,
                         color: family_colors.magnetic,
                     }),
             );
             arrows
         }
-        SourceDisplay::Electric => color_family(electric_points, view),
-        SourceDisplay::Magnetic => color_family(magnetic_points, view),
+        SourceDisplay::Electric => color_family(electric_points, &electric_divergence, view),
+        SourceDisplay::Magnetic => color_family(magnetic_points, &magnetic_divergence, view),
     };
 
     SourceSampling {
@@ -806,21 +843,28 @@ fn family_status(scene: &SourceScene, family: FieldFamily) -> SourceFamilyStatus
     }
 }
 
-fn observe_family(
-    result: &FamilyResult,
+struct FamilyObservation<'a> {
     allow_inaccurate: bool,
     displayed: bool,
     position: Vec3,
-    plane: Option<&PlaneFrame>,
+    index: usize,
+    plane: Option<&'a PlaneFrame>,
+}
+
+fn observe_family(
+    result: &FamilyResult,
+    observation: FamilyObservation<'_>,
     status: &mut SourceFamilyStatus,
-    points: &mut Vec<(Vec3, Vec3, f32)>,
+    points: &mut Vec<(usize, Vec3, Vec3, f32)>,
 ) {
     match result {
         FamilyResult::TargetMet(_) => status.target_met += 1,
         FamilyResult::AccuracyNotMet(_, _) => status.accuracy_not_met_total += 1,
         FamilyResult::Unavailable(_) => status.unavailable += 1,
     }
-    if !displayed || classify_family_result(result, allow_inaccurate) != FamilyDisposition::Draw {
+    if !observation.displayed
+        || classify_family_result(result, observation.allow_inaccurate) != FamilyDisposition::Draw
+    {
         return;
     }
     let estimate = match result {
@@ -830,7 +874,7 @@ fn observe_family(
     let Some(world) = finite_vec(estimate.value) else {
         return;
     };
-    let (dir, mag) = match plane {
+    let (dir, mag) = match observation.plane {
         Some(frame) => {
             let projected = frame.project(world);
             let mag = projected.length();
@@ -847,25 +891,59 @@ fn observe_family(
             (world / mag, mag)
         }
     };
-    points.push((position, dir, mag));
+    points.push((observation.index, observation.position, dir, mag));
     status.drawn += 1;
     if matches!(result, FamilyResult::AccuracyNotMet(_, _)) {
         status.accuracy_not_met_drawn += 1;
     }
 }
 
-fn color_family(points: Vec<(Vec3, Vec3, f32)>, view: &ViewOptions) -> Vec<ArrowData> {
-    let colors = crate::sampling::arrow_colors(&points, view);
+fn color_family(
+    points: Vec<(usize, Vec3, Vec3, f32)>,
+    divergence: &[Option<f32>],
+    view: &ViewOptions,
+) -> Vec<ArrowData> {
+    let indexed_samples = points
+        .iter()
+        .map(|&(index, position, dir, mag)| (index, position, dir, mag, divergence[index]))
+        .collect::<Vec<_>>();
+    let samples = indexed_samples
+        .iter()
+        .map(|&(_, position, dir, mag, divergence)| (position, dir, mag, divergence))
+        .collect::<Vec<_>>();
+    let colors = crate::sampling::arrow_colors(&samples, view);
     points
         .into_iter()
         .zip(colors)
-        .map(|((position, dir, mag), color)| ArrowData {
-            position,
-            dir,
-            mag,
-            color,
-        })
+        .zip(indexed_samples)
+        .map(
+            |(((_index, position, dir, mag), color), (_, _, _, _, divergence))| ArrowData {
+                position,
+                dir,
+                mag,
+                divergence,
+                color,
+            },
+        )
         .collect()
+}
+
+fn family_vector(
+    result: &FamilyResult,
+    allow_inaccurate: bool,
+    displayed: bool,
+    plane: Option<&PlaneFrame>,
+) -> Option<Vec3> {
+    if !displayed {
+        return None;
+    }
+    let estimate = match result {
+        FamilyResult::TargetMet(estimate) => estimate,
+        FamilyResult::AccuracyNotMet(estimate, _) if allow_inaccurate => estimate,
+        _ => return None,
+    };
+    let value = finite_vec(estimate.value)?;
+    Some(plane.map_or(value, |frame| frame.project(value)))
 }
 
 fn drawable(estimate: &crate::sources::Estimate) -> bool {

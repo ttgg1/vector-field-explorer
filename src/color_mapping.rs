@@ -30,16 +30,19 @@ pub enum ColorQuantity {
     ComponentZ,
     /// Direction in the 2D plane, encoded as an angle.
     Direction2d,
+    /// Sampled finite-difference divergence of the displayed vector field.
+    Divergence,
 }
 
 impl ColorQuantity {
     /// Every quantity, in display order.
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::Magnitude,
         Self::ComponentX,
         Self::ComponentY,
         Self::ComponentZ,
         Self::Direction2d,
+        Self::Divergence,
     ];
 
     /// Human-readable name shown in the UI.
@@ -50,6 +53,7 @@ impl ColorQuantity {
             Self::ComponentY => "Y component",
             Self::ComponentZ => "Z component",
             Self::Direction2d => "Direction (2D)",
+            Self::Divergence => "Divergence",
         }
     }
 
@@ -109,6 +113,8 @@ pub struct ColorSample {
     pub magnitude: f32,
     /// Unit direction.
     pub dir: Vec3,
+    /// Sampled finite-difference divergence at this lattice point, when available.
+    pub divergence: Option<f32>,
 }
 
 /// Aggregate bounds over a group of samples.
@@ -120,6 +126,8 @@ pub struct ColorStats {
     pub max_magnitude: f32,
     /// Largest absolute signed component value.
     pub max_abs_component: f32,
+    /// Largest absolute finite sampled divergence.
+    pub max_abs_divergence: f32,
 }
 
 impl ColorStats {
@@ -131,6 +139,7 @@ impl ColorStats {
         let mut min_magnitude = f32::INFINITY;
         let mut max_magnitude = f32::NEG_INFINITY;
         let mut max_abs_component: f32 = 0.0;
+        let mut max_abs_divergence: f32 = 0.0;
         let mut any_magnitude = false;
 
         for sample in samples {
@@ -145,6 +154,9 @@ impl ColorStats {
                     max_abs_component = max_abs_component.max(component);
                 }
             }
+            if let Some(divergence) = sample.divergence.filter(|value| value.is_finite()) {
+                max_abs_divergence = max_abs_divergence.max(divergence.abs());
+            }
         }
 
         if any_magnitude {
@@ -152,9 +164,13 @@ impl ColorStats {
                 min_magnitude,
                 max_magnitude,
                 max_abs_component,
+                max_abs_divergence,
             }
         } else {
-            Self::default()
+            Self {
+                max_abs_divergence,
+                ..Self::default()
+            }
         }
     }
 }
@@ -259,6 +275,7 @@ impl ColorMapping {
             ColorQuantity::ComponentX | ColorQuantity::ComponentY | ColorQuantity::ComponentZ => {
                 (-stats.max_abs_component, stats.max_abs_component)
             }
+            ColorQuantity::Divergence => (-stats.max_abs_divergence, stats.max_abs_divergence),
             ColorQuantity::Direction2d => (0.0, 1.0),
         }
     }
@@ -416,6 +433,7 @@ impl ColorMapping {
             ColorQuantity::ComponentY => sample.dir.y * sample.magnitude,
             ColorQuantity::ComponentZ => sample.dir.z * sample.magnitude,
             ColorQuantity::Direction2d => f32::NAN,
+            ColorQuantity::Divergence => sample.divergence.unwrap_or(f32::NAN),
         }
     }
 

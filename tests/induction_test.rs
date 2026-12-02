@@ -421,6 +421,7 @@ fn induction_arrows_follow_the_active_colour_mapping() {
         .map(|arrow| ColorSample {
             magnitude: arrow.mag,
             dir: arrow.dir,
+            divergence: arrow.divergence,
         })
         .collect();
     let stats = ColorStats::from_samples(&samples);
@@ -431,6 +432,44 @@ fn induction_arrows_follow_the_active_colour_mapping() {
             "induction arrow colour comes from the mapping and the family stats"
         );
     }
+
+    let divergence_mapping = colour_mapping(ColorQuantity::Divergence, None);
+    let divergence = sample_induction(
+        &prepared,
+        &scene,
+        0.25,
+        &colour_view(Colormap::Turbo, None, Some(divergence_mapping.clone())),
+    );
+    assert!(
+        divergence
+            .arrows
+            .iter()
+            .any(|arrow| arrow.divergence.is_some())
+    );
+    let divergence_samples = divergence
+        .arrows
+        .iter()
+        .map(|arrow| ColorSample {
+            magnitude: arrow.mag,
+            dir: arrow.dir,
+            divergence: arrow.divergence,
+        })
+        .collect::<Vec<_>>();
+    let divergence_stats = ColorStats::from_samples(&divergence_samples);
+    for (arrow, sample) in divergence.arrows.iter().zip(&divergence_samples) {
+        assert_eq!(
+            arrow.color,
+            divergence_mapping.sample(sample, &divergence_stats).rgb
+        );
+    }
+    scene.display = SourceDisplay::Both;
+    let both = sample_induction(
+        &prepared,
+        &scene,
+        0.25,
+        &colour_view(Colormap::Turbo, None, Some(divergence_mapping)),
+    );
+    assert!(both.arrows.iter().all(|arrow| arrow.divergence.is_none()));
 }
 
 #[test]

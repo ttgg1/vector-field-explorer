@@ -329,6 +329,7 @@ fn final_particle_colors_and_appearance_use_endpoint_and_shared_range() {
                 .map(|arrow| ColorSample {
                     magnitude: arrow.mag,
                     dir: arrow.dir,
+                    divergence: arrow.divergence,
                 })
                 .collect::<Vec<_>>(),
         );
@@ -580,6 +581,7 @@ fn trails_keep_chronology_at_equal_depth_and_sort_far_to_near() {
             .map(|arrow| ColorSample {
                 magnitude: arrow.mag,
                 dir: arrow.dir,
+                divergence: arrow.divergence,
             })
             .collect::<Vec<_>>(),
     );

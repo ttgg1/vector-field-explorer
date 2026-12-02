@@ -430,6 +430,7 @@ pub const BOTH_COLORING_NOTE: &str = "Both draws E and B in their Appearance fam
 /// Why the Direction quantity is disabled in the 3D view.
 pub const DIRECTION_3D_EXPLANATION: &str =
     "Direction colouring is available in 2D; it is disabled in 3D";
+pub const DIVERGENCE_UNAVAILABLE_EXPLANATION: &str = "Divergence needs one sampled vector family; choose Formula or a single Sources/Induction family.";
 
 /// Smallest half-width the signed-log DragValue accepts.
 pub const MIN_SIGNED_LOG_HALF_WIDTH: f32 = 1.0e-6;
@@ -443,7 +444,13 @@ pub const MAX_SIGNED_LOG_HALF_WIDTH: f32 = 1.0e6;
 /// instead, so those controls would be silently inert; single-family source
 /// displays and Formula mode use the normal colormap path.
 pub fn coloring_controls_visible(field_mode: FieldMode, display: SourceDisplay) -> bool {
-    !(field_mode == FieldMode::Sources && display == SourceDisplay::Both)
+    !matches!(
+        (field_mode, display),
+        (
+            FieldMode::Sources | FieldMode::Induction,
+            SourceDisplay::Both
+        )
+    )
 }
 
 /// Whether the Scalar view section exists for the current field mode (issue
@@ -629,24 +636,30 @@ fn color_legend(ui: &mut egui::Ui, mapping: &ColorMapping, stats: &ColorStats, c
 /// Buttons use [`button_row`] so a narrow panel wraps them instead of clipping;
 /// the quantity row is emitted immediately before the scale row. Detailed
 /// coloring (range, freeze, custom palette) remains in the Coloring section.
-fn common_coloring_controls(
-    ui: &mut egui::Ui,
-    controls: &mut Controls,
+#[derive(Clone, Copy)]
+struct CommonColoringContext {
     vector_mode: bool,
     sampling_3d: bool,
     coloring_visible: bool,
+    divergence_available: bool,
     palette_custom_active: bool,
+}
+
+fn common_coloring_controls(
+    ui: &mut egui::Ui,
+    controls: &mut Controls,
+    context: CommonColoringContext,
     color_mapping: &crate::color_mapping::ColorMapping,
 ) {
     let color_explanation = color_mapping.explanation(&controls.color_stats);
-    if !coloring_visible {
+    if !context.coloring_visible {
         ui.label(BOTH_COLORING_NOTE);
         return;
     }
-    if !vector_mode {
+    if !context.vector_mode {
         ui.label("Vector magnitude range is disabled while plotting; plot colours live in Plot.");
     }
-    ui.add_enabled_ui(vector_mode, |ui| {
+    ui.add_enabled_ui(context.vector_mode, |ui| {
         button_row(ui, |ui| {
             ui.label("Colormap");
             for colormap in Colormap::ALL {
@@ -655,7 +668,7 @@ fn common_coloring_controls(
                 // Choosing a built-in clears any custom override. The request
                 // covers the same-colormap click, where the value does not
                 // change and `set_colormap` would be skipped.
-                if response.clicked() && palette_custom_active {
+                if response.clicked() && context.palette_custom_active {
                     controls.palette_working = None;
                     controls.palette_apply_requested = true;
                 }
@@ -669,7 +682,11 @@ fn common_coloring_controls(
         // above the scale group.
         ui.vertical(|ui| {
             for quantity in ColorQuantity::ALL {
-                let enabled = quantity != ColorQuantity::Direction2d || !sampling_3d;
+                let enabled = match quantity {
+                    ColorQuantity::Direction2d => !context.sampling_3d,
+                    ColorQuantity::Divergence => context.divergence_available,
+                    _ => true,
+                };
                 let selected = controls.color_quantity == quantity;
                 let width = ui.available_width().max(1.0);
                 let response = ui
@@ -681,14 +698,21 @@ fn common_coloring_controls(
                     })
                     .inner
                     .on_hover_text("What the colour ramp represents")
-                    .on_disabled_hover_text(DIRECTION_3D_EXPLANATION);
+                    .on_disabled_hover_text(if quantity == ColorQuantity::Divergence {
+                        DIVERGENCE_UNAVAILABLE_EXPLANATION
+                    } else {
+                        DIRECTION_3D_EXPLANATION
+                    });
                 if response.clicked() {
                     controls.color_quantity = quantity;
                 }
             }
         });
-        if sampling_3d {
+        if context.sampling_3d {
             ui.label(DIRECTION_3D_EXPLANATION);
+        }
+        if !context.divergence_available {
+            ui.label(DIVERGENCE_UNAVAILABLE_EXPLANATION);
         }
         button_row(ui, |ui| {
             ui.label("Scale");
@@ -706,6 +730,9 @@ fn common_coloring_controls(
             &controls.color_stats,
             controls.color_clips,
         );
+        if color_mapping.quantity == ColorQuantity::Divergence {
+            ui.small("Sampled finite-difference divergence. 2D uses the displayed in-plane field; 3D uses full divergence. Normalized field units per world-coordinate length. Edge stencils are one-sided; missing stencils are unavailable. Particles and streamlines remain neutral gray because they are sampled off-grid.");
+        }
     });
 }
 
@@ -2466,15 +2493,24 @@ fn show_inner(
         && state.field_mode != crate::source_scene::FieldMode::Materials
         && state.field_mode != crate::source_scene::FieldMode::Maxwell
     {
-        let coloring_visible = coloring_controls_visible(state.field_mode, state.sources.display);
+        let display = match state.field_mode {
+            FieldMode::Sources => state.sources.display,
+            FieldMode::Induction => state.induction.display,
+            _ => SourceDisplay::Electric,
+        };
+        let coloring_visible = coloring_controls_visible(state.field_mode, display);
+        let divergence_available = state.divergence_coloring_available();
         let color_mapping = state.color_mapping();
         common_coloring_controls(
             ui,
             controls,
-            state.is_vector_mode(),
-            state.is_3d(),
-            coloring_visible,
-            state.color_ramp.is_some(),
+            CommonColoringContext {
+                vector_mode: state.is_vector_mode(),
+                sampling_3d: state.is_3d(),
+                coloring_visible,
+                divergence_available,
+                palette_custom_active: state.color_ramp.is_some(),
+            },
             &color_mapping,
         );
     }
@@ -2492,7 +2528,12 @@ fn show_inner(
     };
     let domain = state.domain;
     let vector_mode = state.is_vector_mode();
-    let coloring_visible = coloring_controls_visible(state.field_mode, state.sources.display);
+    let display = match state.field_mode {
+        FieldMode::Sources => state.sources.display,
+        FieldMode::Induction => state.induction.display,
+        _ => SourceDisplay::Electric,
+    };
+    let coloring_visible = coloring_controls_visible(state.field_mode, display);
     let color_mapping = state.color_mapping();
     let freeze_range = color_mapping.effective_range(&controls.color_stats);
     let palette_effective = state
