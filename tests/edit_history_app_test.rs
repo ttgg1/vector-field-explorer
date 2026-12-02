@@ -1296,8 +1296,8 @@ fn menu_undo_and_redo_restore_the_ode_transfer_in_one_step() {
     click(
         &ctx,
         &mut app,
-        labelled_rect(&out, "Show typeset formula")
-            .expect("Equation launcher")
+        labelled_rect(&out, "Show equation")
+            .expect("Controls equation preference")
             .center(),
     );
     app.orbit.target = Vec3::new(1.0, 2.0, 3.0);

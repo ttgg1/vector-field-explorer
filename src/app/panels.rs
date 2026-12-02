@@ -446,12 +446,13 @@ impl VfApp {
                             // stats.
                             self.controls.color_stats = self.color_facts.stats;
                             self.controls.color_clips = self.color_facts.clips;
-                            plot_action = crate::ui::sidebar::show_with_plot_action(
+                            plot_action = crate::ui::sidebar::show_with_equation_control(
                                 ui,
                                 &mut self.state,
                                 &mut self.controls,
                                 &mut self.seed_layouts,
                                 false,
+                                &mut self.formula_typeset,
                             );
                             ui.separator();
                             if let Some(action) =
@@ -2864,12 +2865,13 @@ impl VfApp {
                             // shows empty stats and clips.
                             self.controls.color_stats = self.color_facts.stats;
                             self.controls.color_clips = self.color_facts.clips;
-                            plot_action = crate::ui::sidebar::show_compact_with_plot_action(
+                            plot_action = crate::ui::sidebar::show_with_equation_control(
                                 ui,
                                 &mut self.state,
                                 &mut self.controls,
                                 &mut self.seed_layouts,
                                 true,
+                                &mut self.formula_typeset,
                             );
                             ui.separator();
                             ui.label(egui::RichText::new("Appearance").strong());
@@ -3025,13 +3027,6 @@ impl VfApp {
     /// Frame phase: the help overlay and the two help windows, painted last
     /// so they sit over the viewport.
     pub(super) fn frame_overlays(&mut self, ui: &mut egui::Ui) {
-        // Issue #287: a viewport-anchored toggle strip. As an Area it does not
-        // change any bar/sheet row count, so neither layout mode shifts.
-        if let Some(viewport) = self.last_viewport_rect {
-            let mut panel = std::mem::take(&mut self.formula_typeset);
-            crate::ui::formula_typeset_panel::toggle_area(ui.ctx(), viewport, &mut panel);
-            self.formula_typeset = panel;
-        }
         // The equation panel reflects the current mode's committed model.
         // Read stored Formula text from State because other modes skip the bar's mirror.
         let typeset_visible = self.formula_typeset.open && self.state.is_vector_mode();
