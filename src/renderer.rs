@@ -388,6 +388,7 @@ fn heatmap_stats(grid: &ScalarGrid) -> ColorStats {
             min_magnitude: min,
             max_magnitude: max,
             max_abs_component: max_abs,
+            max_abs_divergence: 0.0,
         }
     }
 }

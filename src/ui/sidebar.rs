@@ -430,6 +430,7 @@ pub const BOTH_COLORING_NOTE: &str = "Both draws E and B in their Appearance fam
 /// Why the Direction quantity is disabled in the 3D view.
 pub const DIRECTION_3D_EXPLANATION: &str =
     "Direction colouring is available in 2D; it is disabled in 3D";
+pub const DIVERGENCE_UNAVAILABLE_EXPLANATION: &str = "Divergence needs one sampled vector family; choose Formula or a single Sources/Induction family.";
 
 /// Smallest half-width the signed-log DragValue accepts.
 pub const MIN_SIGNED_LOG_HALF_WIDTH: f32 = 1.0e-6;
@@ -443,7 +444,13 @@ pub const MAX_SIGNED_LOG_HALF_WIDTH: f32 = 1.0e6;
 /// instead, so those controls would be silently inert; single-family source
 /// displays and Formula mode use the normal colormap path.
 pub fn coloring_controls_visible(field_mode: FieldMode, display: SourceDisplay) -> bool {
-    !(field_mode == FieldMode::Sources && display == SourceDisplay::Both)
+    !matches!(
+        (field_mode, display),
+        (
+            FieldMode::Sources | FieldMode::Induction,
+            SourceDisplay::Both
+        )
+    )
 }
 
 /// Whether the Scalar view section exists for the current field mode (issue
@@ -621,6 +628,145 @@ fn color_legend(ui: &mut egui::Ui, mapping: &ColorMapping, stats: &ColorStats, c
             ui.label(format!("{} below, {} above", clips.low, clips.high));
         });
     }
+}
+
+/// The everyday coloring cluster: palette, quantity, scale and the live legend.
+///
+/// These controls stay in the main scroll without opening an advanced section.
+/// Buttons use [`button_row`] so a narrow panel wraps them instead of clipping;
+/// the quantity row is emitted immediately before the scale row. Detailed
+/// coloring (range, freeze, custom palette) remains in the Coloring section.
+#[derive(Clone, Copy)]
+struct CommonColoringContext {
+    vector_mode: bool,
+    sampling_3d: bool,
+    coloring_visible: bool,
+    divergence_available: bool,
+    palette_custom_active: bool,
+}
+
+fn color_quantity_subject(quantity: ColorQuantity) -> &'static str {
+    match quantity {
+        ColorQuantity::Magnitude => "field magnitude",
+        ColorQuantity::ComponentX => "X component",
+        ColorQuantity::ComponentY => "Y component",
+        ColorQuantity::ComponentZ => "Z component",
+        ColorQuantity::Direction2d => "2D direction",
+        ColorQuantity::Divergence => "divergence",
+    }
+}
+
+fn color_quantity_auto_fit_label(quantity: ColorQuantity) -> String {
+    if quantity == ColorQuantity::Magnitude {
+        "Auto-fit color range".to_owned()
+    } else {
+        format!("Auto-fit {} range", color_quantity_subject(quantity))
+    }
+}
+
+fn color_quantity_auto_fit_tooltip(quantity: ColorQuantity) -> String {
+    if quantity == ColorQuantity::Magnitude {
+        "Fit the color range to the sampled magnitudes".to_owned()
+    } else {
+        format!(
+            "Fit the color range to the sampled {}",
+            color_quantity_subject(quantity)
+        )
+    }
+}
+
+fn common_coloring_controls(
+    ui: &mut egui::Ui,
+    controls: &mut Controls,
+    context: CommonColoringContext,
+    color_mapping: &crate::color_mapping::ColorMapping,
+) {
+    let color_explanation = color_mapping.explanation(&controls.color_stats);
+    if !context.coloring_visible {
+        ui.label(BOTH_COLORING_NOTE);
+        return;
+    }
+    if !context.vector_mode {
+        ui.label("Vector magnitude range is disabled while plotting; plot colours live in Plot.");
+    }
+    ui.add_enabled_ui(context.vector_mode, |ui| {
+        button_row(ui, |ui| {
+            ui.label("Colormap");
+            for colormap in Colormap::ALL {
+                let response =
+                    ui.selectable_value(&mut controls.colormap, colormap, colormap.label());
+                // Choosing a built-in clears any custom override. The request
+                // covers the same-colormap click, where the value does not
+                // change and `set_colormap` would be skipped.
+                if response.clicked() && context.palette_custom_active {
+                    controls.palette_working = None;
+                    controls.palette_apply_requested = true;
+                }
+                response.on_hover_text(format!(
+                    "Color map for {}",
+                    color_quantity_subject(controls.color_quantity)
+                ));
+            }
+        });
+        ui.label("Quantity");
+        // Stack the quantity choices: at a narrow width a wrapped horizontal
+        // row shrinks long labels into tall multi-line buttons. Full-width
+        // stacked rows stay legible and keep the quantity group immediately
+        // above the scale group.
+        ui.vertical(|ui| {
+            for quantity in ColorQuantity::ALL {
+                let enabled = match quantity {
+                    ColorQuantity::Direction2d => !context.sampling_3d,
+                    ColorQuantity::Divergence => context.divergence_available,
+                    _ => true,
+                };
+                let selected = controls.color_quantity == quantity;
+                let width = ui.available_width().max(1.0);
+                let response = ui
+                    .add_enabled_ui(enabled, |ui| {
+                        ui.add_sized(
+                            [width, 0.0],
+                            egui::Button::selectable(selected, quantity.label()),
+                        )
+                    })
+                    .inner
+                    .on_hover_text("What the colour ramp represents")
+                    .on_disabled_hover_text(if quantity == ColorQuantity::Divergence {
+                        DIVERGENCE_UNAVAILABLE_EXPLANATION
+                    } else {
+                        DIRECTION_3D_EXPLANATION
+                    });
+                if response.clicked() {
+                    controls.color_quantity = quantity;
+                }
+            }
+        });
+        if context.sampling_3d {
+            ui.label(DIRECTION_3D_EXPLANATION);
+        }
+        if !context.divergence_available {
+            ui.label(DIVERGENCE_UNAVAILABLE_EXPLANATION);
+        }
+        button_row(ui, |ui| {
+            ui.label("Scale");
+            ui.selectable_value(&mut controls.signed_log, false, "Linear")
+                .on_hover_text("Uniform mapping across the colour range");
+            ui.selectable_value(&mut controls.signed_log, true, "Signed log")
+                .on_hover_text("Logarithmic either side of zero");
+        });
+        if let Some(explanation) = color_explanation {
+            ui.label(explanation);
+        }
+        color_legend(
+            ui,
+            color_mapping,
+            &controls.color_stats,
+            controls.color_clips,
+        );
+        if color_mapping.quantity == ColorQuantity::Divergence {
+            ui.small("Sampled finite-difference divergence. 2D uses the displayed in-plane field; 3D uses full divergence. Normalized field units per world-coordinate length. Edge stencils are one-sided; missing stencils are unavailable. Particles and streamlines remain neutral gray because they are sampled off-grid.");
+        }
+    });
 }
 
 /// A hex field's in-progress text, kept in egui's temporary data so an
@@ -2373,6 +2519,35 @@ fn show_inner(
     // pre-click snapshot.
     let plot_action = crate::ui::plot_panel::show(ui, state, compact);
 
+    // One scroll: the everyday colour controls stay beside the view selector
+    // and common switches. They are drawn before every advanced section so a
+    // narrow panel never requires opening a disclosure to change the quantity.
+    if state.field_mode != crate::source_scene::FieldMode::Ode
+        && state.field_mode != crate::source_scene::FieldMode::Materials
+        && state.field_mode != crate::source_scene::FieldMode::Maxwell
+    {
+        let display = match state.field_mode {
+            FieldMode::Sources => state.sources.display,
+            FieldMode::Induction => state.induction.display,
+            _ => SourceDisplay::Electric,
+        };
+        let coloring_visible = coloring_controls_visible(state.field_mode, display);
+        let divergence_available = state.divergence_coloring_available();
+        let color_mapping = state.color_mapping();
+        common_coloring_controls(
+            ui,
+            controls,
+            CommonColoringContext {
+                vector_mode: state.is_vector_mode(),
+                sampling_3d: state.is_3d(),
+                coloring_visible,
+                divergence_available,
+                palette_custom_active: state.color_ramp.is_some(),
+            },
+            &color_mapping,
+        );
+    }
+
     // The density ceiling keys to the dimension being sampled (the ledger
     // ruling): n³ only when the mode is 3D and the field carries z.
     let sampling_3d = state.is_3d();
@@ -2386,9 +2561,13 @@ fn show_inner(
     };
     let domain = state.domain;
     let vector_mode = state.is_vector_mode();
-    let coloring_visible = coloring_controls_visible(state.field_mode, state.sources.display);
+    let display = match state.field_mode {
+        FieldMode::Sources => state.sources.display,
+        FieldMode::Induction => state.induction.display,
+        _ => SourceDisplay::Electric,
+    };
+    let coloring_visible = coloring_controls_visible(state.field_mode, display);
     let color_mapping = state.color_mapping();
-    let color_explanation = color_mapping.explanation(&controls.color_stats);
     let freeze_range = color_mapping.effective_range(&controls.color_stats);
     let palette_effective = state
         .color_ramp
@@ -2437,47 +2616,6 @@ fn show_inner(
             "Show colored X/Y axes (and Z in 3D); these reference axes are not field lines",
         );
         ui.add_enabled_ui(vector_mode, |ui| {
-            let arrow_scale_on = arrow_scale_enabled(controls.arrow_length_mode);
-            let arrow_scale_text = if arrow_scale_on {
-                "Arrow length (grid cells)"
-            } else {
-                "Arrow length (Proportional/Uniform)"
-            };
-            let arrow_scale_hover = if arrow_scale_on {
-                "Arrow length as a multiple of one grid cell"
-            } else {
-                "Disabled in Magnitude mode; use Magnitude scale instead"
-            };
-            ui.add_enabled_ui(arrow_scale_on, |ui| {
-                ui.add(
-                    egui::Slider::new(&mut controls.arrow_scale, MIN_ARROW_SCALE..=MAX_ARROW_SCALE)
-                        .text(arrow_scale_text),
-                );
-                ui.horizontal(|ui| {
-                    ui.label("Exact length");
-                    ui.add(
-                        egui::DragValue::new(&mut controls.arrow_scale)
-                            .speed(0.01)
-                            .range(MIN_ARROW_SCALE..=MAX_ARROW_SCALE)
-                            .max_decimals(2),
-                    );
-                });
-            })
-            .response
-            .on_hover_text(arrow_scale_hover)
-            .on_disabled_hover_text("Disabled in Magnitude mode; use Magnitude scale instead");
-            ui.add(
-                egui::Slider::new(
-                    &mut controls.arrow_opacity,
-                    MIN_ARROW_OPACITY..=MAX_ARROW_OPACITY,
-                )
-                .text("Arrow opacity")
-                .custom_formatter(|value, _| format!("{:.0}%", value * 100.0)),
-            )
-            .on_hover_text(
-                "Opacity of the whole arrow field; 100% is fully solid. Dense fields can be \
-             de-emphasised without hiding them",
-            );
             button_row(ui, |ui| {
                 ui.label("Length mode");
                 for mode in ArrowLengthMode::ALL {
@@ -2485,52 +2623,110 @@ fn show_inner(
                         .on_hover_text(mode.tooltip());
                 }
             });
-            ui.add_enabled_ui(magnitude_scale_enabled(controls.arrow_length_mode), |ui| {
-                ui.horizontal(|ui| {
-                    ui.label("Magnitude scale");
-                    ui.add(
-                        egui::DragValue::new(&mut controls.magnitude_scale)
-                            .speed(0.01)
-                            .range(MIN_MAGNITUDE_SCALE..=MAX_MAGNITUDE_SCALE)
-                            .max_decimals(2),
+            egui::CollapsingHeader::new("Arrow style & sampling")
+                .default_open(false)
+                .show(ui, |ui| {
+                    let arrow_scale_on = arrow_scale_enabled(controls.arrow_length_mode);
+                    let arrow_scale_text = if arrow_scale_on {
+                        "Arrow length (grid cells)"
+                    } else {
+                        "Arrow length (Proportional/Uniform)"
+                    };
+                    let arrow_scale_hover = if arrow_scale_on {
+                        "Arrow length as a multiple of one grid cell"
+                    } else {
+                        "Disabled in Magnitude mode; use Magnitude scale instead"
+                    };
+                    ui.add_enabled_ui(arrow_scale_on, |ui| {
+                        ui.add(
+                            egui::Slider::new(
+                                &mut controls.arrow_scale,
+                                MIN_ARROW_SCALE..=MAX_ARROW_SCALE,
+                            )
+                            .text(arrow_scale_text),
+                        );
+                        ui.horizontal(|ui| {
+                            ui.label("Exact length");
+                            ui.add(
+                                egui::DragValue::new(&mut controls.arrow_scale)
+                                    .speed(0.01)
+                                    .range(MIN_ARROW_SCALE..=MAX_ARROW_SCALE)
+                                    .max_decimals(2),
+                            );
+                        });
+                    })
+                    .response
+                    .on_hover_text(arrow_scale_hover)
+                    .on_disabled_hover_text(
+                        "Disabled in Magnitude mode; use Magnitude scale instead",
                     );
-                });
-            })
-            .response
-            .on_hover_text("World length per unit of field magnitude");
-            ui.add_enabled_ui(
-                proportional_exponent_enabled(controls.arrow_length_mode),
-                |ui| {
                     ui.add(
                         egui::Slider::new(
-                            &mut controls.proportional_exponent,
-                            MIN_PROPORTIONAL_EXPONENT..=MAX_PROPORTIONAL_EXPONENT,
+                            &mut controls.arrow_opacity,
+                            MIN_ARROW_OPACITY..=MAX_ARROW_OPACITY,
                         )
-                        .text("Proportional contrast"),
+                        .text("Arrow opacity")
+                        .custom_formatter(|value, _| format!("{:.0}%", value * 100.0)),
+                    )
+                    .on_hover_text(
+                        "Opacity of the whole arrow field; 100% is fully solid. Dense fields can be \
+                         de-emphasised without hiding them",
                     );
-                },
-            )
-            .response
-            .on_hover_text("How strongly arrow length follows magnitude; 1 = linear")
-            .on_disabled_hover_text("Only Proportional arrow length follows magnitude");
-            button_row(ui, |ui| {
-                let set = arrow_style_set(view_3d);
-                ui.label(set.label());
-                match set {
-                    ArrowStyleSet::ThreeD => {
-                        for style in ArrowStyle::ALL {
-                            ui.selectable_value(&mut controls.arrow_style, style, style.label())
-                                .on_hover_text(style.tooltip());
+                    ui.add_enabled_ui(magnitude_scale_enabled(controls.arrow_length_mode), |ui| {
+                        ui.horizontal(|ui| {
+                            ui.label("Magnitude scale");
+                            ui.add(
+                                egui::DragValue::new(&mut controls.magnitude_scale)
+                                    .speed(0.01)
+                                    .range(MIN_MAGNITUDE_SCALE..=MAX_MAGNITUDE_SCALE)
+                                    .max_decimals(2),
+                            );
+                        });
+                    })
+                    .response
+                    .on_hover_text("World length per unit of field magnitude");
+                    ui.add_enabled_ui(
+                        proportional_exponent_enabled(controls.arrow_length_mode),
+                        |ui| {
+                            ui.add(
+                                egui::Slider::new(
+                                    &mut controls.proportional_exponent,
+                                    MIN_PROPORTIONAL_EXPONENT..=MAX_PROPORTIONAL_EXPONENT,
+                                )
+                                .text("Proportional contrast"),
+                            );
+                        },
+                    )
+                    .response
+                    .on_hover_text("How strongly arrow length follows magnitude; 1 = linear")
+                    .on_disabled_hover_text("Only Proportional arrow length follows magnitude");
+                    button_row(ui, |ui| {
+                        let set = arrow_style_set(view_3d);
+                        ui.label(set.label());
+                        match set {
+                            ArrowStyleSet::ThreeD => {
+                                for style in ArrowStyle::ALL {
+                                    ui.selectable_value(
+                                        &mut controls.arrow_style,
+                                        style,
+                                        style.label(),
+                                    )
+                                    .on_hover_text(style.tooltip());
+                                }
+                            }
+                            ArrowStyleSet::TwoD => {
+                                for style in ArrowStyle2D::ALL {
+                                    ui.selectable_value(
+                                        &mut controls.arrow_style_2d,
+                                        style,
+                                        style.label(),
+                                    )
+                                    .on_hover_text(style.tooltip());
+                                }
+                            }
                         }
-                    }
-                    ArrowStyleSet::TwoD => {
-                        for style in ArrowStyle2D::ALL {
-                            ui.selectable_value(&mut controls.arrow_style_2d, style, style.label())
-                                .on_hover_text(style.tooltip());
-                        }
-                    }
-                }
-            });
+                    });
+                });
             egui::CollapsingHeader::new("Arrow appearance")
                 .default_open(false)
                 .show(ui, |ui| {
@@ -2610,12 +2806,15 @@ fn show_inner(
             ui.add_enabled_ui(sampling_3d && vector_mode, |ui| {
                 ui.checkbox(&mut controls.fly, "Fly camera")
                     .on_hover_text("Free flight in the 3D view (C); Esc releases the mouse");
-                // Sensitivity slider
-                ui.add(
-                    egui::Slider::new(&mut controls.sensitivity, 0.1..=5.0)
-                        .text("Look Sensitivity"),
-                )
-                .on_hover_text("Change mouse look sensitivity for fly mode (default 1)")
+                egui::CollapsingHeader::new("Domain & camera")
+                    .default_open(false)
+                    .show(ui, |ui| {
+                        ui.add(
+                            egui::Slider::new(&mut controls.sensitivity, 0.1..=5.0)
+                                .text("Look Sensitivity"),
+                        )
+                        .on_hover_text("Change mouse look sensitivity for fly mode (default 1)")
+                    });
             })
             .response
             .on_disabled_hover_text("3D only");
@@ -2775,6 +2974,9 @@ fn show_inner(
                 )
                 .on_hover_text("0 = Auto (density × 16); a value overrides it.");
             });
+            egui::CollapsingHeader::new("Flow & seeding")
+                .default_open(false)
+                .show(ui, |ui| {
             // Ticket 48: appearance lives in its own nested subsection so the
             // Features body stays a pair of feature toggles. Size (ticket 30) moves
             // in here rather than staying as a second, duplicate control.
@@ -2912,6 +3114,7 @@ fn show_inner(
                 // context), a stale armed flag must not plant a seed later.
                 controls.place_seed = false;
             }
+                });
         });
         });
     }
@@ -2934,57 +3137,9 @@ fn show_inner(
     {
         section(ui, Section::Coloring, controls, None, |ui, controls| {
             if !coloring_visible {
-                ui.label(BOTH_COLORING_NOTE);
                 return;
             }
-            if !vector_mode {
-                ui.label(
-                    "Vector magnitude range is disabled while plotting; plot colours live in Plot.",
-                );
-            }
             ui.add_enabled_ui(vector_mode, |ui| {
-                button_row(ui, |ui| {
-                    ui.label("Colormap");
-                    for colormap in Colormap::ALL {
-                        let response =
-                            ui.selectable_value(&mut controls.colormap, colormap, colormap.label());
-                        // Choosing a built-in clears any custom override. The
-                        // request covers the same-colormap click, where the
-                        // value does not change and `set_colormap` would be
-                        // skipped to preserve the override.
-                        if response.clicked() && palette_custom_active {
-                            controls.palette_working = None;
-                            controls.palette_apply_requested = true;
-                        }
-                        response.on_hover_text("Color map for field magnitude");
-                    }
-                });
-                button_row(ui, |ui| {
-                    ui.label("Quantity");
-                    for quantity in ColorQuantity::ALL {
-                        let enabled = quantity != ColorQuantity::Direction2d || !sampling_3d;
-                        ui.add_enabled_ui(enabled, |ui| {
-                            ui.selectable_value(
-                                &mut controls.color_quantity,
-                                quantity,
-                                quantity.label(),
-                            )
-                        })
-                        .response
-                        .on_hover_text("What the colour ramp represents")
-                        .on_disabled_hover_text(DIRECTION_3D_EXPLANATION);
-                    }
-                });
-                if sampling_3d {
-                    ui.label(DIRECTION_3D_EXPLANATION);
-                }
-                button_row(ui, |ui| {
-                    ui.label("Scale");
-                    ui.selectable_value(&mut controls.signed_log, false, "Linear")
-                        .on_hover_text("Uniform mapping across the colour range");
-                    ui.selectable_value(&mut controls.signed_log, true, "Signed log")
-                        .on_hover_text("Logarithmic either side of zero");
-                });
                 if controls.signed_log {
                     ui.horizontal(|ui| {
                         ui.label("Signed log half-width");
@@ -3001,9 +3156,6 @@ fn show_inner(
                         );
                     });
                 }
-                if let Some(explanation) = &color_explanation {
-                    ui.label(explanation);
-                }
                 let freeze_usable = controls.color_quantity != ColorQuantity::Direction2d
                     && freeze_range.0.is_finite()
                     && freeze_range.1.is_finite()
@@ -3018,22 +3170,26 @@ fn show_inner(
                 {
                     controls.freeze_requested = true;
                 }
-                color_legend(
-                    ui,
-                    &color_mapping,
-                    &controls.color_stats,
-                    controls.color_clips,
-                );
-                ui.checkbox(&mut controls.auto_fit, "Auto-fit color range")
-                    .on_hover_text("Fit the color range to the sampled magnitudes");
+                let quantity = controls.color_quantity;
+                ui.checkbox(
+                    &mut controls.auto_fit,
+                    color_quantity_auto_fit_label(quantity),
+                )
+                .on_hover_text(color_quantity_auto_fit_tooltip(quantity));
                 if !controls.auto_fit {
                     ui.horizontal(|ui| {
-                        ui.label("Magnitude range:");
+                        ui.label(format!("{} range:", quantity.label()));
                         ui.add(egui::DragValue::new(&mut controls.color_min).speed(0.01))
-                            .on_hover_text("Magnitude at the color ramp's low end");
+                            .on_hover_text(format!(
+                                "{} at the color ramp's low end",
+                                quantity.label()
+                            ));
                         ui.label("to");
                         ui.add(egui::DragValue::new(&mut controls.color_max).speed(0.01))
-                            .on_hover_text("Magnitude at the color ramp's high end");
+                            .on_hover_text(format!(
+                                "{} at the color ramp's high end",
+                                quantity.label()
+                            ));
                     });
                 }
                 custom_palette_controls(

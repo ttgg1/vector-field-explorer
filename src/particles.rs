@@ -888,16 +888,17 @@ pub fn particle_rgb<F: Flow + ?Sized>(
                             &ColorSample {
                                 magnitude: mag,
                                 dir,
+                                divergence: None,
                             },
                             palette.stats,
                         )
                         .rgb,
                 ),
-                None => unit_rgb(
-                    palette
-                        .colormap
-                        .colormap(mag, palette.color_range.0, palette.color_range.1),
-                ),
+                None => unit_rgb(palette.colormap.colormap(
+                    mag,
+                    palette.color_range.0,
+                    palette.color_range.1,
+                )),
             }
         }
         ParticleColorMode::Speed => match palette.mapping {
@@ -905,17 +906,21 @@ pub fn particle_rgb<F: Flow + ?Sized>(
                 let (lo, hi) = palette.speed_range;
                 let t = if hi > lo {
                     let t = (speed - lo) / (hi - lo);
-                    if t.is_finite() { t.clamp(0.0, 1.0) } else { 0.0 }
+                    if t.is_finite() {
+                        t.clamp(0.0, 1.0)
+                    } else {
+                        0.0
+                    }
                 } else {
                     0.0
                 };
                 unit_rgb(mapping.palette.sample_unit(t))
             }
-            None => unit_rgb(
-                palette
-                    .colormap
-                    .colormap(speed, palette.speed_range.0, palette.speed_range.1),
-            ),
+            None => unit_rgb(palette.colormap.colormap(
+                speed,
+                palette.speed_range.0,
+                palette.speed_range.1,
+            )),
         },
         ParticleColorMode::Fixed => {
             let [r, g, b, _] = appearance.fixed_color;

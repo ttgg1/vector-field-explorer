@@ -553,18 +553,26 @@ pub fn sample_induction(
     let mut magnetic_status = InductionFamilyStatus::default();
     let mut electric_points = Vec::new();
     let mut magnetic_points = Vec::new();
+    let mut electric_vectors = Vec::with_capacity(prepared.points.len());
+    let mut magnetic_vectors = Vec::with_capacity(prepared.points.len());
     let epsilon = prepared.key.accuracy.epsilon;
 
-    for point in &prepared.points {
+    for (index, point) in prepared.points.iter().enumerate() {
         let e_value = point.unit_e * derivative;
         let e_uncertainty = derivative.abs() * point.e_uncertainty;
         let e_target = epsilon * prepared.key.accuracy.e_scale + epsilon * e_value.length();
         let electric = classify_induction(e_value, e_uncertainty, e_target);
+        electric_vectors.push(accepted_induction_vector(
+            &electric,
+            scene.allow_inaccurate,
+            electric_displayed && scene.display == SourceDisplay::Electric,
+        ));
         observe_induction(
             &electric,
             scene.allow_inaccurate,
             electric_displayed,
             point.position,
+            index,
             &mut electric_status,
             &mut electric_points,
         );
@@ -580,15 +588,42 @@ pub fn sample_induction(
             prepared.key.softening,
             prepared.key.accuracy,
         );
+        magnetic_vectors.push(accepted_family_vector(
+            &magnetic,
+            scene.allow_inaccurate,
+            magnetic_displayed && scene.display == SourceDisplay::Magnetic,
+        ));
         observe_magnetic(
             &magnetic,
             scene.allow_inaccurate,
             magnetic_displayed,
             point.position,
+            index,
             &mut magnetic_status,
             &mut magnetic_points,
         );
     }
+
+    let dims = if prepared.key.plane.is_some() {
+        UVec3::new(prepared.key.grid.0, prepared.key.grid.1, 1)
+    } else {
+        UVec3::new(
+            prepared.key.grid.0,
+            prepared.key.grid.1,
+            prepared.key.grid.2,
+        )
+    };
+    let spacing = prepared_spacing(&prepared.points, dims);
+    let electric_divergence = if scene.display == SourceDisplay::Electric {
+        crate::divergence::sampled_divergence(&electric_vectors, dims, spacing)
+    } else {
+        Vec::new()
+    };
+    let magnetic_divergence = if scene.display == SourceDisplay::Magnetic {
+        crate::divergence::sampled_divergence(&magnetic_vectors, dims, spacing)
+    } else {
+        Vec::new()
+    };
 
     let arrows = match scene.display {
         SourceDisplay::Both => {
@@ -596,27 +631,29 @@ pub fn sample_induction(
             arrows.extend(
                 electric_points
                     .into_iter()
-                    .map(|(position, dir, mag)| ArrowData {
+                    .map(|(_index, position, dir, mag)| ArrowData {
                         position,
                         dir,
                         mag,
+                        divergence: None,
                         color: [255, 176, 64],
                     }),
             );
             arrows.extend(
                 magnetic_points
                     .into_iter()
-                    .map(|(position, dir, mag)| ArrowData {
+                    .map(|(_index, position, dir, mag)| ArrowData {
                         position,
                         dir,
                         mag,
+                        divergence: None,
                         color: [64, 196, 255],
                     }),
             );
             arrows
         }
-        SourceDisplay::Electric => color_family(electric_points, view),
-        SourceDisplay::Magnetic => color_family(magnetic_points, view),
+        SourceDisplay::Electric => color_family(electric_points, &electric_divergence, view),
+        SourceDisplay::Magnetic => color_family(magnetic_points, &magnetic_divergence, view),
     };
 
     InductionSampling {
@@ -631,18 +668,86 @@ pub fn sample_induction(
     }
 }
 
-fn color_family(points: Vec<(Vec3, Vec3, f32)>, view: &ViewOptions) -> Vec<ArrowData> {
-    let colors = crate::sampling::arrow_colors(&points, view);
+fn color_family(
+    points: Vec<(usize, Vec3, Vec3, f32)>,
+    divergence: &[Option<f32>],
+    view: &ViewOptions,
+) -> Vec<ArrowData> {
+    let samples = points
+        .iter()
+        .map(|&(index, position, dir, mag)| (position, dir, mag, divergence[index]))
+        .collect::<Vec<_>>();
+    let colors = crate::sampling::arrow_colors(&samples, view);
     points
         .into_iter()
         .zip(colors)
-        .map(|((position, dir, mag), color)| ArrowData {
-            position,
-            dir,
-            mag,
-            color,
-        })
+        .zip(samples)
+        .map(
+            |(((_index, position, dir, mag), color), (_, _, _, divergence))| ArrowData {
+                position,
+                dir,
+                mag,
+                divergence,
+                color,
+            },
+        )
         .collect()
+}
+
+fn accepted_induction_vector(
+    result: &InductionFamilyResult,
+    allow_inaccurate: bool,
+    displayed: bool,
+) -> Option<Vec3> {
+    if !displayed {
+        return None;
+    }
+    let estimate = match result {
+        InductionFamilyResult::TargetMet(estimate) => estimate,
+        InductionFamilyResult::AccuracyNotMet(estimate, _) if allow_inaccurate => estimate,
+        _ => return None,
+    };
+    let vector = estimate.value.as_vec3();
+    vector.is_finite().then_some(vector)
+}
+
+fn accepted_family_vector(
+    result: &FamilyResult,
+    allow_inaccurate: bool,
+    displayed: bool,
+) -> Option<Vec3> {
+    if !displayed {
+        return None;
+    }
+    let estimate = match result {
+        FamilyResult::TargetMet(estimate) => estimate,
+        FamilyResult::AccuracyNotMet(estimate, _) if allow_inaccurate => estimate,
+        _ => return None,
+    };
+    let vector = estimate.value.as_vec3();
+    vector.is_finite().then_some(vector)
+}
+
+fn prepared_spacing(points: &[InductionUnitPoint], dims: UVec3) -> Vec3 {
+    let origin = points.first().map_or(Vec3::ZERO, |point| point.position);
+    let signed_step = |index: usize, axis: usize| {
+        points
+            .get(index)
+            .map_or(0.0, |point| point.position[axis] - origin[axis])
+    };
+    Vec3::new(
+        if dims.x > 1 { signed_step(1, 0) } else { 0.0 },
+        if dims.y > 1 {
+            signed_step(dims.x as usize, 1)
+        } else {
+            0.0
+        },
+        if dims.z > 1 {
+            signed_step(dims.x as usize * dims.y as usize, 2)
+        } else {
+            0.0
+        },
+    )
 }
 
 fn observe_induction(
@@ -650,8 +755,9 @@ fn observe_induction(
     allow_inaccurate: bool,
     displayed: bool,
     position: Vec3,
+    index: usize,
     status: &mut InductionFamilyStatus,
-    points: &mut Vec<(Vec3, Vec3, f32)>,
+    points: &mut Vec<(usize, Vec3, Vec3, f32)>,
 ) {
     match result {
         InductionFamilyResult::TargetMet(_) => status.target_met += 1,
@@ -668,7 +774,7 @@ fn observe_induction(
         | InductionFamilyResult::AccuracyNotMet(estimate, _) => estimate,
         InductionFamilyResult::Unavailable(_) => return,
     };
-    if push_arrow(position, estimate.value, points) {
+    if push_arrow(index, position, estimate.value, points) {
         status.drawn += 1;
         if matches!(result, InductionFamilyResult::AccuracyNotMet(_, _)) {
             status.accuracy_not_met_drawn += 1;
@@ -681,8 +787,9 @@ fn observe_magnetic(
     allow_inaccurate: bool,
     displayed: bool,
     position: Vec3,
+    index: usize,
     status: &mut InductionFamilyStatus,
-    points: &mut Vec<(Vec3, Vec3, f32)>,
+    points: &mut Vec<(usize, Vec3, Vec3, f32)>,
 ) {
     match result {
         FamilyResult::TargetMet(_) => status.target_met += 1,
@@ -696,7 +803,7 @@ fn observe_magnetic(
         FamilyResult::TargetMet(estimate) | FamilyResult::AccuracyNotMet(estimate, _) => estimate,
         FamilyResult::Unavailable(_) => return,
     };
-    if push_arrow(position, estimate.value, points) {
+    if push_arrow(index, position, estimate.value, points) {
         status.drawn += 1;
         if matches!(result, FamilyResult::AccuracyNotMet(_, _)) {
             status.accuracy_not_met_drawn += 1;
@@ -704,7 +811,12 @@ fn observe_magnetic(
     }
 }
 
-fn push_arrow(position: Vec3, value: DVec3, points: &mut Vec<(Vec3, Vec3, f32)>) -> bool {
+fn push_arrow(
+    index: usize,
+    position: Vec3,
+    value: DVec3,
+    points: &mut Vec<(usize, Vec3, Vec3, f32)>,
+) -> bool {
     if !value.is_finite() {
         return false;
     }
@@ -716,7 +828,7 @@ fn push_arrow(position: Vec3, value: DVec3, points: &mut Vec<(Vec3, Vec3, f32)>)
     if !magnitude.is_finite() || magnitude < 1e-6 {
         return false;
     }
-    points.push((position, vector / magnitude, magnitude));
+    points.push((index, position, vector / magnitude, magnitude));
     true
 }
 

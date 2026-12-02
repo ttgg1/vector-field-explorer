@@ -10,8 +10,10 @@ use eframe::egui;
 
 use crate::support;
 
-use vector_field_explorer::ui::sidebar::{self, Controls};
+use vector_field_explorer::plot::PlotKind;
+use vector_field_explorer::source_scene::FieldMode;
 use vector_field_explorer::ui::layout::TOUCH_TARGET;
+use vector_field_explorer::ui::sidebar::{self, Controls};
 use vector_field_explorer::viewmodel::State;
 
 struct Sidebar {
@@ -54,7 +56,8 @@ impl Sidebar {
                         ui,
                         state,
                         controls,
-                        &mut vector_field_explorer::seed_layout_library::SeedLayoutLibrary::default(),
+                        &mut vector_field_explorer::seed_layout_library::SeedLayoutLibrary::default(
+                        ),
                         compact,
                     )
                 });
@@ -133,9 +136,9 @@ fn nodes(output: &egui::FullOutput) -> Vec<Node> {
 }
 
 fn fly_checkbox(nodes: &[Node]) -> Option<&Node> {
-    nodes
-        .iter()
-        .find(|node| node.role == egui::Role::CheckBox && node.label.as_deref() == Some("Fly camera"))
+    nodes.iter().find(|node| {
+        node.role == egui::Role::CheckBox && node.label.as_deref() == Some("Fly camera")
+    })
 }
 
 fn camera_reset(nodes: &[Node]) -> egui::Rect {
@@ -182,19 +185,24 @@ fn compact_controls_do_not_offer_a_fly_camera_toggle() {
     let mut output = {
         let state = &mut sidebar.state;
         let controls = &mut sidebar.controls;
-        sidebar.ctx.run_ui(egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(
-                egui::Pos2::ZERO,
-                egui::vec2(600.0, 1200.0),
-            )),
-            ..Default::default()
-        }, |ui| sidebar::show_compact(
-            ui,
-            state,
-            controls,
-            &mut vector_field_explorer::seed_layout_library::SeedLayoutLibrary::default(),
-            true,
-        ))
+        sidebar.ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(600.0, 1200.0),
+                )),
+                ..Default::default()
+            },
+            |ui| {
+                sidebar::show_compact(
+                    ui,
+                    state,
+                    controls,
+                    &mut vector_field_explorer::seed_layout_library::SeedLayoutLibrary::default(),
+                    true,
+                )
+            },
+        )
     };
     let labels: Vec<_> = nodes(&output)
         .into_iter()
@@ -265,13 +273,21 @@ fn actual_compact_sidebar_widget_rows_and_nested_spacing_use_accesskit_bounds() 
         let nested_child = rows
             .iter()
             .filter(|node| {
-                matches!(node.role, egui::Role::Button | egui::Role::CheckBox | egui::Role::Slider | egui::Role::SpinButton)
-                    && node.rect.top() >= nested.rect.bottom() - 0.01
+                matches!(
+                    node.role,
+                    egui::Role::Button
+                        | egui::Role::CheckBox
+                        | egui::Role::Slider
+                        | egui::Role::SpinButton
+                ) && node.rect.top() >= nested.rect.bottom() - 0.01
             })
             .min_by(|a, b| a.rect.top().total_cmp(&b.rect.top()))
             .expect("an interactive child is visible under Arrow appearance");
         let nested_gap = nested_child.rect.top() - nested.rect.bottom();
-        assert!(nested_gap >= 0.0, "nested control rows do not overlap: {nested_gap}");
+        assert!(
+            nested_gap >= 0.0,
+            "nested control rows do not overlap: {nested_gap}"
+        );
         if std::ptr::eq(rows, &compact) {
             assert!(nested_child.rect.height() >= TOUCH_TARGET);
         }
@@ -285,14 +301,26 @@ fn actual_compact_sidebar_widget_rows_and_nested_spacing_use_accesskit_bounds() 
         .iter()
         .find(|node| node.role == egui::Role::Button && node.label.as_deref() == Some("Magnitude"))
         .unwrap();
-    assert!(compact_control.rect.height() >= TOUCH_TARGET, "real button target: {}pt", compact_control.rect.height());
-    assert!(compact_control.rect.height() > wide_control.rect.height(), "Wide button sizing stays smaller");
+    assert!(
+        compact_control.rect.height() >= TOUCH_TARGET,
+        "real button target: {}pt",
+        compact_control.rect.height()
+    );
+    assert!(
+        compact_control.rect.height() > wide_control.rect.height(),
+        "Wide button sizing stays smaller"
+    );
     let compact_gap = interactive_gap_after(&compact, "Magnitude", egui::Role::Button);
     let wide_gap = interactive_gap_after(&wide, "Magnitude", egui::Role::Button);
-    assert!(compact_gap < wide_gap, "real adjacent widget gap compact={compact_gap}, wide={wide_gap}");
+    assert!(
+        compact_gap < wide_gap,
+        "real adjacent widget gap compact={compact_gap}, wide={wide_gap}"
+    );
 
-    let compact_nested_gap = interactive_gap_after(&compact, "Arrow appearance", egui::Role::DisclosureTriangle);
-    let wide_nested_gap = interactive_gap_after(&wide, "Arrow appearance", egui::Role::DisclosureTriangle);
+    let compact_nested_gap =
+        interactive_gap_after(&compact, "Arrow appearance", egui::Role::DisclosureTriangle);
+    let wide_nested_gap =
+        interactive_gap_after(&wide, "Arrow appearance", egui::Role::DisclosureTriangle);
     assert!(
         compact_nested_gap < wide_nested_gap,
         "real nested-control gap compact={compact_nested_gap}, wide={wide_nested_gap}",
@@ -310,7 +338,10 @@ fn preset_accessible_rows(compact: bool) -> Vec<Node> {
     let mut camera = Camera::default();
     let mut output = ctx.run_ui(
         egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(600.0, 1200.0))),
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(600.0, 1200.0),
+            )),
             ..Default::default()
         },
         |ui| {
@@ -336,7 +367,10 @@ fn actual_compact_preset_rows_and_spacing_use_accesskit_bounds() {
     let compact_vortex = first_preset_named(&compact, "Vortex");
     let wide_vortex = first_preset_named(&wide, "Vortex");
     assert!(compact_vortex.rect.height() >= TOUCH_TARGET);
-    assert!(compact_vortex.rect.height() > wide_vortex.rect.height(), "Wide preset sizing remains unchanged");
+    assert!(
+        compact_vortex.rect.height() > wide_vortex.rect.height(),
+        "Wide preset sizing remains unchanged"
+    );
 
     let gap_after = |rows: &[Node], label: &str, next_label: &str| {
         let current = first_preset_named(rows, label);
@@ -345,7 +379,10 @@ fn actual_compact_preset_rows_and_spacing_use_accesskit_bounds() {
     };
     let compact_gap = gap_after(&compact, "Vortex", "3D swirl (3D)");
     let wide_gap = gap_after(&wide, "Vortex", "3D swirl (3D)");
-    assert!(compact_gap < wide_gap, "actual preset row gap compact={compact_gap}, wide={wide_gap}");
+    assert!(
+        compact_gap < wide_gap,
+        "actual preset row gap compact={compact_gap}, wide={wide_gap}"
+    );
 }
 
 #[test]
@@ -374,7 +411,10 @@ fn the_fly_toggle_is_disabled_in_two_d() {
     let out = s.settle();
     let all = nodes(&out);
     let checkbox = fly_checkbox(&all).expect("the checkbox is still exposed in 2D");
-    assert!(checkbox.disabled, "fly is 3D-only, so the toggle is disabled in 2D");
+    assert!(
+        checkbox.disabled,
+        "fly is 3D-only, so the toggle is disabled in 2D"
+    );
     assert_ne!(
         checkbox.toggled,
         egui::accesskit::Toggled::True,
@@ -392,4 +432,122 @@ fn the_camera_reset_exits_fly() {
     s.click(reset.center());
 
     assert!(!s.controls.fly, "the Camera section Reset exits fly");
+}
+
+/// The one-scroll layout keeps everyday controls visible and groups detailed
+/// settings behind three named disclosures. They start closed, can be opened
+/// through their real headings, and moving the disclosure does not unlock any
+/// action that the current field/plot mode forbids.
+#[test]
+fn advanced_controls_start_closed_but_can_be_opened() {
+    const ADVANCED: [(&str, &str); 3] = [
+        ("Arrow style & sampling", "Magnitude scale"),
+        ("Flow & seeding", "Particle appearance"),
+        ("Domain & camera", "Look Sensitivity"),
+    ];
+    let mut s = Sidebar::new(true);
+    let out = s.settle();
+    let rows = nodes(&out);
+    for (name, control) in ADVANCED {
+        assert!(
+            rows.iter().any(|node| {
+                node.role == egui::Role::DisclosureTriangle
+                    && (node.label.as_deref() == Some(name) || node.value.as_deref() == Some(name))
+            }),
+            "the {name} disclosure is reachable"
+        );
+        assert!(
+            !rows
+                .iter()
+                .any(|node| node.label.as_deref() == Some(control)
+                    || node.value.as_deref() == Some(control)),
+            "{control} starts closed inside {name}"
+        );
+    }
+
+    // Every named disclosure opens its real controls by clicking its heading.
+    for (name, control) in ADVANCED {
+        let out = s.idle();
+        let rows = nodes(&out);
+        let center = rows
+            .iter()
+            .find(|node| {
+                node.role == egui::Role::DisclosureTriangle
+                    && (node.label.as_deref() == Some(name) || node.value.as_deref() == Some(name))
+            })
+            .unwrap_or_else(|| panic!("the {name} disclosure is reachable"))
+            .rect
+            .center();
+        s.click(center);
+        let out = s.settle();
+        assert!(
+            nodes(&out)
+                .iter()
+                .any(|node| node.label.as_deref() == Some(control)
+                    || node.value.as_deref() == Some(control)),
+            "{control} becomes reachable through {name}"
+        );
+    }
+
+    // Scalar view: vector-only actions stay unavailable and their stored
+    // values do not move even when the advanced group is open.
+    let mut scalar = Sidebar::new(true);
+    scalar.state.set_plot_kind(PlotKind::Curve2D);
+    scalar.controls.fly = true;
+    scalar.controls.streamlines = true;
+    let out = scalar.settle();
+    let rows = nodes(&out);
+    let fly = fly_checkbox(&rows).expect("the Camera fly control is still exposed");
+    assert!(fly.disabled, "fly remains unavailable in a scalar plot");
+    assert!(
+        !rows.iter().any(|node| {
+            node.role == egui::Role::CheckBox && node.label.as_deref() == Some("Streamlines")
+        }) || rows
+            .iter()
+            .find(|node| node.role == egui::Role::CheckBox
+                && node.label.as_deref() == Some("Streamlines"))
+            .is_some_and(|node| node.disabled),
+        "streamlines remain unavailable in a scalar plot"
+    );
+    scalar.click(fly.rect.center());
+    assert!(
+        scalar.controls.fly,
+        "an unavailable fly toggle cannot change its value"
+    );
+    assert!(
+        scalar.controls.streamlines,
+        "an unavailable streamlines control cannot change its value"
+    );
+
+    // Non-Formula vector mode: baked flow stays unavailable and its stored
+    // value is not changed by clicking the disabled control.
+    let mut sources = Sidebar::new(true);
+    sources.state.set_field_mode(FieldMode::Sources);
+    let before = sources.state.field_bake_enabled();
+    let out = sources.settle();
+    let baked_header = nodes(&out)
+        .iter()
+        .find(|node| {
+            node.role == egui::Role::DisclosureTriangle
+                && node.label.as_deref() == Some("Baked flow")
+        })
+        .expect("the Baked flow disclosure stays reachable")
+        .rect
+        .center();
+    sources.click(baked_header);
+    let out = sources.settle();
+    let rows = nodes(&out);
+    let baked = rows
+        .iter()
+        .find(|node| {
+            node.role == egui::Role::CheckBox && node.label.as_deref() == Some("Enable baked flow")
+        })
+        .expect("the baked flow control stays reachable with a refusal");
+    assert!(baked.disabled, "baked flow is unavailable outside Formula");
+    sources.click(baked.rect.center());
+    assert_eq!(
+        sources.state.field_bake_enabled(),
+        before,
+        "a disabled baked flow control cannot change its stored value"
+    );
 }

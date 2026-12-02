@@ -241,6 +241,7 @@ fn scene_color_facts_collects_stats_from_drawn_arrows() {
             .map(|arrow| ColorSample {
                 magnitude: arrow.mag,
                 dir: arrow.dir,
+                divergence: arrow.divergence,
             })
             .collect::<Vec<_>>(),
     );

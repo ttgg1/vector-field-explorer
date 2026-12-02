@@ -385,6 +385,7 @@ pub fn sample_materials(
                 position,
                 dir,
                 mag,
+                divergence: None,
                 color,
             });
         }

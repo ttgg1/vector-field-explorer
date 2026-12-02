@@ -3444,7 +3444,8 @@ same inclusive test (`particles.rs`, `streamlines.rs`).
 data.
 
 **Public API.** `ViewOptions { colormap, color_range, color_mapping }`, its
-`Default` (`color_mapping: None`); `ArrowData { position, dir, mag, color }`;
+`Default` (`color_mapping: None`); `ArrowData { position, dir, mag, divergence,
+color }`;
 `magnitude_range`; `sample_field`, `sample_field_at`, `sample_plane_at`.
 
 **Invariants.**
@@ -3459,6 +3460,10 @@ data.
 - Plane sampling projects the world field onto the frame first; both the
   direction and the component quantities use that projected local vector,
   which is what the slice actually draws.
+- Divergence coloring derives a finite difference from the same sampled vectors;
+  2D slices differentiate the displayed in-plane projection and 3D views use
+  all three components. Missing stencils remain unavailable, and boundaries
+  use one-sided neighbors where possible.
 - `magnitude_range` on an empty slice gives `(0.0, 0.0)`.
 
 **Pinned by.** `tests/sampling_test.rs`: `constant_field_fills_grid`,
@@ -3468,6 +3473,11 @@ data.
 `legacy_manual_range_parity_includes_out_of_range_values`,
 `component_quantity_uses_a_zero_centred_range`,
 `plane_direction_uses_the_projected_local_vector`,
+`divergence_tracks_formula_coefficients_on_the_sampled_lattice`,
+`divergence_uses_full_three_dimensional_derivatives_and_one_sided_edges`,
+`constant_sampled_field_has_zero_divergence_at_edges_too`,
+`missing_sample_and_missing_axis_neighbors_remain_unavailable`,
+`plane_divergence_uses_the_projected_in_plane_vector`,
 `manual_range_is_honoured_and_auto_uses_the_sample_set`,
 `non_finite_or_collapsed_ranges_fall_back_to_mid_grey`.
 
@@ -3475,6 +3485,21 @@ data.
 `field_cache` key changes; a time-invariant field reuses the previous pass
 when the key is unchanged. `sample_field` always uses the 3D evaluator, so a
 2D grid is a single z slice.
+
+#### `src/divergence.rs` — finite differences over sampled vectors
+
+**Purpose.** Estimate divergence on an existing regular vector lattice without
+additional field evaluations.
+
+**Contract.** Central differences are used where both neighbors exist; a single
+neighbor gives an inward one-sided estimate. Missing centers, unavailable
+neighbors on any active axis, degenerate spacing, and non-finite results remain
+unavailable. A one-layer z dimension means the displayed field is differentiated
+in 2D; volume grids use full 3D divergence.
+
+**Pinned by.** `tests/sampling_test.rs` exercises affine 2D and 3D fields,
+constant zero divergence, missing samples, boundary stencils, and the rotated
+plane projection.
 
 #### `src/presets.rs` — built-in field presets
 

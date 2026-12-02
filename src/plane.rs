@@ -67,7 +67,11 @@ pub struct PlaneView {
 
 impl Default for PlaneView {
     fn default() -> Self {
-        Self { enabled: false, axis: PlaneAxis::Z, index: 0 }
+        Self {
+            enabled: false,
+            axis: PlaneAxis::Z,
+            index: 0,
+        }
     }
 }
 
@@ -86,7 +90,11 @@ impl PlaneView {
     pub fn clamped(self, grid: UVec3) -> Self {
         let count = self.axis.count(grid);
         Self {
-            index: if count <= 1 { 0 } else { self.index.min(count - 1) },
+            index: if count <= 1 {
+                0
+            } else {
+                self.index.min(count - 1)
+            },
             ..self
         }
     }
@@ -228,7 +236,9 @@ pub fn on_plane(position: Vec3, domain: &Domain, grid: UVec3, plane: &PlaneView)
 pub fn dim_color(color: [u8; 3]) -> [u8; 3] {
     let lerp = |channel: u8| {
         let c = channel as f32;
-        (c * (1.0 - DIM_FACTOR) + DIM_GREY * DIM_FACTOR).round().clamp(0.0, 255.0) as u8
+        (c * (1.0 - DIM_FACTOR) + DIM_GREY * DIM_FACTOR)
+            .round()
+            .clamp(0.0, 255.0) as u8
     };
     [lerp(color[0]), lerp(color[1]), lerp(color[2])]
 }

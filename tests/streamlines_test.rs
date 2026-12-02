@@ -1327,6 +1327,7 @@ fn streamline_segments_follow_the_selected_quantity() {
             .map(|arrow| ColorSample {
                 magnitude: arrow.mag,
                 dir: arrow.dir,
+                divergence: arrow.divergence,
             })
             .collect::<Vec<_>>(),
     );
@@ -1342,6 +1343,7 @@ fn streamline_segments_follow_the_selected_quantity() {
                         &ColorSample {
                             magnitude: mag,
                             dir: v / mag,
+                            divergence: None,
                         },
                         &stats,
                     )

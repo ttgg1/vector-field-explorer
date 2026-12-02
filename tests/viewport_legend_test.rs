@@ -37,6 +37,7 @@ fn shell_stats(shell: &mut GaussShellState, scene: &MaxwellScene) -> ColorStats 
         min_magnitude: at.min(at_double),
         max_magnitude: at.max(at_double),
         max_abs_component: at.max(at_double),
+        max_abs_divergence: 0.0,
     }
 }
 
@@ -44,6 +45,7 @@ const STATS: ColorStats = ColorStats {
     min_magnitude: 0.5,
     max_magnitude: 4.0,
     max_abs_component: 4.0,
+    max_abs_divergence: 0.0,
 };
 
 #[derive(Clone)]
@@ -673,6 +675,7 @@ fn locked_mapping_is_invariant_to_probe_radius_and_resampling() {
     let sample = ColorSample {
         magnitude: 2.0,
         dir: Vec3::X,
+        divergence: None,
     };
 
     // #219: the shell's readings at `r` and `2r` change when the probe radius

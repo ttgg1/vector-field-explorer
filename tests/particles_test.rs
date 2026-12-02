@@ -43,6 +43,7 @@ static EMPTY_STATS: ColorStats = ColorStats {
     min_magnitude: 0.0,
     max_magnitude: 0.0,
     max_abs_component: 0.0,
+    max_abs_divergence: 0.0,
 };
 
 /// The legacy palette: no mapping, so particle_rgb keeps the old colormap calls.
@@ -1460,6 +1461,7 @@ fn particle_dots_and_trails_agree_for_the_same_palette() {
     let stats = ColorStats::from_samples(&[ColorSample {
         magnitude: 1.0,
         dir: Vec3::X,
+        divergence: None,
     }]);
     let mapping = ColorMapping {
         palette: ColorPalette::Custom(two_stop_ramp([10, 20, 30], [200, 210, 220])),
