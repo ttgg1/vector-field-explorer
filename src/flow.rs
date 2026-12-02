@@ -7,6 +7,7 @@
 //! RK4 tracer walk either space without knowing which one it is in.
 
 use glam::Vec3;
+use std::cell::{Cell, RefCell};
 
 use crate::field::FieldExpr;
 use crate::field_bake::BakedField;
@@ -140,12 +141,107 @@ impl Flow for StraightWireFlow<'_> {
     }
 }
 
+/// Adaptive Electric finite-line Sources flow with one bounded evaluator per
+/// snapshot. `RefCell` lets the shared RK flow reuse the evaluator's scratch.
+#[derive(Debug)]
+pub struct FiniteLineFlow {
+    evaluator: RefCell<crate::sources::Evaluator>,
+    allow_inaccurate: bool,
+    work_used: Cell<u64>,
+}
+
+const FINITE_LINE_WORK_PER_QUERY: u64 = 2_048;
+const FINITE_LINE_SNAPSHOT_WORK_LIMIT: u64 = 2_000_000;
+
+impl FiniteLineFlow {
+    pub(crate) fn new(scene: &crate::source_scene::SourceScene) -> Option<Self> {
+        use crate::sources::{EvalOptions, Evaluator, SourceSet, WorkLimits};
+
+        let sources: Vec<_> = scene
+            .enabled_sources()
+            .filter(|source| {
+                matches!(
+                    source.kind,
+                    crate::sources::SourceKind::FiniteLineCharge { .. }
+                )
+            })
+            .copied()
+            .collect();
+        let limits = WorkLimits {
+            work_per_family: FINITE_LINE_WORK_PER_QUERY,
+            cells_per_family: 2_048,
+            max_queries: 65_536,
+            ..WorkLimits::default()
+        };
+        let set = SourceSet::new(&sources, &limits, &|| false).ok()?;
+        let options = EvalOptions {
+            softening: scene.softening,
+            limits,
+            ..EvalOptions::default()
+        };
+        let evaluator = Evaluator::new(&set, options, &|| false).ok()?;
+        Some(Self {
+            evaluator: RefCell::new(evaluator),
+            allow_inaccurate: scene.allow_inaccurate,
+            work_used: Cell::new(0),
+        })
+    }
+}
+
+impl Flow for FiniteLineFlow {
+    fn eval(&self, point: Vec3, _t: f32) -> Option<Vec3> {
+        use crate::sources::FamilyResult;
+
+        // One query is permitted to cross the snapshot budget, but a later
+        // query cannot. Every active source belongs to Electric, so at most
+        // FINITE_LINE_WORK_PER_QUERY units can be charged for that overshoot.
+        if self.work_used.get() >= FINITE_LINE_SNAPSHOT_WORK_LIMIT {
+            return None;
+        }
+        let sample = self
+            .evaluator
+            .borrow_mut()
+            .evaluate(point.as_dvec3(), &|| false);
+        let estimate = match sample.electric {
+            FamilyResult::TargetMet(estimate) => {
+                self.charge_work(estimate.diagnostics.work_units);
+                estimate
+            }
+            FamilyResult::AccuracyNotMet(estimate, _) => {
+                self.charge_work(estimate.diagnostics.work_units);
+                if !self.allow_inaccurate {
+                    return None;
+                }
+                estimate
+            }
+            FamilyResult::Unavailable(_) => {
+                // Unavailable does not expose partial work in Diagnostics. The
+                // evaluator's per-query ceiling is therefore the safe charge,
+                // including WorkLimit results that consumed the whole budget.
+                self.charge_work(FINITE_LINE_WORK_PER_QUERY);
+                return None;
+            }
+        };
+        let value = estimate.value.as_vec3();
+        value.is_finite().then_some(value)
+    }
+}
+
+impl FiniteLineFlow {
+    fn charge_work(&self, work: u64) {
+        debug_assert!(work <= FINITE_LINE_WORK_PER_QUERY);
+        self.work_used
+            .set(self.work_used.get().saturating_add(work));
+    }
+}
+
 /// The field the current scene traces: the world field, a projected slice or an
 /// opt-in baked lattice.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug)]
 pub enum SceneFlow<'a> {
     World(&'a FieldExpr),
     Sources(PointChargeFlow<'a>, Option<PlaneFrame>),
+    FiniteLineSources(Box<FiniteLineFlow>, Option<PlaneFrame>),
     MagneticSources(StraightWireFlow<'a>, Option<PlaneFrame>),
     Unavailable,
     Plane(PlaneFlow<'a>),
@@ -162,6 +258,12 @@ impl Flow for SceneFlow<'_> {
             }
             .eval(point, t),
             SceneFlow::Sources(field, None) => field.eval(point, t),
+            SceneFlow::FiniteLineSources(field, Some(frame)) => PlaneFlow {
+                field: field.as_ref(),
+                frame: *frame,
+            }
+            .eval(point, t),
+            SceneFlow::FiniteLineSources(field, None) => field.eval(point, t),
             SceneFlow::MagneticSources(field, Some(frame)) => PlaneFlow {
                 field,
                 frame: *frame,
@@ -176,7 +278,9 @@ impl Flow for SceneFlow<'_> {
 
     fn zero_velocity_is_stationary(&self) -> bool {
         match self {
-            SceneFlow::Sources(_, plane) | SceneFlow::MagneticSources(_, plane) => plane.is_some(),
+            SceneFlow::Sources(_, plane)
+            | SceneFlow::FiniteLineSources(_, plane)
+            | SceneFlow::MagneticSources(_, plane) => plane.is_some(),
             SceneFlow::Unavailable | SceneFlow::World(_) => false,
             SceneFlow::Plane(flow) => flow.zero_velocity_is_stationary(),
             // A baked lattice is a sampled approximation, so an exact zero is
