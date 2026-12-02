@@ -2410,7 +2410,19 @@ pub fn show_with_plot_action(
     layouts: &mut crate::seed_layout_library::SeedLayoutLibrary,
     compact: bool,
 ) -> Option<crate::ui::plot_panel::PlotPanelAction> {
-    show_inner(ui, state, controls, layouts, compact)
+    show_inner(ui, state, controls, layouts, compact, None)
+}
+
+/// App entry that places the equation preference beside the Plot selector.
+pub fn show_with_equation_control(
+    ui: &mut egui::Ui,
+    state: &mut State,
+    controls: &mut Controls,
+    layouts: &mut crate::seed_layout_library::SeedLayoutLibrary,
+    compact: bool,
+    equation: &mut crate::ui::formula_typeset_panel::FormulaTypesetPanelState,
+) -> Option<crate::ui::plot_panel::PlotPanelAction> {
+    show_inner(ui, state, controls, layouts, compact, Some(equation))
 }
 
 /// Compact-mode entry: applies the compact row floor and spacing, then draws.
@@ -2436,7 +2448,7 @@ pub fn show_compact_with_plot_action(
         ui.spacing_mut().interact_size.y = layout::COMPACT_ROW_HEIGHT;
         ui.spacing_mut().item_spacing.y = layout::COMPACT_ITEM_SPACING;
     }
-    show_inner(ui, state, controls, layouts, compact)
+    show_inner(ui, state, controls, layouts, compact, None)
 }
 
 /// The collapsed Baked flow area. It stays reachable outside Formula so a
@@ -2513,11 +2525,16 @@ fn show_inner(
     controls: &mut Controls,
     layouts: &mut crate::seed_layout_library::SeedLayoutLibrary,
     compact: bool,
+    equation: Option<&mut crate::ui::formula_typeset_panel::FormulaTypesetPanelState>,
 ) -> Option<crate::ui::plot_panel::PlotPanelAction> {
     // The Plot section is drawn first and may switch kind within this frame;
     // every later scalar/vector gate reads the resulting state, not a stale
     // pre-click snapshot.
     let plot_action = crate::ui::plot_panel::show(ui, state, compact);
+
+    if let Some(equation) = equation {
+        crate::ui::formula_typeset_panel::controls_toggle(ui, equation, state.is_vector_mode());
+    }
 
     // One scroll: the everyday colour controls stay beside the view selector
     // and common switches. They are drawn before every advanced section so a

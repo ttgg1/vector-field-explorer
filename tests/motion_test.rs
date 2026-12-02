@@ -693,8 +693,8 @@ fn legend_reopen_from_bottom_edge_settles_at_saved_location() {
 }
 
 /// AC: same hide/reopen path for the typeset formula panel through its own
-/// real toggle control, with motion enabled. The panel is opened, moved to the
-/// bottom edge, closed and reopened again using only pointer clicks.
+/// real Controls checkbox, with motion enabled. The panel is opened, moved to
+/// the bottom edge, hidden and reopened again using only pointer clicks.
 #[test]
 fn typeset_reopen_from_bottom_edge_settles_at_saved_location() {
     let ctx = support::context();
@@ -708,13 +708,13 @@ fn typeset_reopen_from_bottom_edge_settles_at_saved_location() {
             .expect("production typeset area")
     };
 
-    // Open through the real floating toggle strip control. Give the overlay
-    // Area a few frames to publish its button before clicking it.
+    // Open through the real Controls entry. Give the app a few frames to
+    // publish the checkbox before clicking it.
     for _ in 0..3 {
         time_s += 1.0 / 60.0;
         app_frame_events(&ctx, &mut app, time_s, 1.0 / 60.0, vec![]);
     }
-    click_app_control(&ctx, &mut app, &mut time_s, "Show typeset formula");
+    click_app_control(&ctx, &mut app, &mut time_s, "Show equation");
     assert!(app.formula_typeset.open, "toggle click opened the panel");
     for _ in 0..3 {
         time_s += 1.0 / 60.0;
@@ -732,12 +732,15 @@ fn typeset_reopen_from_bottom_edge_settles_at_saved_location() {
     );
 
     for cycle in 0..3 {
-        // Normal controls: the toggle button hides, then reopens the panel.
-        click_app_control(&ctx, &mut app, &mut time_s, "Hide typeset formula");
-        assert!(!app.formula_typeset.open, "toggle click hid the panel");
+        // Normal Controls: the checkbox hides, then reopens the panel.
+        click_app_control(&ctx, &mut app, &mut time_s, "Show equation");
+        assert!(!app.formula_typeset.open, "checkbox click hid the panel");
         time_s = settle_app(&ctx, &mut app, time_s);
-        click_app_control(&ctx, &mut app, &mut time_s, "Show typeset formula");
-        assert!(app.formula_typeset.open, "toggle click reopened the panel");
+        click_app_control(&ctx, &mut app, &mut time_s, "Show equation");
+        assert!(
+            app.formula_typeset.open,
+            "checkbox click reopened the panel"
+        );
         time_s = reopen_with_motion(&ctx, &mut app, time_s);
         let settled = typeset_rect();
         assert!(

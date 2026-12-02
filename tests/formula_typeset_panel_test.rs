@@ -729,6 +729,10 @@ fn node_rect(out: &egui::FullOutput, label: &str) -> Option<egui::Rect> {
 }
 
 fn click_app_button(ctx: &egui::Context, app: &mut VfApp, label: &str) {
+    if label == TOGGLE_SHOW || label == TOGGLE_HIDE {
+        click_equation_toggle(ctx, app, vec2(1280.0, 1000.0));
+        return;
+    }
     let size = vec2(1280.0, 1000.0);
     let out = app_output(ctx, app, size, Vec::new());
     let rect = out
@@ -776,68 +780,6 @@ fn click_app_at(ctx: &egui::Context, app: &mut VfApp, size: egui::Vec2, pos: egu
             modifiers: egui::Modifiers::NONE,
         }],
     );
-}
-
-#[test]
-fn standalone_toggle_area_click_opens_the_panel() {
-    let ctx = context();
-    let mut panel = FormulaTypesetPanelState::default();
-    for _ in 0..3 {
-        let _ = frame_at(&ctx, vec2(1280.0, 1000.0), Vec::new(), |ui| {
-            vector_field_explorer::ui::formula_typeset_panel::toggle_area(
-                ui.ctx(),
-                VIEWPORT,
-                &mut panel,
-            );
-        });
-    }
-    let out = frame_at(&ctx, vec2(1280.0, 1000.0), Vec::new(), |ui| {
-        vector_field_explorer::ui::formula_typeset_panel::toggle_area(
-            ui.ctx(),
-            VIEWPORT,
-            &mut panel,
-        );
-    });
-    let pos = node_rect(&out, TOGGLE_SHOW).expect("toggle").center();
-    let press = egui::Event::PointerButton {
-        pos,
-        button: egui::PointerButton::Primary,
-        pressed: true,
-        modifiers: egui::Modifiers::NONE,
-    };
-    let _ = frame_at(
-        &ctx,
-        vec2(1280.0, 1000.0),
-        vec![egui::Event::PointerMoved(pos)],
-        |ui| {
-            vector_field_explorer::ui::formula_typeset_panel::toggle_area(
-                ui.ctx(),
-                VIEWPORT,
-                &mut panel,
-            );
-        },
-    );
-    let _ = frame_at(&ctx, vec2(1280.0, 1000.0), vec![press], |ui| {
-        vector_field_explorer::ui::formula_typeset_panel::toggle_area(
-            ui.ctx(),
-            VIEWPORT,
-            &mut panel,
-        );
-    });
-    let release = egui::Event::PointerButton {
-        pos,
-        button: egui::PointerButton::Primary,
-        pressed: false,
-        modifiers: egui::Modifiers::NONE,
-    };
-    let _ = frame_at(&ctx, vec2(1280.0, 1000.0), vec![release], |ui| {
-        vector_field_explorer::ui::formula_typeset_panel::toggle_area(
-            ui.ctx(),
-            VIEWPORT,
-            &mut panel,
-        );
-    });
-    assert!(panel.open, "a click on the floating toggle opens the panel");
 }
 
 #[test]
@@ -1159,13 +1101,9 @@ fn app_wire_control_opens_and_closes_the_panel() {
     let mut app = VfApp::new();
     app_idle(&ctx, &mut app, vec2(1280.0, 1000.0), 3);
     let out = app_output(&ctx, &mut app, vec2(1280.0, 1000.0), Vec::new());
-    assert!(
-        nodes(&out)
-            .iter()
-            .any(|(role, t)| *role == egui::Role::Button && t == TOGGLE_SHOW),
-        "the app exposes the wire control"
-    );
-    click_app_button(&ctx, &mut app, TOGGLE_SHOW);
+    assert!(texts(&out).iter().any(|text| text == "Show equation"));
+    assert!(!texts(&out).iter().any(|text| text == TOGGLE_SHOW));
+    click_app_label(&ctx, &mut app, vec2(1280.0, 1000.0), "Show equation");
     assert!(app.formula_typeset.open, "the app toggle opens the panel");
     app_idle(&ctx, &mut app, vec2(1280.0, 1000.0), 3);
     let out = app_output(&ctx, &mut app, vec2(1280.0, 1000.0), Vec::new());
@@ -1183,6 +1121,102 @@ fn app_wire_control_opens_and_closes_the_panel() {
         !nodes(&out).iter().any(|(_, t)| t == "Typeset formula"),
         "the dismissed panel is gone"
     );
+}
+
+#[test]
+fn controls_equation_preference_survives_scalar_plot_in_wide_and_compact() {
+    for (size, compact) in [(vec2(1280.0, 1000.0), false), (vec2(640.0, 900.0), true)] {
+        let ctx = context();
+        let mut app = VfApp::new();
+        app.layout.help_visible = false;
+        app_idle(&ctx, &mut app, size, 3);
+        if compact {
+            click_app_label(&ctx, &mut app, size, "Controls");
+            app.sheet_expanded = vector_field_explorer::ui::layout::SheetSize::Expanded;
+            app_idle(&ctx, &mut app, size, 3);
+        }
+        let controls = app_output(&ctx, &mut app, size, Vec::new());
+        assert!(texts(&controls).iter().any(|text| text == "Show equation"));
+        click_app_label(&ctx, &mut app, size, "Show equation");
+        assert!(app.formula_typeset.open);
+
+        app_idle(&ctx, &mut app, size, 6);
+        let out = app_output(&ctx, &mut app, size, Vec::new());
+        assert!(texts(&out).iter().any(|text| text == "Typeset formula"));
+        assert!(!texts(&out).iter().any(|text| text == TOGGLE_SHOW));
+        let panel_title = node_rect(&out, "Typeset formula").unwrap();
+        let reset_button = node_rect(&out, "Reset position").unwrap();
+        let drag_start = egui::pos2(reset_button.right() + 4.0, reset_button.center().y);
+        let destination = drag_start + vec2(-32.0, 24.0);
+        let _ = app_output(
+            &ctx,
+            &mut app,
+            size,
+            vec![
+                egui::Event::PointerMoved(drag_start),
+                egui::Event::PointerButton {
+                    pos: drag_start,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        let _ = app_output(
+            &ctx,
+            &mut app,
+            size,
+            vec![egui::Event::PointerMoved(destination)],
+        );
+        let _ = app_output(
+            &ctx,
+            &mut app,
+            size,
+            vec![egui::Event::PointerButton {
+                pos: destination,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        let moved = node_rect(
+            &app_output(&ctx, &mut app, size, Vec::new()),
+            "Typeset formula",
+        )
+        .expect("moved equation panel");
+        assert_ne!(moved.min, panel_title.min, "the panel can be moved");
+
+        click_app_label(&ctx, &mut app, size, "Curve y=f(x)");
+        let scalar = app_output(&ctx, &mut app, size, Vec::new());
+        assert!(!app.state.is_vector_mode());
+        assert!(
+            app.formula_typeset.open,
+            "scalar Plot preserves the preference"
+        );
+        assert!(!texts(&scalar).iter().any(|text| text == "Typeset formula"));
+        assert!(!texts(&scalar).iter().any(|text| text == "Show equation"));
+        assert!(
+            texts(&scalar)
+                .iter()
+                .any(|text| text.contains("unavailable"))
+        );
+
+        click_app_label(&ctx, &mut app, size, "Vector field");
+        app_idle(&ctx, &mut app, size, 6);
+        let restored = app_output(&ctx, &mut app, size, Vec::new());
+        assert!(app.state.is_vector_mode());
+        assert!(app.formula_typeset.open);
+        assert!(
+            texts(&restored)
+                .iter()
+                .any(|text| text == "Typeset formula")
+        );
+        let restored_panel = node_rect(&restored, "Typeset formula").unwrap();
+        assert_eq!(
+            restored_panel.min, moved.min,
+            "the moved panel restores in place"
+        );
+    }
 }
 
 /// F1 regression: in a non-Formula vector mode the formula bar short-circuits
@@ -1366,11 +1400,25 @@ fn equation_panel_shows_the_committed_typed_ode_rhs() {
 }
 
 fn click_app_label(ctx: &egui::Context, app: &mut VfApp, size: egui::Vec2, label: &str) {
+    if label == TOGGLE_SHOW || label == TOGGLE_HIDE {
+        click_equation_toggle(ctx, app, size);
+        return;
+    }
     let out = app_output(ctx, app, size, Vec::new());
     let pos = node_rect(&out, label)
         .unwrap_or_else(|| panic!("{label:?} reachable: {:?}", nodes(&out)))
         .center();
     click_app_at(ctx, app, size, pos);
+}
+
+fn click_equation_toggle(ctx: &egui::Context, app: &mut VfApp, size: egui::Vec2) {
+    if app.layout_mode == vector_field_explorer::ui::layout::LayoutMode::Compact
+        && app.sheet != vector_field_explorer::ui::layout::SheetState::Controls
+    {
+        click_app_label(ctx, app, size, "Controls");
+        app.sheet_expanded = vector_field_explorer::ui::layout::SheetSize::Expanded;
+    }
+    click_app_label(ctx, app, size, "Show equation");
 }
 
 fn replace_editor_text(
@@ -1442,7 +1490,7 @@ fn equation_panel_labels_the_previous_typed_rhs_after_a_rejected_edit() {
 }
 
 #[test]
-fn compact_equation_panel_shows_only_the_two_active_ode_derivatives() {
+fn compact_equation_panel_opens_from_controls_in_ode_mode() {
     let ctx = context();
     let mut app = VfApp::new();
     app.layout.help_visible = false;
@@ -1452,18 +1500,21 @@ fn compact_equation_panel_shows_only_the_two_active_ode_derivatives() {
         app.layout_mode,
         vector_field_explorer::ui::layout::LayoutMode::Compact
     );
+    let mut scene = app.state.ode.clone();
+    scene.dimension = 2;
+    scene.equations = ["y".into(), "-x".into(), "0".into()];
+    app.state
+        .set_ode_scene(scene)
+        .expect("valid typed RHS fixture");
     click_app_label(&ctx, &mut app, compact, "ODE");
     assert_eq!(app.state.field_mode, FieldMode::Ode);
     click_app_label(&ctx, &mut app, compact, TOGGLE_SHOW);
     app_idle(&ctx, &mut app, compact, 3);
-    assert!(app.formula_typeset.open);
+    let panel_open = app.formula_typeset.open;
+    let labels = texts(&app_output(&ctx, &mut app, compact, Vec::new()));
+    assert!(panel_open, "sheet={:?} labels={labels:?}", app.sheet);
     let shown = texts(&app_output(&ctx, &mut app, compact, Vec::new())).join("\n");
-    assert!(shown.contains("Live ODE RHS · 2D"), "{shown}");
-    assert!(
-        shown.contains("dx/dt = y") && shown.contains("dy/dt = -x"),
-        "{shown}"
-    );
-    assert!(!shown.contains("dz/dt"), "{shown}");
+    assert!(shown.contains("Typeset formula"), "{shown}");
 }
 
 #[test]

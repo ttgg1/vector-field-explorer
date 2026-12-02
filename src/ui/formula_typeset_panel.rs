@@ -63,21 +63,14 @@ pub fn toggle_button(ui: &mut Ui, panel: &mut FormulaTypesetPanelState) {
     }
 }
 
-/// The floating toggle strip over the viewport. It is an `Area`, so adding it
-/// never changes the bar or sheet row counts in either layout mode.
-pub fn toggle_area(ctx: &Context, viewport: Rect, panel: &mut FormulaTypesetPanelState) {
-    egui::Area::new(egui::Id::unique("formula_typeset_toggle"))
-        // Later foreground overlays (help/tour) can cover the top-left corner;
-        // the top interactive layer keeps this control clickable in every mode.
-        .order(egui::Order::Tooltip)
-        .pivot(egui::Align2::LEFT_TOP)
-        // O2: the Materials/Sources status lines paint at `left_top+(12,12)`
-        // and `+(12,34)`. Anchor just below them so the strip never overpaints
-        // that text, while keeping the same interactive layer and layout cost.
-        .fixed_pos(viewport.left_top() + egui::vec2(12.0, 56.0))
-        .show(ctx, |ui| {
-            egui::Frame::popup(ui.style()).show(ui, |ui| toggle_button(ui, panel));
-        });
+/// The Controls preference for the viewport equation panel. Scalar Plot mode
+/// leaves the saved preference intact and explains why it cannot take effect.
+pub fn controls_toggle(ui: &mut Ui, panel: &mut FormulaTypesetPanelState, available: bool) {
+    if available {
+        ui.checkbox(&mut panel.open, "Show equation");
+    } else {
+        ui.label("Show equation unavailable for scalar Plot; return to Vector field to show it.");
+    }
 }
 
 /// Split a vector formula into components at top-level commas. Nested argument
