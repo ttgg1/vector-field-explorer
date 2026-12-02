@@ -645,6 +645,36 @@ struct CommonColoringContext {
     palette_custom_active: bool,
 }
 
+fn color_quantity_subject(quantity: ColorQuantity) -> &'static str {
+    match quantity {
+        ColorQuantity::Magnitude => "field magnitude",
+        ColorQuantity::ComponentX => "X component",
+        ColorQuantity::ComponentY => "Y component",
+        ColorQuantity::ComponentZ => "Z component",
+        ColorQuantity::Direction2d => "2D direction",
+        ColorQuantity::Divergence => "divergence",
+    }
+}
+
+fn color_quantity_auto_fit_label(quantity: ColorQuantity) -> String {
+    if quantity == ColorQuantity::Magnitude {
+        "Auto-fit color range".to_owned()
+    } else {
+        format!("Auto-fit {} range", color_quantity_subject(quantity))
+    }
+}
+
+fn color_quantity_auto_fit_tooltip(quantity: ColorQuantity) -> String {
+    if quantity == ColorQuantity::Magnitude {
+        "Fit the color range to the sampled magnitudes".to_owned()
+    } else {
+        format!(
+            "Fit the color range to the sampled {}",
+            color_quantity_subject(quantity)
+        )
+    }
+}
+
 fn common_coloring_controls(
     ui: &mut egui::Ui,
     controls: &mut Controls,
@@ -672,7 +702,10 @@ fn common_coloring_controls(
                     controls.palette_working = None;
                     controls.palette_apply_requested = true;
                 }
-                response.on_hover_text("Color map for field magnitude");
+                response.on_hover_text(format!(
+                    "Color map for {}",
+                    color_quantity_subject(controls.color_quantity)
+                ));
             }
         });
         ui.label("Quantity");
@@ -3137,16 +3170,26 @@ fn show_inner(
                 {
                     controls.freeze_requested = true;
                 }
-                ui.checkbox(&mut controls.auto_fit, "Auto-fit color range")
-                    .on_hover_text("Fit the color range to the sampled magnitudes");
+                let quantity = controls.color_quantity;
+                ui.checkbox(
+                    &mut controls.auto_fit,
+                    color_quantity_auto_fit_label(quantity),
+                )
+                .on_hover_text(color_quantity_auto_fit_tooltip(quantity));
                 if !controls.auto_fit {
                     ui.horizontal(|ui| {
-                        ui.label("Magnitude range:");
+                        ui.label(format!("{} range:", quantity.label()));
                         ui.add(egui::DragValue::new(&mut controls.color_min).speed(0.01))
-                            .on_hover_text("Magnitude at the color ramp's low end");
+                            .on_hover_text(format!(
+                                "{} at the color ramp's low end",
+                                quantity.label()
+                            ));
                         ui.label("to");
                         ui.add(egui::DragValue::new(&mut controls.color_max).speed(0.01))
-                            .on_hover_text("Magnitude at the color ramp's high end");
+                            .on_hover_text(format!(
+                                "{} at the color ramp's high end",
+                                quantity.label()
+                            ));
                     });
                 }
                 custom_palette_controls(

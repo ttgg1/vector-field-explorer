@@ -126,6 +126,33 @@ fn pointer(pos: egui::Pos2, pressed: bool) -> Vec<egui::Event> {
     ]
 }
 
+fn painted_texts(output: &egui::FullOutput) -> Vec<String> {
+    fn collect(shape: &egui::Shape, texts: &mut Vec<String>) {
+        match shape {
+            egui::Shape::Text(text) => texts.push(text.galley.text().to_owned()),
+            egui::Shape::Vec(shapes) => {
+                for shape in shapes {
+                    collect(shape, texts);
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut texts = Vec::new();
+    for clipped in &output.shapes {
+        collect(&clipped.shape, &mut texts);
+    }
+    texts
+}
+
+fn hover(s: &mut Sidebar, pos: egui::Pos2) -> egui::FullOutput {
+    let mut output = s.frame(vec![egui::Event::PointerMoved(pos)]);
+    for _ in 0..40 {
+        output = s.idle();
+    }
+    output
+}
+
 fn nodes(output: &egui::FullOutput) -> Vec<Node> {
     let Some(update) = output.platform_output.accesskit_update.as_ref() else {
         return Vec::new();
@@ -579,6 +606,105 @@ fn quantity_selector_applies_component_colouring() {
 }
 
 #[test]
+fn coloring_range_controls_name_the_selected_quantity() {
+    let mut s = Sidebar::new();
+    let out = open_coloring(&mut s);
+    let rows = nodes(&out);
+    let divergence =
+        labelled(&rows, egui::Role::Button, "Divergence").expect("the Divergence quantity button");
+    s.click(divergence.center());
+    let out = s.idle();
+    let rows = nodes(&out);
+    let auto_fit = labelled(&rows, egui::Role::CheckBox, "Auto-fit divergence range")
+        .expect("auto-fit is named for divergence");
+    let auto_fit_hover = hover(&mut s, auto_fit.center());
+    assert!(
+        painted_texts(&auto_fit_hover)
+            .iter()
+            .any(|text| { text.contains("Fit the color range to the sampled divergence") })
+    );
+
+    let rows = nodes(&s.idle());
+    let palette = labelled(&rows, egui::Role::Button, "Viridis").expect("the Viridis palette");
+    let palette_hover = hover(&mut s, palette.center());
+    assert!(
+        painted_texts(&palette_hover)
+            .iter()
+            .any(|text| text.contains("Color map for divergence"))
+    );
+
+    let rows = nodes(&s.idle());
+    let auto_fit = labelled(&rows, egui::Role::CheckBox, "Auto-fit divergence range")
+        .expect("the divergence auto-fit checkbox");
+    s.click(auto_fit.center());
+    let out = s.idle();
+    let rows = nodes(&out);
+
+    assert!(
+        has_label(&rows, "Divergence range:"),
+        "manual endpoints are identified as divergence"
+    );
+    let range = rows
+        .iter()
+        .find(|node| {
+            node.role == egui::Role::Label && node.value.as_deref() == Some("Divergence range:")
+        })
+        .expect("the divergence range row");
+    let endpoints = rows
+        .iter()
+        .filter(|node| {
+            node.role == egui::Role::SpinButton
+                && (node.rect.center().y - range.rect.center().y).abs() < 12.0
+        })
+        .map(Node::center)
+        .collect::<Vec<_>>();
+    assert_eq!(endpoints.len(), 2, "the low and high endpoints are exposed");
+    let mut endpoint_hover_texts = Vec::new();
+    for endpoint in endpoints {
+        endpoint_hover_texts.extend(painted_texts(&hover(&mut s, endpoint)));
+    }
+    assert!(
+        endpoint_hover_texts
+            .iter()
+            .any(|text| text.contains("Divergence at the color ramp's low end"))
+    );
+    assert!(
+        endpoint_hover_texts
+            .iter()
+            .any(|text| text.contains("Divergence at the color ramp's high end"))
+    );
+
+    let rows = nodes(&s.idle());
+    let x_component = labelled(&rows, egui::Role::Button, "X component")
+        .expect("the X component quantity button");
+    s.click(x_component.center());
+    let rows = nodes(&s.idle());
+    assert!(has_label(&rows, "X component range:"));
+    assert!(labelled(&rows, egui::Role::CheckBox, "Auto-fit X component range").is_some());
+    assert!(!has_label(&rows, "Magnitude range:"));
+    let palette = labelled(&rows, egui::Role::Button, "Viridis").expect("the Viridis palette");
+    assert!(
+        painted_texts(&hover(&mut s, palette.center()))
+            .iter()
+            .any(|text| text.contains("Color map for X component"))
+    );
+
+    let rows = nodes(&s.idle());
+    let magnitude =
+        labelled(&rows, egui::Role::Button, "Magnitude").expect("the Magnitude quantity button");
+    s.click(magnitude.center());
+    let rows = nodes(&s.idle());
+    assert!(labelled(&rows, egui::Role::CheckBox, "Auto-fit color range").is_some());
+    assert!(has_label(&rows, "Magnitude range:"));
+    let palette = labelled(&rows, egui::Role::Button, "Viridis").expect("the Viridis palette");
+    assert!(
+        painted_texts(&hover(&mut s, palette.center()))
+            .iter()
+            .any(|text| text.contains("Color map for field magnitude"))
+    );
+}
+
+#[test]
 fn direction_quantity_is_disabled_in_3d_and_enabled_in_2d() {
     let mut s = Sidebar::new();
     let out = open_coloring(&mut s);
@@ -855,8 +981,8 @@ fn reset_coloring_restores_quantity_scale_and_auto_fit() {
 
     let out = s.idle();
     let rows = nodes(&out);
-    let auto_fit =
-        labelled(&rows, egui::Role::CheckBox, "Auto-fit color range").expect("auto-fit checkbox");
+    let auto_fit = labelled(&rows, egui::Role::CheckBox, "Auto-fit X component range")
+        .expect("auto-fit checkbox for the selected component");
     s.click(auto_fit.center());
     s.idle();
     assert!(!s.state.auto_fit);
