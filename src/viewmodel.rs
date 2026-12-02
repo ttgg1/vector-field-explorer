@@ -167,6 +167,7 @@ pub(crate) const SOURCE_STREAMLINE_SEED_LIMIT: usize = 32;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SourceTraceKind {
     Electric,
+    FiniteLineElectric,
     Magnetic,
 }
 
@@ -4148,7 +4149,7 @@ impl State {
         use crate::source_scene::{SourceDisplay, SourceKindTag, scene_error_message};
         if self.sources.display == SourceDisplay::Both {
             return Err(
-                "Both displays two fields. Select Electric point charges or Magnetic straight wires to trace one field."
+                "Both displays two fields. Select Electric to trace softened point or finite line charges, or Magnetic to trace straight wires."
                     .into(),
             );
         }
@@ -4167,6 +4168,7 @@ impl State {
         }
         let magnetic = self.sources.display == SourceDisplay::Magnetic;
         let mut source_count = 0;
+        let mut finite_line = false;
         let mut absolute_strength = 0.0;
         for source in self.sources.enabled_sources() {
             let kind = SourceKindTag::of(&source.kind);
@@ -4180,21 +4182,34 @@ impl State {
                         kind.label()
                     ));
                 }
-            } else if let crate::sources::SourceKind::PointCharge { charge } = source.kind {
-                source_count += 1;
-                absolute_strength += charge.abs();
-            } else if kind.family() == FieldFamily::Electric {
-                return Err(format!(
-                    "{} is enabled. Only electric point charges can be traced.",
-                    kind.label()
-                ));
+            } else {
+                match source.kind {
+                    crate::sources::SourceKind::PointCharge { charge } if !finite_line => {
+                        source_count += 1;
+                        absolute_strength += charge.abs();
+                    }
+                    crate::sources::SourceKind::FiniteLineCharge { charge, .. }
+                        if source_count == 0 || finite_line =>
+                    {
+                        finite_line = true;
+                        source_count += 1;
+                        absolute_strength += charge.abs();
+                    }
+                    kind if kind.family() == FieldFamily::Electric => {
+                        return Err(format!(
+                            "{} is enabled. Trace electric point charges or softened finite line charges of one kind at a time.",
+                            SourceKindTag::of(&kind).label()
+                        ));
+                    }
+                    _ => {}
+                }
             }
         }
         if source_count == 0 {
             return Err(if magnetic {
                 "Add or enable a straight wire.".into()
             } else {
-                "Add or enable a point charge.".into()
+                "Add or enable a point charge or finite line charge.".into()
             });
         }
         // Sum the individual peak magnitudes to bound the field everywhere,
@@ -4202,17 +4217,25 @@ impl State {
         let peak = if magnetic {
             absolute_strength / self.sources.softening
         } else {
-            absolute_strength * (2.0 / (3.0 * 3.0_f64.sqrt())) / self.sources.softening.powi(2)
+            absolute_strength
+                * if finite_line {
+                    1.0
+                } else {
+                    2.0 / (3.0 * 3.0_f64.sqrt())
+                }
+                / self.sources.softening.powi(2)
         };
         if peak > f64::from(f32::MAX) {
             if !magnetic {
-                let noun = if source_count == 1 {
-                    "charge"
+                let noun = if finite_line {
+                    "finite line charges"
+                } else if source_count == 1 {
+                    "point charge"
                 } else {
-                    "charges"
+                    "point charges"
                 };
                 return Err(format!(
-                    "The conservative field bound exceeds the streamline numeric range for {source_count} enabled point {noun}, total absolute charge {absolute_strength:e}, and softening {}. Reduce charge strengths or increase softening.",
+                    "The conservative field bound exceeds the streamline numeric range for {source_count} enabled {noun}, total absolute charge {absolute_strength:e}, and softening {}. Reduce charge strengths or increase softening.",
                     self.sources.softening
                 ));
             }
@@ -4226,13 +4249,15 @@ impl State {
         let zero_rounding_threshold = smallest_component * 0.5;
         if absolute_strength == 0.0 || peak <= zero_rounding_threshold {
             if !magnetic {
-                let noun = if source_count == 1 {
-                    "charge"
+                let noun = if finite_line {
+                    "finite line charges"
+                } else if source_count == 1 {
+                    "point charge"
                 } else {
-                    "charges"
+                    "point charges"
                 };
                 return Err(format!(
-                    "The conservative field bound is below the f32 subnormal rounding threshold for {source_count} enabled point {noun}, total absolute charge {absolute_strength:e}, and softening {}. Increase charge strengths or decrease softening.",
+                    "The conservative field bound is below the f32 subnormal rounding threshold for {source_count} enabled {noun}, total absolute charge {absolute_strength:e}, and softening {}. Increase charge strengths or decrease softening.",
                     self.sources.softening
                 ));
             }
@@ -4244,6 +4269,8 @@ impl State {
         }
         Ok(if magnetic {
             SourceTraceKind::Magnetic
+        } else if finite_line {
+            SourceTraceKind::FiniteLineElectric
         } else {
             SourceTraceKind::Electric
         })
@@ -4259,6 +4286,13 @@ impl State {
                     super::flow::PointChargeFlow(&self.sources),
                     self.plane_frame(),
                 ),
+                Ok(SourceTraceKind::FiniteLineElectric) => {
+                    super::flow::FiniteLineFlow::new(&self.sources)
+                        .map(|flow| {
+                            SceneFlow::FiniteLineSources(Box::new(flow), self.plane_frame())
+                        })
+                        .unwrap_or(SceneFlow::Unavailable)
+                }
                 Ok(SourceTraceKind::Magnetic) => SceneFlow::MagneticSources(
                     super::flow::StraightWireFlow(&self.sources),
                     self.plane_frame(),

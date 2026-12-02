@@ -352,7 +352,7 @@ fn sources_panel_adds_removes_and_resets_through_real_widgets() {
         ));
         assert!(has(
             &painted,
-            "Streamlines unavailable: Both displays two fields. Select Electric point charges or Magnetic straight wires to trace one field."
+            "Streamlines unavailable: Both displays two fields. Select Electric to trace softened point or finite line charges, or Magnetic to trace straight wires."
         ));
         let add = find(&painted, "Add").unwrap().rect.center();
         click_sources(&ctx, width, add, &mut state, &mut panel, compact);
@@ -1996,7 +1996,147 @@ fn magnetic_wire_sources_panel_reports_available_streamlines() {
         "the panel names the available Magnetic wire flow: {:?}",
         painted.iter().map(|node| &node.label).collect::<Vec<_>>()
     );
+    let started = std::time::Instant::now();
     assert!(!state.snapshot().lines.is_empty());
+    assert!(started.elapsed() < std::time::Duration::from_secs(2));
+}
+
+#[test]
+fn finite_line_sources_panel_reports_bounded_electric_streamlines() {
+    let ctx = context();
+    let mut state = State::new(true);
+    state.set_field_mode(FieldMode::Sources);
+    let mut scene = state.sources.clone();
+    scene.display = SourceDisplay::Electric;
+    scene.softening = 1.0;
+    let mut line = SourceKindTag::FiniteLineCharge.default_source();
+    line.kind = SourceKind::FiniteLineCharge {
+        charge: 1.0,
+        length: 2.0,
+    };
+    scene.add(line).unwrap();
+    state.set_source_scene(scene);
+    state.set_streamlines(true);
+
+    let output = paint_panel(
+        &ctx,
+        1200.0,
+        &mut state,
+        &mut SourcesPanelState::default(),
+        false,
+        3,
+    );
+    assert!(nodes(&output).iter().any(|node| {
+        node.label.contains("adaptive finite-line evaluation")
+            && node.label.contains("2,048 work units per query")
+            && node.label.contains("2,000,000 work units per snapshot")
+            && node.label.contains(
+                "The query reaching that budget may overshoot by up to 2,048 units, then tracing stops",
+            )
+            && node.label.contains("65,536 queries")
+            && node.label.contains(
+                "accuracy-not-met samples are hidden unless inaccurate results are enabled",
+            )
+            && node.label.contains("Unavailable samples always stop")
+    }));
+    let started = std::time::Instant::now();
+    assert!(!state.snapshot().lines.is_empty());
+    assert!(started.elapsed() < std::time::Duration::from_secs(2));
+}
+
+#[test]
+fn finite_line_rotated_plane_streamline_projects_the_traced_tangent() {
+    use vector_field_explorer::plane::PlaneAxis;
+
+    let ctx = context();
+    let mut state = State::new(true);
+    state.set_field_mode(FieldMode::Sources);
+    state.set_plane_enabled(true);
+    state.set_plane_axis(PlaneAxis::X);
+    state.set_mode(false);
+    let frame = state.plane_frame().unwrap();
+
+    let mut scene = state.sources.clone();
+    scene.display = SourceDisplay::Electric;
+    scene.softening = 1.0;
+    let mut line = SourceKindTag::FiniteLineCharge.default_source();
+    line.center = frame.to_world(glam::Vec3::new(1.0, 0.0, 0.0)).as_dvec3();
+    line.axis = frame.normal.as_dvec3();
+    line.kind = SourceKind::FiniteLineCharge {
+        charge: 1.0,
+        length: 2.0,
+    };
+    scene.add(line).unwrap();
+    state.set_source_scene(scene);
+    state.set_streamlines(true);
+    let seed = glam::Vec3::ZERO;
+    state.apply_generated_seeds(&[seed]).unwrap();
+
+    let output = paint_panel(
+        &ctx,
+        1200.0,
+        &mut state,
+        &mut SourcesPanelState::default(),
+        false,
+        3,
+    );
+    assert!(
+        nodes(&output)
+            .iter()
+            .any(|node| { node.label.contains("adaptive finite-line evaluation") })
+    );
+
+    let snapshot = state.snapshot();
+    let segment = snapshot
+        .lines
+        .iter()
+        .find(|line| {
+            glam::Vec3::from_slice(&line.a) == seed || glam::Vec3::from_slice(&line.b) == seed
+        })
+        .expect("the Sources panel traces the explicit seed through the rotated plane");
+    let tangent = if glam::Vec3::from_slice(&segment.a) == seed {
+        glam::Vec3::from_slice(&segment.b) - seed
+    } else {
+        seed - glam::Vec3::from_slice(&segment.a)
+    };
+    assert!(
+        tangent.normalize().dot(-glam::Vec3::X) > 0.999,
+        "the traced local tangent follows the projected positive-line field: {tangent:?}"
+    );
+}
+
+#[test]
+fn mixed_point_and_finite_line_streamlines_are_refused_in_sources_panel() {
+    let ctx = context();
+    let mut state = State::new(true);
+    state.set_field_mode(FieldMode::Sources);
+    let mut scene = state.sources.clone();
+    scene.display = SourceDisplay::Electric;
+    scene.softening = 1.0;
+    let mut line = SourceKindTag::FiniteLineCharge.default_source();
+    line.kind = SourceKind::FiniteLineCharge {
+        charge: 1.0,
+        length: 2.0,
+    };
+    scene.add(line).unwrap();
+    scene
+        .add(SourceKindTag::PointCharge.default_source())
+        .unwrap();
+    state.set_source_scene(scene);
+    state.set_streamlines(true);
+
+    let output = paint_panel(
+        &ctx,
+        1200.0,
+        &mut state,
+        &mut SourcesPanelState::default(),
+        false,
+        3,
+    );
+    assert!(nodes(&output).iter().any(|node| {
+        node.label.contains("Streamlines unavailable") && node.label.contains("one kind at a time")
+    }));
+    assert!(state.snapshot().lines.is_empty());
 }
 
 #[test]

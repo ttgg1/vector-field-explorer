@@ -97,8 +97,422 @@ fn sources_magnetic_wire_streamlines_follow_the_selected_wire_and_current_sign()
     assert!(tangent.normalize().dot(-Vec3::Y) > 0.999);
 
     scene.display = SourceDisplay::Both;
-    state.set_source_scene(scene);
+    state.set_source_scene(scene.clone());
     assert!(state.scene_flow().eval(seed, 0.0).is_none());
+}
+
+#[test]
+fn sources_finite_line_electric_streamlines_follow_committed_sources() {
+    use vector_field_explorer::source_scene::{FieldMode, SourceDisplay, SourceKindTag};
+    use vector_field_explorer::sources::SourceKind;
+
+    let mut state = State::new(true);
+    state.set_formula("0, 0, -1".into());
+    state.set_field_mode(FieldMode::Sources);
+    let mut scene = state.sources.clone();
+    scene.display = SourceDisplay::Electric;
+    scene.softening = 1.0;
+    let mut line = SourceKindTag::FiniteLineCharge.default_source();
+    line.kind = SourceKind::FiniteLineCharge {
+        charge: 1.0,
+        length: 2.0,
+    };
+    scene.add(line).unwrap();
+    state.set_source_scene(scene.clone());
+    state.set_streamlines(true);
+    let seed = Vec3::new(1.0, 0.0, 0.0);
+    state.apply_generated_seeds(&[seed]).unwrap();
+
+    let flow = state.scene_flow();
+    let value = flow
+        .eval(seed, 17.0)
+        .expect("finite-line Electric flow is available");
+    assert!(
+        value.x > 0.0,
+        "the field points away from a positive line: {value:?}"
+    );
+    assert!(value.y.abs() < 1e-6 && value.z.abs() < 1e-6);
+    assert_eq!(
+        flow.eval(seed, -9.0),
+        Some(value),
+        "the source field is static"
+    );
+
+    let snapshot = state.snapshot();
+    let segment = snapshot
+        .lines
+        .iter()
+        .find(|line| Vec3::from_slice(&line.a) == seed || Vec3::from_slice(&line.b) == seed)
+        .expect("the explicit finite-line seed produces a visible path");
+    let tangent = if Vec3::from_slice(&segment.a) == seed {
+        Vec3::from_slice(&segment.b) - seed
+    } else {
+        seed - Vec3::from_slice(&segment.a)
+    };
+    assert!(tangent.normalize().dot(value.normalize()) > 0.999);
+}
+
+#[test]
+fn finite_line_flow_matches_the_public_sources_evaluator_off_axis() {
+    use vector_field_explorer::source_scene::{FieldMode, SourceDisplay, SourceKindTag};
+    use vector_field_explorer::sources::SourceKind;
+    use vector_field_explorer::sources::{
+        EvalOptions, Evaluator, FamilyResult, SourceSet, WorkLimits,
+    };
+
+    let mut state = State::new(true);
+    state.set_field_mode(FieldMode::Sources);
+    let mut scene = state.sources.clone();
+    scene.display = SourceDisplay::Electric;
+    scene.softening = 0.4;
+    let mut line = SourceKindTag::FiniteLineCharge.default_source();
+    line.center = glam::DVec3::new(0.2, -0.3, 0.1);
+    line.axis = glam::DVec3::new(0.0, 0.0, 1.0);
+    line.kind = SourceKind::FiniteLineCharge {
+        charge: 1.7,
+        length: 1.6,
+    };
+    scene.add(line).unwrap();
+    state.set_source_scene(scene.clone());
+
+    let point = Vec3::new(1.1, 0.4, 0.7);
+    let actual = state.scene_flow().eval(point, 19.0).unwrap();
+    let sources: Vec<_> = scene.enabled_sources().copied().collect();
+    let limits = WorkLimits {
+        work_per_family: 2_048,
+        cells_per_family: 2_048,
+        max_queries: 65_536,
+        ..WorkLimits::default()
+    };
+    let set = SourceSet::new(&sources, &limits, &|| false).unwrap();
+    let options = EvalOptions {
+        softening: scene.softening,
+        limits,
+        ..EvalOptions::default()
+    };
+    let mut evaluator = Evaluator::new(&set, options, &|| false).unwrap();
+    let expected = match evaluator.evaluate(point.as_dvec3(), &|| false).electric {
+        FamilyResult::TargetMet(estimate) => estimate.value.as_vec3(),
+        other => panic!("expected a target-met evaluator result, got {other:?}"),
+    };
+    assert!((actual - expected).length() < 1e-6);
+    assert_eq!(state.scene_flow().eval(point, -23.0), Some(actual));
+}
+
+#[test]
+fn finite_line_flow_reverses_sign_sums_sources_and_ignores_disabled_entries() {
+    use vector_field_explorer::source_scene::{FieldMode, SourceDisplay, SourceKindTag};
+    use vector_field_explorer::sources::SourceKind;
+
+    let mut state = State::new(true);
+    state.set_field_mode(FieldMode::Sources);
+    let mut scene = state.sources.clone();
+    scene.display = SourceDisplay::Electric;
+    scene.softening = 1.0;
+    let mut first = SourceKindTag::FiniteLineCharge.default_source();
+    first.kind = SourceKind::FiniteLineCharge {
+        charge: 1.0,
+        length: 2.0,
+    };
+    scene.add(first).unwrap();
+    let mut disabled_point = SourceKindTag::PointCharge.default_source();
+    disabled_point.kind = SourceKind::PointCharge { charge: 900.0 };
+    scene.add(disabled_point).unwrap();
+    scene.set_enabled(1, false);
+    state.set_source_scene(scene.clone());
+    let point = Vec3::new(1.0, 0.2, 0.1);
+    let single = state.scene_flow().eval(point, 0.0).unwrap();
+
+    let mut second = first;
+    second.center = glam::DVec3::new(-1.0, 0.4, 0.2);
+    second.kind = SourceKind::FiniteLineCharge {
+        charge: 2.0,
+        length: 1.3,
+    };
+    scene.add(second).unwrap();
+    state.set_source_scene(scene.clone());
+    let sum = state.scene_flow().eval(point, 0.0).unwrap();
+    assert!(
+        (sum - single).length() > 0.1,
+        "the second enabled line contributes"
+    );
+
+    scene.entries[0].source.kind = SourceKind::FiniteLineCharge {
+        charge: -1.0,
+        length: 2.0,
+    };
+    scene.entries[2].source.kind = SourceKind::FiniteLineCharge {
+        charge: -2.0,
+        length: 1.3,
+    };
+    state.set_source_scene(scene);
+    let reversed = state.scene_flow().eval(point, 7.0).unwrap();
+    assert!((reversed + sum).length() < 1e-5);
+}
+
+#[test]
+fn finite_line_flow_projects_world_field_onto_rotated_plane() {
+    use vector_field_explorer::source_scene::{FieldMode, SourceDisplay, SourceKindTag};
+    use vector_field_explorer::sources::SourceKind;
+
+    let mut state = State::new(true);
+    state.set_field_mode(FieldMode::Sources);
+    state.set_plane_enabled(true);
+    state.set_plane_axis(PlaneAxis::X);
+    state.set_mode(false);
+    let frame = state.plane_frame().unwrap();
+    let mut source = SourceKindTag::FiniteLineCharge.default_source();
+    source.center = frame.to_world(Vec3::new(1.0, 0.0, 0.0)).as_dvec3();
+    source.axis = glam::DVec3::Y;
+    source.kind = SourceKind::FiniteLineCharge {
+        charge: 1.0,
+        length: 2.0,
+    };
+    let mut scene = state.sources.clone();
+    scene.display = SourceDisplay::Electric;
+    scene.softening = 1.0;
+    scene.add(source).unwrap();
+    state.set_source_scene(scene.clone());
+
+    let local = Vec3::ZERO;
+    let projected = state.scene_flow().eval(local, 12.0).unwrap();
+    let world_point = frame.to_world(local);
+    let mut world_state = State::new(true);
+    world_state.set_field_mode(FieldMode::Sources);
+    world_state.set_source_scene(scene);
+    let world_value = world_state.scene_flow().eval(world_point, 12.0).unwrap();
+    assert!((projected - frame.project(world_value)).length() < 1e-6);
+    assert!(projected.z.abs() < 1e-6);
+    assert!(state.scene_flow().zero_velocity_is_stationary());
+}
+
+#[test]
+fn finite_line_flow_refuses_empty_mixed_invalid_and_non_electric_scenes() {
+    use vector_field_explorer::source_scene::{FieldMode, SourceDisplay, SourceKindTag};
+    use vector_field_explorer::sources::SourceKind;
+
+    let make_scene = |display| {
+        let mut state = State::new(true);
+        state.set_field_mode(FieldMode::Sources);
+        let mut scene = state.sources.clone();
+        scene.display = display;
+        scene.softening = 1.0;
+        let mut line = SourceKindTag::FiniteLineCharge.default_source();
+        line.kind = SourceKind::FiniteLineCharge {
+            charge: 1.0,
+            length: 2.0,
+        };
+        scene.add(line).unwrap();
+        state.set_source_scene(scene);
+        state
+    };
+
+    let point = Vec3::new(1.0, 0.1, 0.2);
+    for display in [SourceDisplay::Magnetic, SourceDisplay::Both] {
+        let state = make_scene(display);
+        assert!(state.scene_flow().eval(point, 0.0).is_none());
+    }
+
+    let mut empty = State::new(true);
+    empty.set_field_mode(FieldMode::Sources);
+    empty.sources.display = SourceDisplay::Electric;
+    assert!(empty.scene_flow().eval(point, 0.0).is_none());
+
+    let mut mixed = make_scene(SourceDisplay::Electric);
+    let mut point_charge = SourceKindTag::PointCharge.default_source();
+    point_charge.kind = SourceKind::PointCharge { charge: 1.0 };
+    mixed.sources.add(point_charge).unwrap();
+    assert!(mixed.scene_flow().eval(point, 0.0).is_none());
+
+    let mut invalid = make_scene(SourceDisplay::Electric);
+    invalid.sources.softening = f64::NAN;
+    assert!(invalid.scene_flow().eval(point, 0.0).is_none());
+}
+
+#[test]
+fn finite_line_accuracy_not_met_requires_the_scene_opt_in() {
+    use vector_field_explorer::source_scene::{FieldMode, SourceDisplay, SourceKindTag};
+    use vector_field_explorer::sources::SourceKind;
+
+    for (allow_inaccurate, expected) in [(false, None), (true, Some(Vec3::ZERO))] {
+        let mut state = State::new(true);
+        state.set_field_mode(FieldMode::Sources);
+        let mut scene = state.sources.clone();
+        scene.display = SourceDisplay::Electric;
+        scene.softening = 1.0;
+        scene.allow_inaccurate = allow_inaccurate;
+        for charge in [1.0e20, -1.0e20] {
+            let mut line = SourceKindTag::FiniteLineCharge.default_source();
+            line.kind = SourceKind::FiniteLineCharge {
+                charge,
+                length: 2.0,
+            };
+            scene.add(line).unwrap();
+        }
+        state.set_source_scene(scene);
+
+        assert_eq!(
+            state.scene_flow().eval(Vec3::new(0.5, 0.0, 0.3), 0.0),
+            expected,
+            "a complete roundoff-limited estimate follows allow_inaccurate={allow_inaccurate}"
+        );
+    }
+}
+
+#[test]
+fn finite_line_work_and_query_budgets_stop_unavailable_samples() {
+    use vector_field_explorer::source_scene::{FieldMode, SourceDisplay, SourceKindTag};
+    use vector_field_explorer::sources::SourceKind;
+
+    let mut state = State::new(true);
+    state.set_field_mode(FieldMode::Sources);
+    let mut scene = state.sources.clone();
+    scene.display = SourceDisplay::Electric;
+    scene.softening = 0.01;
+    let mut line = SourceKindTag::FiniteLineCharge.default_source();
+    line.kind = SourceKind::FiniteLineCharge {
+        charge: 1.0,
+        length: 2.0,
+    };
+    scene.add(line).unwrap();
+    state.set_source_scene(scene);
+    assert!(
+        state
+            .scene_flow()
+            .eval(Vec3::new(0.01, 0.0, 0.0), 0.0)
+            .is_none(),
+        "a WorkLimit result does not publish an unavailable field value"
+    );
+
+    let mut state = State::new(true);
+    state.set_field_mode(FieldMode::Sources);
+    let mut scene = state.sources.clone();
+    scene.display = SourceDisplay::Electric;
+    scene.softening = 1.0;
+    let mut line = SourceKindTag::FiniteLineCharge.default_source();
+    line.kind = SourceKind::FiniteLineCharge {
+        charge: 1.0,
+        length: 2.0,
+    };
+    scene.add(line).unwrap();
+    state.set_source_scene(scene);
+    let flow = state.scene_flow();
+    // On the source axis the evaluator uses its analytic path (one work unit),
+    // so the independent query-count ceiling is reached first.
+    let point = Vec3::ZERO;
+    for query in 0..65_536 {
+        assert!(
+            flow.eval(point, 0.0).is_some(),
+            "query {query} remains within the cap"
+        );
+    }
+    assert!(
+        flow.eval(point, 0.0).is_none(),
+        "the next query exceeds the evaluator cap"
+    );
+}
+
+#[test]
+fn finite_line_total_work_budget_is_shared_by_the_snapshot_flow() {
+    use vector_field_explorer::source_scene::{FieldMode, SourceDisplay, SourceKindTag};
+    use vector_field_explorer::sources::{
+        EvalOptions, Evaluator, FamilyResult, SourceKind, SourceSet, WorkLimits,
+    };
+
+    let mut state = State::new(true);
+    state.set_field_mode(FieldMode::Sources);
+    let mut scene = state.sources.clone();
+    scene.display = SourceDisplay::Electric;
+    scene.softening = 1.0;
+    scene.allow_inaccurate = true;
+    for charge in [1.0e20, -1.0e20] {
+        let mut line = SourceKindTag::FiniteLineCharge.default_source();
+        line.kind = SourceKind::FiniteLineCharge {
+            charge,
+            length: 2.0,
+        };
+        scene.add(line).unwrap();
+    }
+    state.set_source_scene(scene);
+
+    let sources: Vec<_> = state.sources.enabled_sources().copied().collect();
+    let limits = WorkLimits {
+        work_per_family: 2_048,
+        cells_per_family: 2_048,
+        max_queries: 65_536,
+        ..WorkLimits::default()
+    };
+    let set = SourceSet::new(&sources, &limits, &|| false).unwrap();
+    let mut evaluator = Evaluator::new(
+        &set,
+        EvalOptions {
+            softening: 1.0,
+            limits,
+            ..EvalOptions::default()
+        },
+        &|| false,
+    )
+    .unwrap();
+    let work_per_query = match evaluator
+        .evaluate(glam::DVec3::new(0.5, 0.0, 0.3), &|| false)
+        .electric
+    {
+        FamilyResult::TargetMet(estimate) | FamilyResult::AccuracyNotMet(estimate, _) => {
+            estimate.diagnostics.work_units
+        }
+        result => panic!("expected a finite evaluator estimate, got {result:?}"),
+    };
+    let expected_queries = (2_000_000_u64.div_ceil(work_per_query)) as usize;
+
+    let flow = state.scene_flow();
+    let point = Vec3::new(0.5, 0.0, 0.3);
+    let started = std::time::Instant::now();
+    let accepted = (0..1_200)
+        .take_while(|_| flow.eval(point, 0.0).is_some())
+        .count();
+    assert_eq!(
+        accepted, expected_queries,
+        "one bounded query may overshoot 2M"
+    );
+    assert!(started.elapsed() < std::time::Duration::from_secs(2));
+}
+
+#[test]
+fn finite_line_work_limit_results_consume_the_snapshot_work_budget() {
+    use vector_field_explorer::source_scene::{FieldMode, SourceDisplay, SourceKindTag};
+    use vector_field_explorer::sources::SourceKind;
+
+    let make_state = || {
+        let mut state = State::new(true);
+        state.set_field_mode(FieldMode::Sources);
+        let mut scene = state.sources.clone();
+        scene.display = SourceDisplay::Electric;
+        scene.softening = 0.01;
+        let mut line = SourceKindTag::FiniteLineCharge.default_source();
+        line.kind = SourceKind::FiniteLineCharge {
+            charge: 1.0,
+            length: 2.0,
+        };
+        scene.add(line).unwrap();
+        state.set_source_scene(scene);
+        state
+    };
+
+    let hard_point = Vec3::new(0.01, 0.0, 0.0);
+    let easy_point = Vec3::new(1.0, 0.0, 0.0);
+    let fresh = make_state();
+    assert!(fresh.scene_flow().eval(easy_point, 0.0).is_some());
+
+    let state = make_state();
+    let flow = state.scene_flow();
+    let unavailable_queries = 2_000_000_u64.div_ceil(2_048) as usize;
+    for _ in 0..unavailable_queries {
+        assert!(flow.eval(hard_point, 0.0).is_none());
+    }
+    assert!(
+        flow.eval(easy_point, 0.0).is_none(),
+        "unavailable WorkLimit queries are charged conservatively"
+    );
 }
 
 #[test]

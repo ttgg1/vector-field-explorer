@@ -780,6 +780,9 @@ pub(crate) fn show_streamline_status(ui: &mut egui::Ui, state: &State) -> bool {
                 crate::viewmodel::SourceTraceKind::Electric => {
                     "Electric streamlines follow the static softened point-charge field"
                 }
+                crate::viewmodel::SourceTraceKind::FiniteLineElectric => {
+                    "Electric streamlines use adaptive finite-line evaluation (2,048 work units per query; 2,000,000 work units per snapshot. The query reaching that budget may overshoot by up to 2,048 units, then tracing stops. Maximum 65,536 queries); accuracy-not-met samples are hidden unless inaccurate results are enabled. Unavailable samples always stop paths"
+                }
                 crate::viewmodel::SourceTraceKind::Magnetic => {
                     "Magnetic streamlines follow the static softened infinite straight-wire field"
                 }
