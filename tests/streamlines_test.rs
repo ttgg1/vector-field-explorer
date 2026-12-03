@@ -5,7 +5,10 @@
 //! body is unchanged; only the imports moved from `super::*` / `crate::` to
 //! `vector_field_explorer::`.
 
+use crate::support;
+use eframe::egui;
 use glam::{UVec3, Vec2, Vec3};
+use vector_field_explorer::VfApp;
 use vector_field_explorer::camera::{OrbitCamera, ViewCamera};
 use vector_field_explorer::color_mapping::{ColorQuantity, ColorSample, ColorStats};
 use vector_field_explorer::domain::Domain;
@@ -17,6 +20,112 @@ use vector_field_explorer::streamlines::{
     seed_grid, trace, trace_at,
 };
 use vector_field_explorer::viewmodel::State;
+
+fn app_output(
+    ctx: &egui::Context,
+    app: &mut VfApp,
+    size: egui::Vec2,
+    events: Vec<egui::Event>,
+) -> egui::FullOutput {
+    let mut native = eframe::Frame::_new_kittest();
+    let mut output = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+            events,
+            ..Default::default()
+        },
+        |ui| eframe::App::ui(app, ui, &mut native),
+    );
+    output.textures_delta.clear();
+    output
+}
+
+fn click_app_checkbox(ctx: &egui::Context, app: &mut VfApp, label: &str) {
+    let size = egui::vec2(1280.0, 1000.0);
+    let mut output = app_output(ctx, app, size, Vec::new());
+    let mut bounds = checkbox_bounds(&output, label)
+        .unwrap_or_else(|| panic!("checkbox {label:?} is visible in the Controls panel"));
+    for _ in 0..12 {
+        if bounds.min.y >= 120.0 && bounds.max.y <= size.y - 120.0 {
+            break;
+        }
+        let scroll = egui::pos2(100.0, size.y - 100.0);
+        output = app_output(
+            ctx,
+            app,
+            size,
+            vec![
+                egui::Event::PointerMoved(scroll),
+                egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: egui::vec2(0.0, -240.0),
+                    phase: egui::TouchPhase::Move,
+                    source: egui::MouseWheelSource::Wheel,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        bounds = checkbox_bounds(&output, label)
+            .unwrap_or_else(|| panic!("checkbox {label:?} remains in the Controls panel"));
+    }
+    let position = bounds.center();
+    for pressed in [true, false] {
+        let _ = app_output(
+            ctx,
+            app,
+            size,
+            vec![
+                egui::Event::PointerMoved(position),
+                egui::Event::PointerButton {
+                    pos: position,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+    }
+}
+
+fn checkbox_bounds(output: &egui::FullOutput, label: &str) -> Option<egui::Rect> {
+    output
+        .platform_output
+        .accesskit_update
+        .as_ref()?
+        .nodes
+        .iter()
+        .find_map(|(_, node)| {
+            (node.role() == egui::Role::CheckBox && node.label() == Some(label))
+                .then(|| node.bounds())
+                .flatten()
+                .map(|bounds| {
+                    egui::Rect::from_min_max(
+                        egui::pos2(bounds.x0 as f32, bounds.y0 as f32),
+                        egui::pos2(bounds.x1 as f32, bounds.y1 as f32),
+                    )
+                })
+        })
+}
+
+fn app_idle(ctx: &egui::Context, app: &mut VfApp, frames: usize) -> egui::FullOutput {
+    let size = egui::vec2(1280.0, 1000.0);
+    let mut output = egui::FullOutput::default();
+    for _ in 0..frames {
+        output = app_output(ctx, app, size, Vec::new());
+    }
+    output
+}
+
+fn painted_texts(output: &egui::FullOutput) -> Vec<String> {
+    output
+        .shapes
+        .iter()
+        .filter_map(|clipped| match &clipped.shape {
+            egui::Shape::Text(shape) => Some(shape.galley.text().to_owned()),
+            _ => None,
+        })
+        .collect()
+}
 
 /// Inclusive axis-aligned containment (Domain has no `contains` method).
 fn inside(d: &Domain, p: Vec3) -> bool {
@@ -197,6 +306,345 @@ fn finite_line_flow_matches_the_public_sources_evaluator_off_axis() {
     };
     assert!((actual - expected).length() < 1e-6);
     assert_eq!(state.scene_flow().eval(point, -23.0), Some(actual));
+}
+
+#[test]
+fn mixed_sphere_sources_remain_unavailable_in_normal_app_ui() {
+    use vector_field_explorer::source_scene::{FieldMode, SourceDisplay, SourceKindTag};
+    use vector_field_explorer::sources::SourceKind;
+
+    let ctx = support::context();
+    ctx.enable_accesskit();
+    ctx.all_styles_mut(|style| style.animation_time = 0.0);
+    let mut app = VfApp::new();
+    app.layout.help_visible = false;
+    app.layout.sources_expanded = true;
+    app.layout.controls_expanded = true;
+    app.state.set_mode(true);
+    app.state.set_field_mode(FieldMode::Sources);
+    app.state.set_formula("0, 0, -1".into());
+    let mut scene = app.state.sources.clone();
+    scene.display = SourceDisplay::Electric;
+    scene.softening = 1.0;
+    let mut sphere = SourceKindTag::SolidSphere.default_source();
+    sphere.kind = SourceKind::SolidSphere {
+        charge: 1.0,
+        radius: 1.0,
+    };
+    scene.add(sphere).unwrap();
+    scene
+        .add(SourceKindTag::PointCharge.default_source())
+        .unwrap();
+    app.state.set_source_scene(scene.clone());
+    app.state
+        .apply_generated_seeds(&[Vec3::X])
+        .expect("a sphere streamline seed is valid");
+    // Keep the feature enabled as if the user switched to this source scene
+    // after turning tracing on. The app must either trace it or show its exact
+    // Sources-panel refusal; today it refuses the sphere and paints no path.
+    app.state.set_streamlines(true);
+    let output = app_idle(&ctx, &mut app, 3);
+    let labels = painted_texts(&output).join("\n");
+    assert!(
+        labels.contains("Streamlines unavailable"),
+        "normal Sources panel reports mixed-source unavailability: {labels}"
+    );
+    assert_eq!(app.state.field_mode, FieldMode::Sources);
+    assert_eq!(
+        app.state.sources, scene,
+        "the committed sphere source is preserved"
+    );
+    assert_eq!(app.state.formula, "0, 0, -1", "Formula remains dormant");
+    assert!(
+        app.state.snapshot().lines.is_empty(),
+        "mixed source families remain unavailable in the normal app"
+    );
+}
+
+#[test]
+fn solid_sphere_streamlines_can_be_enabled_from_normal_controls_ui() {
+    use vector_field_explorer::source_scene::{FieldMode, SourceDisplay, SourceKindTag};
+    use vector_field_explorer::sources::SourceKind;
+
+    let ctx = support::context();
+    ctx.enable_accesskit();
+    ctx.all_styles_mut(|style| style.animation_time = 0.0);
+    let mut app = VfApp::new();
+    app.layout.help_visible = false;
+    app.layout.sources_expanded = true;
+    app.layout.controls_expanded = true;
+    app.state.set_mode(true);
+    app.state.set_field_mode(FieldMode::Sources);
+    app.state.set_formula("0, 0, -1".into());
+    let mut scene = app.state.sources.clone();
+    scene.display = SourceDisplay::Electric;
+    scene.softening = 1.0;
+    let mut sphere = SourceKindTag::SolidSphere.default_source();
+    sphere.kind = SourceKind::SolidSphere {
+        charge: 1.0,
+        radius: 1.0,
+    };
+    scene.add(sphere).unwrap();
+    app.state.set_source_scene(scene.clone());
+    app.state
+        .apply_generated_seeds(&[Vec3::X])
+        .expect("a sphere streamline seed is valid");
+
+    let before = app_idle(&ctx, &mut app, 3);
+    let checkbox_disabled = before
+        .platform_output
+        .accesskit_update
+        .as_ref()
+        .and_then(|update| {
+            update.nodes.iter().find_map(|(_, node)| {
+                (node.role() == egui::Role::CheckBox && node.label() == Some("Streamlines"))
+                    .then(|| node.is_disabled())
+            })
+        })
+        .expect("normal Controls panel exposes Streamlines");
+    assert!(
+        !checkbox_disabled,
+        "valid homogeneous solid spheres enable the normal Controls checkbox"
+    );
+    click_app_checkbox(&ctx, &mut app, "Streamlines");
+    let after = app_idle(&ctx, &mut app, 3);
+    assert!(app.state.streamlines, "the checkbox enables streamlines");
+    assert_eq!(
+        app.state.sources, scene,
+        "the committed sphere source is preserved"
+    );
+    assert_eq!(app.state.formula, "0, 0, -1", "Formula remains dormant");
+    assert!(
+        !app.state.snapshot().lines.is_empty(),
+        "the normal app traces the active sphere scene"
+    );
+    assert!(
+        painted_texts(&after)
+            .iter()
+            .any(|text| text.contains("adaptive solid-sphere evaluation")),
+        "the normal Sources panel explains its bounded evaluator"
+    );
+}
+
+#[test]
+fn solid_sphere_flow_matches_public_evaluator_and_ignores_dormant_formula() {
+    use vector_field_explorer::source_scene::{FieldMode, SourceDisplay, SourceKindTag};
+    use vector_field_explorer::sources::SourceKind;
+    use vector_field_explorer::sources::{
+        EvalOptions, Evaluator, FamilyResult, SourceSet, WorkLimits,
+    };
+
+    let mut state = State::new(true);
+    state.set_mode(true);
+    state.set_formula("0, 0, -1".into());
+    state.set_field_mode(FieldMode::Sources);
+    let formula = state.formula.clone();
+    let mut scene = state.sources.clone();
+    scene.display = SourceDisplay::Electric;
+    scene.softening = 0.4;
+    for (center, charge, radius) in [
+        (glam::DVec3::new(0.2, -0.3, 0.1), 1.7, 0.8),
+        (glam::DVec3::new(-0.4, 0.5, 0.2), -0.6, 1.1),
+    ] {
+        let mut sphere = SourceKindTag::SolidSphere.default_source();
+        sphere.center = center;
+        sphere.kind = SourceKind::SolidSphere { charge, radius };
+        scene.add(sphere).unwrap();
+    }
+    let mut disabled_point = SourceKindTag::PointCharge.default_source();
+    disabled_point.kind = SourceKind::PointCharge { charge: 50.0 };
+    scene
+        .entries
+        .push(vector_field_explorer::source_scene::SourceEntry {
+            source: disabled_point,
+            enabled: false,
+        });
+    assert!(state.set_source_scene(scene.clone()));
+    state.set_streamlines(true);
+
+    let point = Vec3::new(0.7, 0.1, 0.9);
+    let actual = state
+        .scene_flow()
+        .eval(point, 19.0)
+        .unwrap_or_else(|| panic!("sphere scene flow unavailable at point {point:?}"));
+    let sources: Vec<_> = scene.enabled_sources().copied().collect();
+    let limits = WorkLimits {
+        work_per_family: 2_048,
+        cells_per_family: 2_048,
+        max_queries: 65_536,
+        ..WorkLimits::default()
+    };
+    let set = SourceSet::new(&sources, &limits, &|| false).unwrap();
+    let options = EvalOptions {
+        softening: scene.softening,
+        limits,
+        ..EvalOptions::default()
+    };
+    let mut evaluator = Evaluator::new(&set, options, &|| false).unwrap();
+    let expected = match evaluator.evaluate(point.as_dvec3(), &|| false).electric {
+        FamilyResult::TargetMet(estimate) => estimate.value.as_vec3(),
+        other => panic!("expected a target-met evaluator result, got {other:?}"),
+    };
+    assert!((actual - expected).length() < 1e-6);
+    assert_eq!(state.scene_flow().eval(point, -23.0), Some(actual));
+    assert_eq!(state.formula, formula);
+
+    let mut reversed_scene = scene.clone();
+    for entry in &mut reversed_scene.entries[..2] {
+        if let SourceKind::SolidSphere { charge, radius } = entry.source.kind {
+            entry.source.kind = SourceKind::SolidSphere {
+                charge: -charge,
+                radius,
+            };
+        }
+    }
+    assert!(state.set_source_scene(reversed_scene));
+    let reversed = state.scene_flow().eval(point, 0.0).unwrap();
+    assert!(reversed.normalize().dot(actual.normalize()) < -0.999);
+
+    use vector_field_explorer::plane::PlaneAxis;
+    let mut plane_state = State::new(true);
+    plane_state.set_field_mode(FieldMode::Sources);
+    plane_state.set_streamlines(true);
+    plane_state.set_plane_enabled(true);
+    plane_state.set_plane_axis(PlaneAxis::X);
+    plane_state.set_mode(false);
+    let frame = plane_state.plane_frame().unwrap();
+    let mut plane_scene = scene;
+    plane_scene.softening = 1.0;
+    plane_scene.entries.truncate(1);
+    plane_scene.entries[0].source.center = frame.to_world(Vec3::X).as_dvec3();
+    plane_scene.entries[0].source.kind = SourceKind::SolidSphere {
+        charge: 1.0,
+        radius: 1.0,
+    };
+    plane_state.set_source_scene(plane_scene);
+    let seed = Vec3::ZERO;
+    plane_state.apply_generated_seeds(&[seed]).unwrap();
+    let projected = plane_state.scene_flow().eval(seed, 0.0).unwrap();
+    assert!(projected.normalize().dot(-Vec3::X) > 0.999);
+    let path = plane_state.snapshot();
+    let segment = path
+        .lines
+        .iter()
+        .find(|line| Vec3::from_slice(&line.a) == seed || Vec3::from_slice(&line.b) == seed)
+        .expect("the Sources panel traces the sphere in the active plane");
+    let tangent = if Vec3::from_slice(&segment.a) == seed {
+        Vec3::from_slice(&segment.b) - seed
+    } else {
+        seed - Vec3::from_slice(&segment.a)
+    };
+    assert!(tangent.normalize().dot(-Vec3::X) > 0.999);
+}
+
+#[test]
+fn solid_sphere_flow_respects_accuracy_availability_and_resource_limits() {
+    use vector_field_explorer::flow::SolidSphereFlow;
+    use vector_field_explorer::source_scene::{SourceDisplay, SourceKindTag, SourceScene};
+    use vector_field_explorer::sources::{
+        AccuracyRequest, EvalOptions, Evaluator, FamilyResult, SourceKind, SourceSet, WorkLimits,
+    };
+
+    let mut scene = SourceScene {
+        display: SourceDisplay::Electric,
+        softening: 1.0,
+        ..SourceScene::default()
+    };
+    let mut sphere = SourceKindTag::SolidSphere.default_source();
+    sphere.kind = SourceKind::SolidSphere {
+        charge: 1.0,
+        radius: 1.0,
+    };
+    scene.add(sphere).unwrap();
+    let query = Vec3::new(1.3, 0.2, 0.4);
+    let inaccurate = AccuracyRequest {
+        epsilon: 1e-30,
+        ..AccuracyRequest::default()
+    };
+    let limits = WorkLimits {
+        work_per_family: 2_048,
+        cells_per_family: 2_048,
+        max_queries: 65_536,
+        ..WorkLimits::default()
+    };
+    let sources: Vec<_> = scene.enabled_sources().copied().collect();
+    let set = SourceSet::new(&sources, &limits, &|| false).unwrap();
+    let mut evaluator = Evaluator::new(
+        &set,
+        EvalOptions {
+            softening: scene.softening,
+            accuracy: inaccurate,
+            limits,
+        },
+        &|| false,
+    )
+    .unwrap();
+    assert!(matches!(
+        evaluator.evaluate(query.as_dvec3(), &|| false).electric,
+        FamilyResult::AccuracyNotMet(_, _)
+    ));
+
+    let denied = SolidSphereFlow::with_policy_for_tests(&scene, inaccurate, 65_536, 2_000_000)
+        .expect("valid solid-sphere flow");
+    assert_eq!(denied.eval(query, 0.0), None);
+
+    scene.allow_inaccurate = true;
+    let allowed = SolidSphereFlow::with_policy_for_tests(&scene, inaccurate, 65_536, 2_000_000)
+        .expect("valid solid-sphere flow");
+    assert!(allowed.eval(query, 0.0).is_some());
+
+    let query_limited = SolidSphereFlow::with_policy_for_tests(&scene, inaccurate, 1, 2_000_000)
+        .expect("valid solid-sphere flow");
+    assert!(query_limited.eval(Vec3::new(0.0, 0.0, 1.0), 0.0).is_some());
+    assert_eq!(query_limited.eval(Vec3::new(0.0, 0.0, 1.0), 0.0), None);
+
+    let work_limited =
+        SolidSphereFlow::with_policy_for_tests(&scene, AccuracyRequest::default(), 65_536, 1)
+            .expect("valid solid-sphere flow");
+    assert!(work_limited.eval(Vec3::new(0.0, 0.0, 1.0), 0.0).is_some());
+    assert_eq!(work_limited.eval(Vec3::new(0.0, 0.0, 1.0), 0.0), None);
+
+    let unavailable = SolidSphereFlow::with_policy_for_tests(
+        &scene,
+        AccuracyRequest::default(),
+        65_536,
+        2_000_000,
+    )
+    .expect("valid solid-sphere flow");
+    assert_eq!(unavailable.eval(Vec3::splat(f32::NAN), 0.0), None);
+    assert!(unavailable.eval(Vec3::new(0.0, 0.0, 1.0), 0.0).is_some());
+
+    let mut out_of_range = scene.clone();
+    out_of_range.softening = 1e-12;
+    out_of_range.entries[0].source.kind = SourceKind::SolidSphere {
+        charge: 1e100,
+        radius: 1e-12,
+    };
+    let out_of_range_flow = SolidSphereFlow::with_policy_for_tests(
+        &out_of_range,
+        AccuracyRequest::default(),
+        65_536,
+        2_000_000,
+    )
+    .expect("finite validated sphere parameters can prepare a bounded flow");
+    assert_eq!(
+        out_of_range_flow.eval(Vec3::new(1e-12, 0.0, 0.0), 0.0),
+        None
+    );
+
+    let mut mixed = scene.clone();
+    mixed
+        .add(SourceKindTag::PointCharge.default_source())
+        .unwrap();
+    assert!(
+        SolidSphereFlow::with_policy_for_tests(
+            &mixed,
+            AccuracyRequest::default(),
+            65_536,
+            2_000_000,
+        )
+        .is_none()
+    );
 }
 
 #[test]

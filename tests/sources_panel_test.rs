@@ -352,7 +352,7 @@ fn sources_panel_adds_removes_and_resets_through_real_widgets() {
         ));
         assert!(has(
             &painted,
-            "Streamlines unavailable: Both displays two fields. Select Electric to trace softened point or finite line charges or softened charged rings, or Magnetic to trace straight wires."
+            "Streamlines unavailable: Both displays two fields. Select Electric to trace softened point or finite line charges, charged rings, or solid spheres, or Magnetic to trace straight wires."
         ));
         let add = find(&painted, "Add").unwrap().rect.center();
         click_sources(&ctx, width, add, &mut state, &mut panel, compact);
@@ -2043,6 +2043,50 @@ fn finite_line_sources_panel_reports_bounded_electric_streamlines() {
     let started = std::time::Instant::now();
     assert!(!state.snapshot().lines.is_empty());
     assert!(started.elapsed() < std::time::Duration::from_secs(2));
+}
+
+#[test]
+fn solid_sphere_sources_panel_reports_bounded_electric_streamlines() {
+    let ctx = context();
+    let mut state = State::new(true);
+    state.set_formula("0, 0, -1".into());
+    state.set_field_mode(FieldMode::Sources);
+    let mut scene = state.sources.clone();
+    scene.display = SourceDisplay::Electric;
+    scene.softening = 1.0;
+    let mut sphere = SourceKindTag::SolidSphere.default_source();
+    sphere.kind = SourceKind::SolidSphere {
+        charge: 1.0,
+        radius: 1.0,
+    };
+    scene.add(sphere).unwrap();
+    state.set_source_scene(scene);
+    state.set_streamlines(true);
+    state
+        .apply_generated_seeds(&[glam::Vec3::X])
+        .expect("a solid-sphere streamline seed is valid");
+
+    let output = paint_panel(
+        &ctx,
+        1200.0,
+        &mut state,
+        &mut SourcesPanelState::default(),
+        false,
+        3,
+    );
+    assert!(nodes(&output).iter().any(|node| {
+        node.label.contains("adaptive solid-sphere evaluation")
+            && node.label.contains("2,048 work units per query")
+            && node.label.contains("2,000,000 work units per snapshot")
+            && node.label.contains("65,536 queries")
+            && node.label.contains("accuracy-not-met samples are hidden")
+            && node.label.contains("Unavailable samples always stop")
+            && node
+                .label
+                .contains("Peak bound: 2 × total |charge| / (3√3 × softening²)")
+            && node.label.contains("total |charge| = 1e0")
+    }));
+    assert!(!state.snapshot().lines.is_empty());
 }
 
 #[test]

@@ -188,10 +188,33 @@ impl FiniteLineFlow {
     }
 }
 
-/// Adaptive Electric charged-ring Sources flow with one bounded evaluator per
-/// snapshot. `RefCell` lets the shared RK flow reuse the evaluator's scratch.
+/// A numerically integrated Electric source kind supported by the bounded
+/// Sources streamline adapter.
+#[derive(Debug, Clone, Copy)]
+enum AdaptiveElectricSource {
+    ChargedRing,
+    SolidSphere,
+}
+
+impl AdaptiveElectricSource {
+    fn accepts(self, source: &crate::sources::Source) -> bool {
+        matches!(
+            (self, source.kind),
+            (
+                Self::ChargedRing,
+                crate::sources::SourceKind::ChargedRing { .. }
+            ) | (
+                Self::SolidSphere,
+                crate::sources::SourceKind::SolidSphere { .. }
+            )
+        )
+    }
+}
+
+/// Shared bounded Sources evaluator for distributions whose Electric field
+/// requires adaptive integration. `RefCell` reuses scratch across RK calls.
 #[derive(Debug)]
-pub struct ChargedRingFlow {
+struct AdaptiveElectricFlow {
     evaluator: RefCell<crate::sources::Evaluator>,
     allow_inaccurate: bool,
     work_used: Cell<u64>,
@@ -199,45 +222,20 @@ pub struct ChargedRingFlow {
     query_work_limit: u64,
 }
 
-impl ChargedRingFlow {
-    pub(crate) fn new(scene: &crate::source_scene::SourceScene) -> Option<Self> {
-        Self::with_policy(
-            scene,
-            crate::sources::AccuracyRequest::default(),
-            65_536,
-            FINITE_LINE_SNAPSHOT_WORK_LIMIT,
-        )
-    }
-
-    /// Configure a bounded snapshot for external regression tests.
-    ///
-    /// Test modules must live in `tests/` in this crate, so they cannot call
-    /// the private flow constructor. This narrow seam lets those integration
-    /// tests force accuracy, query, and cumulative-work boundaries; production
-    /// [`ChargedRingFlow::new`] always keeps the documented defaults.
-    #[doc(hidden)]
-    pub fn with_policy_for_tests(
-        scene: &crate::source_scene::SourceScene,
-        accuracy: crate::sources::AccuracyRequest,
-        max_queries: u64,
-        snapshot_work_limit: u64,
-    ) -> Option<Self> {
-        Self::with_policy(scene, accuracy, max_queries, snapshot_work_limit)
-    }
-
+impl AdaptiveElectricFlow {
     fn with_policy(
         scene: &crate::source_scene::SourceScene,
+        source_kind: AdaptiveElectricSource,
         accuracy: crate::sources::AccuracyRequest,
         max_queries: u64,
         snapshot_work_limit: u64,
     ) -> Option<Self> {
         use crate::sources::{EvalOptions, Evaluator, SourceSet, WorkLimits};
 
-        let sources: Vec<_> = scene
-            .enabled_sources()
-            .filter(|source| matches!(source.kind, crate::sources::SourceKind::ChargedRing { .. }))
-            .copied()
-            .collect();
+        let sources: Vec<_> = scene.enabled_sources().copied().collect();
+        if sources.is_empty() || sources.iter().any(|source| !source_kind.accepts(source)) {
+            return None;
+        }
         let limits = WorkLimits {
             work_per_family: FINITE_LINE_WORK_PER_QUERY,
             cells_per_family: 2_048,
@@ -259,10 +257,8 @@ impl ChargedRingFlow {
             query_work_limit: limits.work_per_family,
         })
     }
-}
 
-impl Flow for ChargedRingFlow {
-    fn eval(&self, point: Vec3, _t: f32) -> Option<Vec3> {
+    fn eval(&self, point: Vec3) -> Option<Vec3> {
         use crate::sources::FamilyResult;
 
         if self.work_used.get() >= self.snapshot_work_limit {
@@ -292,13 +288,109 @@ impl Flow for ChargedRingFlow {
         let value = estimate.value.as_vec3();
         (value.is_finite() && value.abs().max_element() <= f32::MAX).then_some(value)
     }
-}
 
-impl ChargedRingFlow {
     fn charge_work(&self, work: u64) {
         debug_assert!(work <= self.query_work_limit);
         self.work_used
             .set(self.work_used.get().saturating_add(work));
+    }
+}
+
+/// Adaptive Electric charged-ring Sources flow with one bounded evaluator per
+/// snapshot.
+#[derive(Debug)]
+pub struct ChargedRingFlow(AdaptiveElectricFlow);
+
+impl ChargedRingFlow {
+    pub(crate) fn new(scene: &crate::source_scene::SourceScene) -> Option<Self> {
+        Self::with_policy(
+            scene,
+            crate::sources::AccuracyRequest::default(),
+            65_536,
+            FINITE_LINE_SNAPSHOT_WORK_LIMIT,
+        )
+    }
+
+    /// Configure a bounded snapshot for external regression tests.
+    #[doc(hidden)]
+    pub fn with_policy_for_tests(
+        scene: &crate::source_scene::SourceScene,
+        accuracy: crate::sources::AccuracyRequest,
+        max_queries: u64,
+        snapshot_work_limit: u64,
+    ) -> Option<Self> {
+        Self::with_policy(scene, accuracy, max_queries, snapshot_work_limit)
+    }
+
+    fn with_policy(
+        scene: &crate::source_scene::SourceScene,
+        accuracy: crate::sources::AccuracyRequest,
+        max_queries: u64,
+        snapshot_work_limit: u64,
+    ) -> Option<Self> {
+        AdaptiveElectricFlow::with_policy(
+            scene,
+            AdaptiveElectricSource::ChargedRing,
+            accuracy,
+            max_queries,
+            snapshot_work_limit,
+        )
+        .map(Self)
+    }
+}
+
+impl Flow for ChargedRingFlow {
+    fn eval(&self, point: Vec3, _t: f32) -> Option<Vec3> {
+        self.0.eval(point)
+    }
+}
+
+/// Adaptive Electric solid-sphere Sources flow with one bounded evaluator per
+/// snapshot.
+#[derive(Debug)]
+pub struct SolidSphereFlow(AdaptiveElectricFlow);
+
+impl SolidSphereFlow {
+    pub(crate) fn new(scene: &crate::source_scene::SourceScene) -> Option<Self> {
+        Self::with_policy(
+            scene,
+            crate::sources::AccuracyRequest::default(),
+            65_536,
+            FINITE_LINE_SNAPSHOT_WORK_LIMIT,
+        )
+    }
+
+    /// Configure a bounded snapshot for external accuracy/resource regressions.
+    #[doc(hidden)]
+    pub fn with_policy_for_tests(
+        scene: &crate::source_scene::SourceScene,
+        accuracy: crate::sources::AccuracyRequest,
+        max_queries: u64,
+        snapshot_work_limit: u64,
+    ) -> Option<Self> {
+        Self::with_policy(scene, accuracy, max_queries, snapshot_work_limit)
+    }
+
+    fn with_policy(
+        scene: &crate::source_scene::SourceScene,
+        accuracy: crate::sources::AccuracyRequest,
+        max_queries: u64,
+        snapshot_work_limit: u64,
+    ) -> Option<Self> {
+        AdaptiveElectricFlow::with_policy(
+            scene,
+            AdaptiveElectricSource::SolidSphere,
+            accuracy,
+            max_queries,
+            snapshot_work_limit,
+        )
+        .map(Self)
+    }
+}
+
+impl Flow for SolidSphereFlow {
+    fn eval(&self, point: Vec3, _t: f32) -> Option<Vec3> {
+        self.0.eval(point)
     }
 }
 
@@ -357,6 +449,7 @@ pub enum SceneFlow<'a> {
     Sources(PointChargeFlow<'a>, Option<PlaneFrame>),
     FiniteLineSources(Box<FiniteLineFlow>, Option<PlaneFrame>),
     ChargedRingSources(Box<ChargedRingFlow>, Option<PlaneFrame>),
+    SolidSphereSources(Box<SolidSphereFlow>, Option<PlaneFrame>),
     MagneticSources(StraightWireFlow<'a>, Option<PlaneFrame>),
     Unavailable,
     Plane(PlaneFlow<'a>),
@@ -385,6 +478,12 @@ impl Flow for SceneFlow<'_> {
             }
             .eval(point, t),
             SceneFlow::ChargedRingSources(field, None) => field.eval(point, t),
+            SceneFlow::SolidSphereSources(field, Some(frame)) => PlaneFlow {
+                field: field.as_ref(),
+                frame: *frame,
+            }
+            .eval(point, t),
+            SceneFlow::SolidSphereSources(field, None) => field.eval(point, t),
             SceneFlow::MagneticSources(field, Some(frame)) => PlaneFlow {
                 field,
                 frame: *frame,
@@ -402,6 +501,7 @@ impl Flow for SceneFlow<'_> {
             SceneFlow::Sources(_, plane)
             | SceneFlow::FiniteLineSources(_, plane)
             | SceneFlow::ChargedRingSources(_, plane)
+            | SceneFlow::SolidSphereSources(_, plane)
             | SceneFlow::MagneticSources(_, plane) => plane.is_some(),
             SceneFlow::Unavailable | SceneFlow::World(_) => false,
             SceneFlow::Plane(flow) => flow.zero_velocity_is_stationary(),
