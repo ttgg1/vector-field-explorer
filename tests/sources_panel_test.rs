@@ -330,6 +330,31 @@ fn paint_panel(
 }
 
 #[test]
+fn empty_electric_sources_panel_lists_charged_discs_as_supported() {
+    let ctx = context();
+    let mut state = State::new(true);
+    state.set_field_mode(FieldMode::Sources);
+    let mut scene = state.sources.clone();
+    scene.display = SourceDisplay::Electric;
+    state.set_source_scene(scene);
+    state.set_streamlines(true);
+
+    let output = paint_panel(
+        &ctx,
+        1200.0,
+        &mut state,
+        &mut SourcesPanelState::default(),
+        false,
+        3,
+    );
+    assert!(nodes(&output).iter().any(|node| {
+        node.label.contains(
+            "Streamlines unavailable: Add or enable a point charge, finite line charge, charged ring, charged disc, or solid sphere."
+        )
+    }));
+}
+
+#[test]
 fn sources_panel_adds_removes_and_resets_through_real_widgets() {
     for (width, compact) in [(1200.0, false), (390.0, true)] {
         let ctx = context();
@@ -352,7 +377,7 @@ fn sources_panel_adds_removes_and_resets_through_real_widgets() {
         ));
         assert!(has(
             &painted,
-            "Streamlines unavailable: Both displays two fields. Select Electric to trace softened point or finite line charges, charged rings, or solid spheres, or Magnetic to trace straight wires."
+            "Streamlines unavailable: Both displays two fields. Select Electric to trace softened point or finite line charges, charged rings, charged discs, or solid spheres, or Magnetic to trace straight wires."
         ));
         let add = find(&painted, "Add").unwrap().rect.center();
         click_sources(&ctx, width, add, &mut state, &mut panel, compact);
@@ -2076,6 +2101,51 @@ fn solid_sphere_sources_panel_reports_bounded_electric_streamlines() {
     );
     assert!(nodes(&output).iter().any(|node| {
         node.label.contains("adaptive solid-sphere evaluation")
+            && node.label.contains("2,048 work units per query")
+            && node.label.contains("2,000,000 work units per snapshot")
+            && node.label.contains("65,536 queries")
+            && node.label.contains("accuracy-not-met samples are hidden")
+            && node.label.contains("Unavailable samples always stop")
+            && node
+                .label
+                .contains("Peak bound: 2 × total |charge| / (3√3 × softening²)")
+            && node.label.contains("total |charge| = 1e0")
+    }));
+    assert!(!state.snapshot().lines.is_empty());
+}
+
+#[test]
+fn charged_disc_sources_panel_reports_bounded_electric_streamlines() {
+    let ctx = context();
+    let mut state = State::new(true);
+    state.set_formula("0, 0, -1".into());
+    state.set_field_mode(FieldMode::Sources);
+    let mut scene = state.sources.clone();
+    scene.display = SourceDisplay::Electric;
+    scene.softening = 1.0;
+    let mut disc = SourceKindTag::ChargedDisc.default_source();
+    disc.kind = SourceKind::ChargedDisc {
+        charge: 1.0,
+        radius: 1.0,
+    };
+    scene.add(disc).unwrap();
+    state.set_source_scene(scene);
+    state.set_streamlines(true);
+    state
+        .apply_generated_seeds(&[glam::Vec3::new(1.0, 0.0, 0.4)])
+        .expect("a charged-disc streamline seed is valid");
+
+    let output = paint_panel(
+        &ctx,
+        1200.0,
+        &mut state,
+        &mut SourcesPanelState::default(),
+        false,
+        3,
+    );
+    assert!(nodes(&output).iter().any(|node| {
+        node.label
+            .contains("exact axial field and adaptive off-axis evaluation")
             && node.label.contains("2,048 work units per query")
             && node.label.contains("2,000,000 work units per snapshot")
             && node.label.contains("65,536 queries")

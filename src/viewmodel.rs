@@ -169,6 +169,7 @@ pub(crate) enum SourceTraceKind {
     Electric,
     FiniteLineElectric,
     ChargedRingElectric,
+    ChargedDiscElectric,
     SolidSphereElectric,
     Magnetic,
 }
@@ -4166,7 +4167,7 @@ impl State {
         use crate::source_scene::{SourceDisplay, SourceKindTag, scene_error_message};
         if self.sources.display == SourceDisplay::Both {
             return Err(
-                "Both displays two fields. Select Electric to trace softened point or finite line charges, charged rings, or solid spheres, or Magnetic to trace straight wires."
+                "Both displays two fields. Select Electric to trace softened point or finite line charges, charged rings, charged discs, or solid spheres, or Magnetic to trace straight wires."
                     .into(),
             );
         }
@@ -4187,8 +4188,10 @@ impl State {
         let mut source_count = 0;
         let mut finite_line = false;
         let mut charged_ring = false;
+        let mut charged_disc = false;
         let mut solid_sphere = false;
         let mut ring_incompatible = false;
+        let mut disc_incompatible = false;
         let mut sphere_incompatible = false;
         let mut absolute_strength = 0.0;
         for source in self.sources.enabled_sources() {
@@ -4206,7 +4209,7 @@ impl State {
             } else {
                 match source.kind {
                     crate::sources::SourceKind::PointCharge { charge }
-                        if !finite_line && !charged_ring && !solid_sphere =>
+                        if !finite_line && !charged_ring && !charged_disc && !solid_sphere =>
                     {
                         source_count += 1;
                         absolute_strength += charge.abs();
@@ -4225,6 +4228,13 @@ impl State {
                         source_count += 1;
                         absolute_strength += charge.abs();
                     }
+                    crate::sources::SourceKind::ChargedDisc { charge, .. }
+                        if source_count == 0 || charged_disc =>
+                    {
+                        charged_disc = true;
+                        source_count += 1;
+                        absolute_strength += charge.abs();
+                    }
                     crate::sources::SourceKind::SolidSphere { charge, .. }
                         if source_count == 0 || solid_sphere =>
                     {
@@ -4234,12 +4244,13 @@ impl State {
                     }
                     kind if kind.family() == FieldFamily::Electric => {
                         return Err(format!(
-                            "{} is enabled. Trace electric point charges, softened finite line charges, charged rings, or solid spheres of one kind at a time.",
+                            "{} is enabled. Trace electric point charges, softened finite line charges, charged rings, charged discs, or solid spheres of one kind at a time.",
                             SourceKindTag::of(&kind).label()
                         ));
                     }
                     _ => {
                         ring_incompatible = true;
+                        disc_incompatible = true;
                         sphere_incompatible = true;
                     }
                 }
@@ -4248,6 +4259,12 @@ impl State {
         if charged_ring && ring_incompatible {
             return Err(
                 "A non-ring source is enabled. Electric charged-ring streamlines require softened charged rings only."
+                    .into(),
+            );
+        }
+        if charged_disc && disc_incompatible {
+            return Err(
+                "A non-disc source is enabled. Electric charged-disc streamlines require softened charged discs only."
                     .into(),
             );
         }
@@ -4261,7 +4278,7 @@ impl State {
             return Err(if magnetic {
                 "Add or enable a straight wire.".into()
             } else {
-                "Add or enable a point charge, finite line charge, charged ring, or solid sphere."
+                "Add or enable a point charge, finite line charge, charged ring, charged disc, or solid sphere."
                     .into()
             });
         }
@@ -4284,6 +4301,8 @@ impl State {
                     "finite line charges"
                 } else if charged_ring {
                     "charged rings"
+                } else if charged_disc {
+                    "charged discs"
                 } else if solid_sphere {
                     "solid spheres"
                 } else if source_count == 1 {
@@ -4310,6 +4329,8 @@ impl State {
                     "finite line charges"
                 } else if charged_ring {
                     "charged rings"
+                } else if charged_disc {
+                    "charged discs"
                 } else if solid_sphere {
                     "solid spheres"
                 } else if source_count == 1 {
@@ -4334,6 +4355,8 @@ impl State {
             SourceTraceKind::FiniteLineElectric
         } else if charged_ring {
             SourceTraceKind::ChargedRingElectric
+        } else if charged_disc {
+            SourceTraceKind::ChargedDiscElectric
         } else if solid_sphere {
             SourceTraceKind::SolidSphereElectric
         } else {
@@ -4362,6 +4385,13 @@ impl State {
                     super::flow::ChargedRingFlow::new(&self.sources)
                         .map(|flow| {
                             SceneFlow::ChargedRingSources(Box::new(flow), self.plane_frame())
+                        })
+                        .unwrap_or(SceneFlow::Unavailable)
+                }
+                Ok(SourceTraceKind::ChargedDiscElectric) => {
+                    super::flow::ChargedDiscFlow::new(&self.sources)
+                        .map(|flow| {
+                            SceneFlow::ChargedDiscSources(Box::new(flow), self.plane_frame())
                         })
                         .unwrap_or(SceneFlow::Unavailable)
                 }
