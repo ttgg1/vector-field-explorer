@@ -424,6 +424,25 @@ fn solid_sphere_streamlines_can_be_enabled_from_normal_controls_ui() {
             .any(|text| text.contains("adaptive solid-sphere evaluation")),
         "the normal Sources panel explains its bounded evaluator"
     );
+
+    click_app_checkbox(&ctx, &mut app, "Streamlines");
+    let disabled = app_idle(&ctx, &mut app, 3);
+    assert!(!app.state.streamlines, "the checkbox disables streamlines");
+    assert!(
+        app.state.snapshot().lines.is_empty(),
+        "disabling Streamlines stops drawing the sphere trace"
+    );
+    assert_eq!(
+        app.state.sources, scene,
+        "the committed sphere source is preserved"
+    );
+    assert_eq!(app.state.formula, "0, 0, -1", "Formula remains dormant");
+    assert!(
+        painted_texts(&disabled)
+            .iter()
+            .any(|text| text.contains("adaptive solid-sphere evaluation")),
+        "the active model explanation remains visible when tracing is off"
+    );
 }
 
 #[test]
