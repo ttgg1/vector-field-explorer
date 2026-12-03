@@ -362,6 +362,433 @@ fn mixed_sphere_sources_remain_unavailable_in_normal_app_ui() {
 }
 
 #[test]
+fn charged_disc_streamlines_can_be_enabled_from_normal_controls_ui() {
+    use vector_field_explorer::source_scene::{FieldMode, SourceDisplay, SourceKindTag};
+    use vector_field_explorer::sources::SourceKind;
+
+    let ctx = support::context();
+    ctx.enable_accesskit();
+    ctx.all_styles_mut(|style| style.animation_time = 0.0);
+    let mut app = VfApp::new();
+    app.layout.help_visible = false;
+    app.layout.sources_expanded = true;
+    app.layout.controls_expanded = true;
+    app.state.set_mode(true);
+    app.state.set_field_mode(FieldMode::Sources);
+    app.state.set_formula("0, 0, -1".into());
+    let mut scene = app.state.sources.clone();
+    scene.display = SourceDisplay::Electric;
+    scene.softening = 1.0;
+    let mut disc = SourceKindTag::ChargedDisc.default_source();
+    disc.kind = SourceKind::ChargedDisc {
+        charge: 1.0,
+        radius: 1.0,
+    };
+    scene.add(disc).unwrap();
+    app.state.set_source_scene(scene.clone());
+    app.state
+        .apply_generated_seeds(&[Vec3::new(1.0, 0.0, 0.4)])
+        .expect("a disc streamline seed is valid");
+    let seeds = app.state.seed_layout().clone();
+
+    let before = app_idle(&ctx, &mut app, 3);
+    let checkbox_disabled = before
+        .platform_output
+        .accesskit_update
+        .as_ref()
+        .and_then(|update| {
+            update.nodes.iter().find_map(|(_, node)| {
+                (node.role() == egui::Role::CheckBox && node.label() == Some("Streamlines"))
+                    .then(|| node.is_disabled())
+            })
+        })
+        .expect("normal Controls panel exposes Streamlines");
+    assert!(
+        !checkbox_disabled,
+        "valid homogeneous charged discs enable the normal Controls checkbox"
+    );
+    click_app_checkbox(&ctx, &mut app, "Streamlines");
+    let after = app_idle(&ctx, &mut app, 3);
+    assert!(app.state.streamlines, "the checkbox enables streamlines");
+    assert_eq!(
+        app.state.sources, scene,
+        "the committed disc source is preserved"
+    );
+    assert_eq!(app.state.formula, "0, 0, -1", "Formula remains dormant");
+    assert_eq!(
+        app.state.seed_layout(),
+        &seeds,
+        "explicit seeds are preserved"
+    );
+    assert!(
+        !app.state.snapshot().lines.is_empty(),
+        "the normal app traces the active disc scene"
+    );
+    assert!(
+        painted_texts(&after)
+            .iter()
+            .any(|text| text.contains("exact axial field and adaptive off-axis evaluation")),
+        "the normal Sources panel explains axial and off-axis disc evaluation"
+    );
+
+    click_app_checkbox(&ctx, &mut app, "Streamlines");
+    let disabled = app_idle(&ctx, &mut app, 3);
+    assert!(!app.state.streamlines, "the checkbox disables streamlines");
+    assert!(
+        app.state.snapshot().lines.is_empty(),
+        "disabling Streamlines hides the disc trace"
+    );
+    assert_eq!(
+        app.state.sources, scene,
+        "the committed disc source is preserved"
+    );
+    assert_eq!(app.state.formula, "0, 0, -1", "Formula remains dormant");
+    assert_eq!(
+        app.state.seed_layout(),
+        &seeds,
+        "explicit seeds are preserved"
+    );
+    assert!(
+        painted_texts(&disabled)
+            .iter()
+            .any(|text| text.contains("exact axial field and adaptive off-axis evaluation")),
+        "the model explanation remains visible when tracing is off"
+    );
+}
+
+#[test]
+fn charged_disc_flow_matches_public_evaluator_preserves_formula_and_projects_plane_paths() {
+    use vector_field_explorer::source_scene::{
+        FieldMode, SourceDisplay, SourceKindTag, SourceScene,
+    };
+    use vector_field_explorer::sources::SourceKind;
+    use vector_field_explorer::sources::{
+        EvalOptions, Evaluator, FamilyResult, SourceSet, WorkLimits,
+    };
+
+    let mut state = State::new(true);
+    state.set_mode(true);
+    state.set_formula("0, 0, -1".into());
+    state.set_field_mode(FieldMode::Sources);
+    let formula = state.formula.clone();
+    let mut scene = state.sources.clone();
+    scene.display = SourceDisplay::Electric;
+    scene.softening = 0.4;
+    for (center, charge, radius) in [
+        (glam::DVec3::new(0.2, -0.3, 0.1), 1.7, 0.8),
+        (glam::DVec3::new(-0.4, 0.5, 0.2), -0.6, 1.1),
+    ] {
+        let mut disc = SourceKindTag::ChargedDisc.default_source();
+        disc.center = center;
+        disc.kind = SourceKind::ChargedDisc { charge, radius };
+        scene.add(disc).unwrap();
+    }
+    let mut disabled_point = SourceKindTag::PointCharge.default_source();
+    disabled_point.kind = SourceKind::PointCharge { charge: 50.0 };
+    scene
+        .entries
+        .push(vector_field_explorer::source_scene::SourceEntry {
+            source: disabled_point,
+            enabled: false,
+        });
+    assert!(state.set_source_scene(scene.clone()));
+    state.set_streamlines(true);
+
+    let point = Vec3::new(0.7, 0.1, 0.9);
+    let actual = state
+        .scene_flow()
+        .eval(point, 19.0)
+        .unwrap_or_else(|| panic!("disc scene flow unavailable at point {point:?}"));
+    let sources: Vec<_> = scene.enabled_sources().copied().collect();
+    let limits = WorkLimits {
+        work_per_family: 2_048,
+        cells_per_family: 2_048,
+        max_queries: 65_536,
+        ..WorkLimits::default()
+    };
+    let set = SourceSet::new(&sources, &limits, &|| false).unwrap();
+    let mut evaluator = Evaluator::new(
+        &set,
+        EvalOptions {
+            softening: scene.softening,
+            limits,
+            ..EvalOptions::default()
+        },
+        &|| false,
+    )
+    .unwrap();
+    let expected = match evaluator.evaluate(point.as_dvec3(), &|| false).electric {
+        FamilyResult::TargetMet(estimate) => estimate.value.as_vec3(),
+        other => panic!("expected a target-met evaluator result, got {other:?}"),
+    };
+    assert!((actual - expected).length() < 1e-6);
+    assert_eq!(state.scene_flow().eval(point, -23.0), Some(actual));
+    assert_eq!(
+        state.formula, formula,
+        "Sources ignores dormant Formula text"
+    );
+
+    let mut axial_scene = SourceScene {
+        display: SourceDisplay::Electric,
+        softening: 0.4,
+        ..SourceScene::default()
+    };
+    let mut axial_disc = SourceKindTag::ChargedDisc.default_source();
+    axial_disc.center = glam::DVec3::new(-0.2, 0.4, 0.1);
+    axial_disc.kind = SourceKind::ChargedDisc {
+        charge: 2.2,
+        radius: 0.8,
+    };
+    axial_scene.add(axial_disc).unwrap();
+    let mut axial_state = State::new(true);
+    axial_state.set_field_mode(FieldMode::Sources);
+    axial_state.set_source_scene(axial_scene);
+    let axial_point = Vec3::new(-0.2, 0.4, 0.8);
+    let axial = axial_state
+        .scene_flow()
+        .eval(axial_point, 19.0)
+        .expect("the exact axial disc field is available");
+    let axial_distance = 0.7_f64;
+    let softening = 0.4_f64;
+    let radius = 0.8_f64;
+    let b = (axial_distance.powi(2) + softening.powi(2)).sqrt();
+    let d = (radius.powi(2) + axial_distance.powi(2) + softening.powi(2)).sqrt();
+    let expected_axial = 2.0 * 2.2 * axial_distance / (b * d * (d + b));
+    assert!((f64::from(axial.z) - expected_axial).abs() < 1e-6);
+    assert!(axial.x.abs() < 1e-7 && axial.y.abs() < 1e-7);
+
+    let mut reversed_scene = scene.clone();
+    for entry in &mut reversed_scene.entries[..2] {
+        if let SourceKind::ChargedDisc { charge, radius } = entry.source.kind {
+            entry.source.kind = SourceKind::ChargedDisc {
+                charge: -charge,
+                radius,
+            };
+        }
+    }
+    assert!(state.set_source_scene(reversed_scene));
+    let reversed = state.scene_flow().eval(point, 0.0).unwrap();
+    assert!(reversed.normalize().dot(actual.normalize()) < -0.999);
+
+    state.set_source_scene(scene.clone());
+    let seed = point;
+    state.apply_generated_seeds(&[seed]).unwrap();
+    let snapshot = state.snapshot();
+    let segment = snapshot
+        .lines
+        .iter()
+        .find(|line| Vec3::from_slice(&line.a) == seed || Vec3::from_slice(&line.b) == seed)
+        .expect("Sources traces the explicit charged-disc seed");
+    let tangent = if Vec3::from_slice(&segment.a) == seed {
+        Vec3::from_slice(&segment.b) - seed
+    } else {
+        seed - Vec3::from_slice(&segment.a)
+    };
+    assert!(tangent.normalize().dot(actual.normalize()) > 0.995);
+
+    use vector_field_explorer::plane::PlaneAxis;
+    let mut plane_state = State::new(true);
+    plane_state.set_field_mode(FieldMode::Sources);
+    plane_state.set_streamlines(true);
+    plane_state.set_plane_enabled(true);
+    plane_state.set_plane_axis(PlaneAxis::X);
+    plane_state.set_mode(false);
+    let frame = plane_state.plane_frame().unwrap();
+    let mut plane_scene = scene;
+    plane_scene.softening = 1.0;
+    plane_scene.entries.truncate(1);
+    plane_scene.entries[0].source.center = frame.to_world(Vec3::X).as_dvec3();
+    plane_scene.entries[0].source.axis = frame.normal.as_dvec3();
+    plane_scene.entries[0].source.kind = SourceKind::ChargedDisc {
+        charge: 1.0,
+        radius: 1.0,
+    };
+    plane_state.set_source_scene(plane_scene);
+    let plane_seed = Vec3::ZERO;
+    plane_state.apply_generated_seeds(&[plane_seed]).unwrap();
+    let projected = plane_state.scene_flow().eval(plane_seed, 0.0).unwrap();
+    assert!(projected.normalize().dot(-Vec3::X) > 0.999);
+    let path = plane_state.snapshot();
+    let segment = path
+        .lines
+        .iter()
+        .find(|line| {
+            Vec3::from_slice(&line.a) == plane_seed || Vec3::from_slice(&line.b) == plane_seed
+        })
+        .expect("Sources traces the charged disc in the active plane");
+    let tangent = if Vec3::from_slice(&segment.a) == plane_seed {
+        Vec3::from_slice(&segment.b) - plane_seed
+    } else {
+        plane_seed - Vec3::from_slice(&segment.a)
+    };
+    assert!(tangent.normalize().dot(-Vec3::X) > 0.999);
+}
+
+#[test]
+fn charged_disc_flow_respects_accuracy_availability_and_resource_limits() {
+    use vector_field_explorer::flow::{ChargedDiscFlow, Flow, SceneFlow};
+    use vector_field_explorer::source_scene::{
+        FieldMode, SourceDisplay, SourceKindTag, SourceScene,
+    };
+    use vector_field_explorer::sources::{
+        AccuracyRequest, EvalOptions, Evaluator, FamilyResult, SourceKind, SourceSet, WorkLimits,
+    };
+
+    let mut scene = SourceScene {
+        display: SourceDisplay::Electric,
+        softening: 1.0,
+        ..SourceScene::default()
+    };
+    let mut disc = SourceKindTag::ChargedDisc.default_source();
+    disc.kind = SourceKind::ChargedDisc {
+        charge: 1.0,
+        radius: 1.0,
+    };
+    scene.add(disc).unwrap();
+    let query = Vec3::new(1.3, 0.2, 0.4);
+    let inaccurate = AccuracyRequest {
+        epsilon: 1e-30,
+        ..AccuracyRequest::default()
+    };
+    let limits = WorkLimits {
+        work_per_family: 2_048,
+        cells_per_family: 2_048,
+        max_queries: 65_536,
+        ..WorkLimits::default()
+    };
+    let sources: Vec<_> = scene.enabled_sources().copied().collect();
+    let set = SourceSet::new(&sources, &limits, &|| false).unwrap();
+    let mut evaluator = Evaluator::new(
+        &set,
+        EvalOptions {
+            softening: scene.softening,
+            accuracy: inaccurate,
+            limits,
+        },
+        &|| false,
+    )
+    .unwrap();
+    assert!(matches!(
+        evaluator.evaluate(query.as_dvec3(), &|| false).electric,
+        FamilyResult::AccuracyNotMet(_, _)
+    ));
+
+    let denied = ChargedDiscFlow::with_policy_for_tests(&scene, inaccurate, 65_536, 2_000_000)
+        .expect("valid charged-disc flow");
+    assert_eq!(denied.eval(query, 0.0), None);
+
+    scene.allow_inaccurate = true;
+    let allowed = ChargedDiscFlow::with_policy_for_tests(&scene, inaccurate, 65_536, 2_000_000)
+        .expect("valid charged-disc flow");
+    assert!(allowed.eval(query, 0.0).is_some());
+
+    let query_limited = ChargedDiscFlow::with_policy_for_tests(&scene, inaccurate, 1, 2_000_000)
+        .expect("valid charged-disc flow");
+    let axial_query = Vec3::new(0.0, 0.0, 1.0);
+    assert!(query_limited.eval(axial_query, 0.0).is_some());
+    assert_eq!(query_limited.eval(axial_query, 0.0), None);
+
+    let work_limited =
+        ChargedDiscFlow::with_policy_for_tests(&scene, AccuracyRequest::default(), 65_536, 1)
+            .expect("valid charged-disc flow");
+    assert!(work_limited.eval(axial_query, 0.0).is_some());
+    assert_eq!(work_limited.eval(axial_query, 0.0), None);
+
+    let unavailable = ChargedDiscFlow::with_policy_for_tests(
+        &scene,
+        AccuracyRequest::default(),
+        65_536,
+        2_000_000,
+    )
+    .expect("valid charged-disc flow");
+    assert_eq!(unavailable.eval(Vec3::splat(f32::NAN), 0.0), None);
+    assert!(unavailable.eval(axial_query, 0.0).is_some());
+
+    let mut out_of_range = scene.clone();
+    out_of_range.softening = 1e-12;
+    out_of_range.entries[0].source.kind = SourceKind::ChargedDisc {
+        charge: 1e100,
+        radius: 1.0,
+    };
+    let out_of_range_flow = ChargedDiscFlow::with_policy_for_tests(
+        &out_of_range,
+        AccuracyRequest::default(),
+        65_536,
+        2_000_000,
+    )
+    .expect("finite validated disc parameters can prepare a bounded flow");
+    assert_eq!(
+        out_of_range_flow.eval(Vec3::new(1e-12, 0.0, 0.0), 0.0),
+        None
+    );
+
+    let mut mixed = scene.clone();
+    let mut wire = SourceKindTag::StraightWire.default_source();
+    wire.kind = SourceKind::StraightWire { current: 1.0 };
+    mixed.add(wire).unwrap();
+    assert!(
+        ChargedDiscFlow::with_policy_for_tests(
+            &mixed,
+            AccuracyRequest::default(),
+            65_536,
+            2_000_000,
+        )
+        .is_none()
+    );
+
+    let make_state = |scene: SourceScene| {
+        let mut state = State::new(true);
+        state.set_field_mode(FieldMode::Sources);
+        state.set_source_scene(scene);
+        state
+    };
+    assert!(!matches!(
+        make_state(scene.clone()).scene_flow(),
+        SceneFlow::Unavailable
+    ));
+    for (mut unsupported, display) in [
+        (scene.clone(), SourceDisplay::Both),
+        (scene.clone(), SourceDisplay::Magnetic),
+    ] {
+        unsupported.display = display;
+        assert!(matches!(
+            make_state(unsupported).scene_flow(),
+            SceneFlow::Unavailable
+        ));
+    }
+    let mut mixed_wire = scene.clone();
+    let mut wire = SourceKindTag::StraightWire.default_source();
+    wire.kind = SourceKind::StraightWire { current: 1.0 };
+    mixed_wire.add(wire).unwrap();
+    assert!(matches!(
+        make_state(mixed_wire).scene_flow(),
+        SceneFlow::Unavailable
+    ));
+    let mut mixed_point = scene.clone();
+    mixed_point
+        .add(SourceKindTag::PointCharge.default_source())
+        .unwrap();
+    assert!(matches!(
+        make_state(mixed_point).scene_flow(),
+        SceneFlow::Unavailable
+    ));
+    let mut invalid = scene.clone();
+    invalid.softening = f64::NAN;
+    assert!(matches!(
+        make_state(invalid).scene_flow(),
+        SceneFlow::Unavailable
+    ));
+    let empty = SourceScene {
+        display: SourceDisplay::Electric,
+        ..SourceScene::default()
+    };
+    assert!(matches!(
+        make_state(empty).scene_flow(),
+        SceneFlow::Unavailable
+    ));
+}
+
+#[test]
 fn solid_sphere_streamlines_can_be_enabled_from_normal_controls_ui() {
     use vector_field_explorer::source_scene::{FieldMode, SourceDisplay, SourceKindTag};
     use vector_field_explorer::sources::SourceKind;
