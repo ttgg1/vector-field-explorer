@@ -10,7 +10,7 @@ use eframe::egui::{self, Context, InnerResponse, Pos2, Rect, Ui};
 use crate::source_scene::{FieldMode, SourceDisplay, SourceScene};
 use crate::sources::SourceKind;
 use crate::ui::viewport_panel::ViewportPanelState;
-use crate::viewmodel::{MAX_DOMAIN_EXTENT, State};
+use crate::viewmodel::{State, MAX_DOMAIN_EXTENT};
 
 /// Accessible label of the control that opens the panel.
 pub const TOGGLE_SHOW: &str = "Show typeset formula";
@@ -29,6 +29,7 @@ const SOURCE_FORMULA_RANGE_ERROR: &str =
     "Formula transfer unavailable: the finite line snapshot exceeds Formula's expression range.";
 const FINITE_LINE_NUMERIC_RANGE_ERROR: &str = "Formula transfer unavailable: finite-line values exceed Formula's safe numeric envelope (maximum centre-to-view displacement per axis 1e24, length 1e-24 to 1e100, softening 1e-12 to 1e24, and absolute charge per length per softening at most 1e35 per enabled line divided by the enabled line count; charge density must be representable).";
 const CHARGED_RING_FORMULA_UNAVAILABLE: &str = "Formula transfer unavailable: the Formula editor cannot represent a bound integral for this exact charged-ring field; no approximation is offered.";
+const CHARGED_DISC_FORMULA_UNAVAILABLE: &str = "Formula transfer unavailable: the Formula editor cannot represent the full bound integral for this exact charged-disc field; no approximation is offered.";
 
 /// Session-only panel state: nothing here enters the scene or settings envelope.
 #[derive(Debug, Clone, Default)]
@@ -257,7 +258,7 @@ fn sources_point_charge_formula(scene: &SourceScene) -> Result<String, &'static 
         charges.push((charge, entry.source.center.to_array()));
     }
     if charges.is_empty() {
-        return Err("Formula transfer unavailable: no enabled point charges are displayed.");
+        return Err("Formula transfer unavailable: no enabled sources are displayed.");
     }
 
     let softening = format_number(scene.softening);
@@ -367,6 +368,95 @@ fn show_charged_ring_equation(ui: &mut Ui, scene: &SourceScene, body_height: f32
                 let source = entry.source;
                 ui.small(format!(
                     "Ring {}: Q={}, R={}, c=({}, {}, {}), unit axis n=({}, {}, {})",
+                    index + 1,
+                    format_number(charge),
+                    format_number(radius),
+                    format_number(source.center.x),
+                    format_number(source.center.y),
+                    format_number(source.center.z),
+                    format_number(source.axis.x),
+                    format_number(source.axis.y),
+                    format_number(source.axis.z),
+                ));
+            }
+            for (equation_line, fallback) in equation {
+                crate::ui::math_view::paint_tex_or_linear(ui, Some(equation_line), fallback);
+            }
+        });
+}
+
+fn sources_charged_disc_integral(
+    scene: &SourceScene,
+) -> Result<[(&'static str, &'static str); 4], &'static str> {
+    let mut enabled_discs = 0;
+    for entry in scene.entries.iter().filter(|entry| entry.enabled) {
+        if !matches!(entry.source.kind, SourceKind::ChargedDisc { .. }) {
+            return Err(
+                "The displayed Electric field is mixed. The disc integral applies only when every enabled source is a charged disc.",
+            );
+        }
+        enabled_discs += 1;
+    }
+    if enabled_discs == 0 {
+        return Err("Formula transfer unavailable: no enabled charged discs are displayed.");
+    }
+
+    Ok([
+        (
+            r"\mathbf{u}_i(\phi)=\cos\phi\,\mathbf{e}_{i,1}+\sin\phi\,\mathbf{e}_{i,2}",
+            "u_i(phi)=cos(phi)e_i,1+sin(phi)e_i,2",
+        ),
+        (
+            r"\mathbf{s}_i(\rho,\phi)=\mathbf{c}_i+\rho\mathbf{u}_i(\phi)",
+            "s_i(rho,phi)=c_i+rho u_i(phi)",
+        ),
+        (
+            r"K_i(\mathbf{r},\rho,\phi)=\frac{\mathbf{r}-\mathbf{s}_i(\rho,\phi)}{\bigl(\lVert\mathbf{r}-\mathbf{s}_i(\rho,\phi)\rVert^2+a^2\bigr)^{3/2}}",
+            "K_i(r,rho,phi)=(r-s_i(rho,phi))/(|r-s_i(rho,phi)|^2+a^2)^(3/2)",
+        ),
+        (
+            r"\mathbf{E}(\mathbf{r})=\sum_{i\in\mathrm{enabled}}\frac{Q_i}{\pi R_i^2}\int_0^{R_i}\int_0^{2\pi}K_i(\mathbf{r},\rho,\phi)\,\rho\,d\phi\,d\rho",
+            "E(r)=sum_i Q_i/(pi R_i^2) integral_0^R_i integral_0^(2*pi) K_i(r,rho,phi) rho dphi drho",
+        ),
+    ])
+}
+
+fn show_charged_disc_equation(ui: &mut Ui, scene: &SourceScene, body_height: f32) {
+    let equation = match sources_charged_disc_integral(scene) {
+        Ok(equation) => equation,
+        Err(reason) => {
+            ui.label(reason);
+            return;
+        }
+    };
+    let enabled_discs = scene.enabled_sources().count();
+    ui.label("Electric field from softened charged discs");
+    ui.weak(format!(
+        "Live committed Sources model: {enabled_discs} enabled discs; total charges Q_i, centres c_i, radii R_i and axes n_i follow committed Sources edits. Disabled sources are omitted. Softening a = {}. Uniform surface charge uses the normalized Coulomb convention 1/(4πε₀) = 1.",
+        format_number(scene.softening)
+    ));
+    ui.weak(
+        "For each disc, e_i,1 and e_i,2 are any orthonormal basis perpendicular to its unit axis n_i, with e_i,2 = n_i × e_i,1. The integral is the exact softened field model.",
+    );
+    ui.weak(
+        "Sources evaluates the axial branch exactly and uses bounded adaptive quadrature off-axis. Sample accuracy and availability follow the Sources evaluator. The displayed world field is projected onto the selected plane in plane views.",
+    );
+    ui.label(CHARGED_DISC_FORMULA_UNAVAILABLE);
+    egui::ScrollArea::vertical()
+        .max_height(body_height)
+        .show(ui, |ui| {
+            for (index, entry) in scene
+                .entries
+                .iter()
+                .filter(|entry| entry.enabled)
+                .enumerate()
+            {
+                let SourceKind::ChargedDisc { charge, radius } = entry.source.kind else {
+                    unreachable!("the displayed disc model validated all enabled sources")
+                };
+                let source = entry.source;
+                ui.small(format!(
+                    "Disc {}: Q={}, R={}, c=({}, {}, {}), unit axis n=({}, {}, {})",
                     index + 1,
                     format_number(charge),
                     format_number(radius),
@@ -598,6 +688,20 @@ fn show_sources_equation(ui: &mut Ui, state: &State, body_height: f32) -> Option
         )
     {
         show_charged_ring_equation(ui, &state.sources, body_height);
+        return None;
+    }
+    if state.sources.display == SourceDisplay::Electric
+        && matches!(
+            state
+                .sources
+                .entries
+                .iter()
+                .find(|entry| entry.enabled)
+                .map(|entry| entry.source.kind),
+            Some(SourceKind::ChargedDisc { .. })
+        )
+    {
+        show_charged_disc_equation(ui, &state.sources, body_height);
         return None;
     }
     let (result, heading, note, axes) = match state.sources.display {

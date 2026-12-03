@@ -11,8 +11,7 @@ use glam::DVec3;
 
 use crate::support;
 
-use vector_field_explorer::VfApp;
-use vector_field_explorer::maxwell_wave::{WaveFamily, WaveSpec, plane_wave_formula};
+use vector_field_explorer::maxwell_wave::{plane_wave_formula, WaveFamily, WaveSpec};
 use vector_field_explorer::parameters::{Parameter, ParameterSet};
 use vector_field_explorer::source_scene::{FieldMode, SourceDisplay, SourceEntry, SourceScene};
 use vector_field_explorer::sources::{
@@ -20,9 +19,10 @@ use vector_field_explorer::sources::{
     WorkLimits,
 };
 use vector_field_explorer::ui::formula_typeset_panel::{
-    FormulaTypesetPanelState, TOGGLE_HIDE, TOGGLE_SHOW, composed_formula, toggle_button,
+    composed_formula, toggle_button, FormulaTypesetPanelState, TOGGLE_HIDE, TOGGLE_SHOW,
 };
 use vector_field_explorer::viewmodel::State;
+use vector_field_explorer::VfApp;
 
 const VIEWPORT: egui::Rect =
     egui::Rect::from_min_max(egui::pos2(12.0, 72.0), egui::pos2(1252.0, 932.0));
@@ -335,6 +335,215 @@ fn softened_charged_ring_scene() -> SourceScene {
             ring(DVec3::ZERO, DVec3::Z, 20.0, 3.0, false),
         ],
         ..SourceScene::default()
+    }
+}
+
+fn softened_charged_disc_scene() -> SourceScene {
+    let disc = |center, axis, charge, radius, enabled| SourceEntry {
+        source: Source {
+            center,
+            axis,
+            kind: SourceKind::ChargedDisc { charge, radius },
+        },
+        enabled,
+    };
+    SourceScene {
+        display: SourceDisplay::Electric,
+        softening: 0.3,
+        entries: vec![
+            disc(DVec3::new(0.2, -0.1, 0.3), DVec3::Z, 4.0, 1.5, true),
+            disc(DVec3::ZERO, DVec3::X, 20.0, 3.0, false),
+        ],
+        ..SourceScene::default()
+    }
+}
+
+#[test]
+fn active_softened_charged_discs_show_live_integral_and_explain_formula_limit() {
+    let ctx = context();
+    let mut app = VfApp::new();
+    app.layout.help_visible = false;
+    let scene = softened_charged_disc_scene();
+    assert!(app.state.set_source_scene(scene.clone()));
+    assert!(app.state.set_formula("0, 0, -1".into()));
+    app.state.set_mode(true);
+    app.state.set_plane_enabled(true);
+    app.state.set_mode(false);
+    let dormant_formula = app.state.formula.clone();
+    let plane = app.state.plane_frame();
+    let size = vec2(1280.0, 1000.0);
+    app_idle(&ctx, &mut app, size, 3);
+    click_app_label(&ctx, &mut app, size, "Sources");
+    click_app_button(&ctx, &mut app, TOGGLE_SHOW);
+    app_idle(&ctx, &mut app, size, 3);
+
+    let out = app_output(&ctx, &mut app, size, Vec::new());
+    let shown = texts(&out).join("\n");
+    assert!(
+        shown.contains("Electric field from softened charged discs"),
+        "the panel names the committed disc model: {shown}"
+    );
+    assert!(shown.contains("Live committed Sources model"), "{shown}");
+    assert!(
+        shown.contains("1 enabled discs"),
+        "disabled discs are omitted: {shown}"
+    );
+    assert!(
+        shown.contains("Disc 1: Q=4, R=1.5"),
+        "committed disc is listed: {shown}"
+    );
+    assert!(
+        shown.contains("∫") && shown.contains("∑"),
+        "the rendered equation contains both the surface integral and enabled-source sum: {shown}"
+    );
+    assert!(
+        !shown.contains("Disc 2:"),
+        "disabled disc is omitted: {shown}"
+    );
+    assert!(
+        shown.contains("Formula editor cannot represent the full bound integral"),
+        "{shown}"
+    );
+    assert!(
+        shown.contains("axial"),
+        "axial evaluation is identified: {shown}"
+    );
+    assert!(
+        shown.contains("adaptive"),
+        "off-axis evaluation is identified: {shown}"
+    );
+    assert!(
+        shown.contains("normalized Coulomb"),
+        "unit convention is identified: {shown}"
+    );
+    assert!(
+        shown.contains("projected onto the selected plane"),
+        "projection is identified: {shown}"
+    );
+    assert!(
+        shown.contains("Inactive Formula reference\n0, 0, -1"),
+        "dormant Formula remains clearly separate from the active equation: {shown}"
+    );
+    assert_eq!(app.state.formula, dormant_formula);
+    assert_eq!(app.state.plane_frame(), plane);
+    assert!(node_rect(&out, "Open in Formula").is_none());
+
+    let mut edited_scene = scene;
+    let SourceKind::ChargedDisc { charge, .. } = &mut edited_scene.entries[0].source.kind else {
+        unreachable!()
+    };
+    *charge = 2.4;
+    assert!(app.state.set_source_scene(edited_scene));
+    let edited = app_output(&ctx, &mut app, size, Vec::new());
+    let edited_text = texts(&edited).join("\n");
+    assert!(
+        edited_text.contains("Disc 1: Q=2.4"),
+        "equation panel reflects the latest committed disc parameter: {edited_text}"
+    );
+    assert_eq!(app.state.formula, dormant_formula);
+}
+
+#[test]
+fn maximum_charged_disc_list_scroll_reaches_final_integral_row() {
+    let ctx = context();
+    let mut app = VfApp::new();
+    app.layout.help_visible = false;
+    let mut scene = softened_charged_disc_scene();
+    let source = scene.entries[0].source;
+    scene.entries = (0..64)
+        .map(|_| SourceEntry {
+            source,
+            enabled: true,
+        })
+        .collect();
+    assert!(app.state.set_source_scene(scene));
+    let size = vec2(1280.0, 1000.0);
+    app_idle(&ctx, &mut app, size, 3);
+    click_app_label(&ctx, &mut app, size, "Sources");
+    click_app_button(&ctx, &mut app, TOGGLE_SHOW);
+    app_idle(&ctx, &mut app, size, 3);
+
+    let initial = app_output(&ctx, &mut app, size, Vec::new());
+    let first_disc = text_center(&initial, "Disc 1: Q=4")
+        .unwrap_or_else(|| panic!("first disc row should be visible: {:?}", texts(&initial)));
+    let mut scrolled = initial;
+    for _ in 0..12 {
+        scrolled = app_output(
+            &ctx,
+            &mut app,
+            size,
+            vec![
+                egui::Event::PointerMoved(first_disc),
+                egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: vec2(0.0, -240.0),
+                    phase: egui::TouchPhase::Move,
+                    source: egui::MouseWheelSource::Wheel,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        if text_center(&scrolled, "∑").is_some()
+            || text_center(&scrolled, "E(r)=sum_i Q_i/(pi R_i^2)").is_some()
+        {
+            break;
+        }
+    }
+    let visible = texts(&scrolled).join("\n");
+    assert!(
+        text_center(&scrolled, "∑").is_some()
+            || text_center(&scrolled, "E(r)=sum_i Q_i/(pi R_i^2)").is_some(),
+        "scrolling over the disc parameter list reaches the final sum/integral row: {visible}"
+    );
+}
+
+#[test]
+fn charged_disc_equation_reports_mixed_empty_and_non_electric_scenes() {
+    let ctx = context();
+    let mut mixed = softened_charged_disc_scene();
+    mixed.entries.push(SourceEntry {
+        source: Source {
+            center: DVec3::ZERO,
+            axis: DVec3::Z,
+            kind: SourceKind::PointCharge { charge: 1.0 },
+        },
+        enabled: true,
+    });
+    let empty = SourceScene {
+        display: SourceDisplay::Electric,
+        ..SourceScene::default()
+    };
+
+    for (scene, expected) in [
+        (mixed, "mixed. The disc integral applies only"),
+        (empty, "no enabled sources are displayed"),
+        (
+            SourceScene {
+                display: SourceDisplay::Magnetic,
+                ..softened_charged_disc_scene()
+            },
+            "Formula transfer unavailable",
+        ),
+        (
+            SourceScene {
+                display: SourceDisplay::Both,
+                ..softened_charged_disc_scene()
+            },
+            "displays Electric and Magnetic separately",
+        ),
+    ] {
+        let mut state = State::new(false);
+        state.set_field_mode(FieldMode::Sources);
+        assert!(state.set_source_scene(scene));
+        let mut panel = FormulaTypesetPanelState::default();
+        let (out, action) = equation_output(&ctx, &mut panel, &state, Vec::new());
+        let shown = texts(&out).join("\n");
+        assert!(shown.contains(expected), "expected {expected:?}: {shown}");
+        assert!(
+            action.is_none(),
+            "unavailable model must not trigger transfer"
+        );
+        assert!(node_rect(&out, "Open snapshot in Formula").is_none());
     }
 }
 
@@ -1215,7 +1424,7 @@ fn empty_and_invalid_source_scenes_explain_formula_transfer_refusal() {
         (
             SourceDisplay::Electric,
             false,
-            "no enabled point charges are displayed",
+            "no enabled sources are displayed",
         ),
         (
             SourceDisplay::Electric,
@@ -1904,22 +2113,18 @@ fn controls_equation_preference_survives_scalar_plot_in_wide_and_compact() {
         );
         assert!(!texts(&scalar).iter().any(|text| text == "Typeset formula"));
         assert!(!texts(&scalar).iter().any(|text| text == "Show equation"));
-        assert!(
-            texts(&scalar)
-                .iter()
-                .any(|text| text.contains("unavailable"))
-        );
+        assert!(texts(&scalar)
+            .iter()
+            .any(|text| text.contains("unavailable")));
 
         click_app_label(&ctx, &mut app, size, "Vector field");
         app_idle(&ctx, &mut app, size, 6);
         let restored = app_output(&ctx, &mut app, size, Vec::new());
         assert!(app.state.is_vector_mode());
         assert!(app.formula_typeset.open);
-        assert!(
-            texts(&restored)
-                .iter()
-                .any(|text| text == "Typeset formula")
-        );
+        assert!(texts(&restored)
+            .iter()
+            .any(|text| text == "Typeset formula"));
         let restored_panel = node_rect(&restored, "Typeset formula").unwrap();
         assert_eq!(
             restored_panel.min, moved.min,
