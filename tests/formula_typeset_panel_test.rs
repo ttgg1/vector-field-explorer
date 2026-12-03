@@ -311,6 +311,227 @@ fn softened_finite_line_scene() -> SourceScene {
     }
 }
 
+fn softened_charged_ring_scene() -> SourceScene {
+    let ring = |center, axis, charge, radius, enabled| SourceEntry {
+        source: Source {
+            center,
+            axis,
+            kind: SourceKind::ChargedRing { charge, radius },
+        },
+        enabled,
+    };
+    SourceScene {
+        display: SourceDisplay::Electric,
+        softening: 0.3,
+        entries: vec![
+            ring(DVec3::new(0.2, -0.3, 0.1), DVec3::Z, 1.7, 1.2, true),
+            ring(
+                DVec3::new(-0.4, 0.5, 0.2),
+                DVec3::new(0.0, 1.0, 1.0).normalize(),
+                -0.8,
+                0.7,
+                true,
+            ),
+            ring(DVec3::ZERO, DVec3::Z, 20.0, 3.0, false),
+        ],
+        ..SourceScene::default()
+    }
+}
+
+#[test]
+fn active_softened_charged_rings_show_live_integral_and_explain_formula_limit() {
+    let ctx = context();
+    let mut app = VfApp::new();
+    app.layout.help_visible = false;
+    let scene = softened_charged_ring_scene();
+    assert!(app.state.set_source_scene(scene.clone()));
+    assert!(app.state.set_formula("0, 0, -1".into()));
+    app.state.set_mode(true);
+    app.state.set_plane_enabled(true);
+    app.state.set_mode(false);
+    let dormant_formula = app.state.formula.clone();
+    let plane = app.state.plane_frame();
+    let size = vec2(1280.0, 1000.0);
+    app_idle(&ctx, &mut app, size, 3);
+    click_app_label(&ctx, &mut app, size, "Sources");
+    click_app_button(&ctx, &mut app, TOGGLE_SHOW);
+    app_idle(&ctx, &mut app, size, 3);
+
+    let out = app_output(&ctx, &mut app, size, Vec::new());
+    let shown = texts(&out).join("\n");
+    assert!(
+        shown.contains("Electric field from softened charged rings"),
+        "the panel names the committed ring model: {shown}"
+    );
+    assert!(
+        shown.to_lowercase().contains("live committed")
+            && shown.contains("exact")
+            && shown.contains("integral"),
+        "the equation is a live integral model, not a fixed snapshot: {shown}"
+    );
+    assert!(shown.contains("Ring 1: Q=1.7") && shown.contains("Ring 2: Q=-0.8"));
+    assert!(
+        !shown.contains("Ring 3:"),
+        "disabled ring is omitted: {shown}"
+    );
+    assert!(
+        shown.contains("δ_i ≤ 1/8") && shown.contains("adaptive quadrature"),
+        "the numerical evaluation method and its boundary are disclosed: {shown}"
+    );
+    assert!(
+        shown.contains("Formula") && shown.contains("bound integral"),
+        "the Formula limitation is explained: {shown}"
+    );
+    assert!(
+        (shown.contains("∫") || shown.contains("integral_0"))
+            && (shown.contains("∑") || shown.contains("sum_i")),
+        "the displayed equation contains the ring integral and source sum: {shown}"
+    );
+    assert!(
+        !shown.contains("Open snapshot in Formula"),
+        "an inexact Formula transfer is not offered: {shown}"
+    );
+    assert_eq!(app.state.field_mode, FieldMode::Sources);
+    assert_eq!(app.state.sources, scene);
+    assert_eq!(app.state.formula, dormant_formula);
+    assert_eq!(app.state.plane_frame(), plane);
+
+    let mut edited_scene = scene.clone();
+    if let SourceKind::ChargedRing { charge, .. } = &mut edited_scene.entries[0].source.kind {
+        *charge = 2.4;
+    }
+    assert!(app.state.set_source_scene(edited_scene));
+    let edited = app_output(&ctx, &mut app, size, Vec::new());
+    let edited_text = texts(&edited).join("\n");
+    assert!(
+        edited_text.contains("Ring 1: Q=2.4"),
+        "equation panel reflects the latest committed ring parameter: {edited_text}"
+    );
+    assert_eq!(app.state.formula, dormant_formula);
+}
+
+#[test]
+fn maximum_charged_ring_list_scroll_reaches_final_integral_row() {
+    let ctx = context();
+    let mut app = VfApp::new();
+    app.layout.help_visible = false;
+    let mut scene = softened_charged_ring_scene();
+    let source = scene.entries[0].source;
+    scene.entries = (0..64)
+        .map(|_| SourceEntry {
+            source,
+            enabled: true,
+        })
+        .collect();
+    assert!(app.state.set_source_scene(scene));
+    let size = vec2(1280.0, 1000.0);
+    app_idle(&ctx, &mut app, size, 3);
+    click_app_label(&ctx, &mut app, size, "Sources");
+    click_app_button(&ctx, &mut app, TOGGLE_SHOW);
+    app_idle(&ctx, &mut app, size, 3);
+
+    let initial = app_output(&ctx, &mut app, size, Vec::new());
+    let first_ring = text_center(&initial, "Ring 1: Q=1.7")
+        .unwrap_or_else(|| panic!("first ring row should be visible: {:?}", texts(&initial)));
+    let scroll_pos = first_ring;
+    let mut scrolled = initial;
+    for _ in 0..12 {
+        scrolled = app_output(
+            &ctx,
+            &mut app,
+            size,
+            vec![
+                egui::Event::PointerMoved(scroll_pos),
+                egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: vec2(0.0, -240.0),
+                    phase: egui::TouchPhase::Move,
+                    source: egui::MouseWheelSource::Wheel,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        if text_center(&scrolled, "∑").is_some()
+            || text_center(&scrolled, "E(r)=sum_i Q_i/(2*pi)").is_some()
+        {
+            break;
+        }
+    }
+    let visible = texts(&scrolled).join("\n");
+    assert!(
+        text_center(&scrolled, "∑").is_some()
+            || text_center(&scrolled, "E(r)=sum_i Q_i/(2*pi)").is_some(),
+        "scrolling over the ring parameter list reaches the final sum/integral row: {visible}"
+    );
+    assert!(text_center(
+        &scrolled,
+        "Sources publishes a bounded numerical evaluation"
+    )
+    .is_some());
+    assert!(text_center(&scrolled, "Formula transfer unavailable").is_some());
+}
+
+#[test]
+fn charged_ring_equation_matches_axial_solution_and_independent_off_axis_integral() {
+    let scene = softened_charged_ring_scene();
+    let source = scene.entries[0].source;
+    let SourceKind::ChargedRing { charge, radius } = source.kind else {
+        panic!("fixture must be a charged ring");
+    };
+    let enabled = [source];
+    let limits = WorkLimits::default();
+    let set = SourceSet::new(&enabled, &limits, &|| false).unwrap();
+    let options = EvalOptions {
+        softening: scene.softening,
+        accuracy: AccuracyRequest {
+            epsilon: 1e-10,
+            ..AccuracyRequest::default()
+        },
+        ..EvalOptions::default()
+    };
+    let mut evaluator = Evaluator::new(&set, options, &|| false).unwrap();
+
+    let axial_z = 0.9;
+    let axial_point = source.center + source.axis * axial_z;
+    let axial = evaluator.evaluate(axial_point, &|| false).electric;
+    let FamilyResult::TargetMet(axial) = axial else {
+        panic!("axial source sample must meet the requested accuracy: {axial:?}");
+    };
+    let expected_axial = source.axis
+        * (charge * axial_z
+            / (radius * radius + axial_z * axial_z + scene.softening * scene.softening).powf(1.5));
+    assert!((axial.value - expected_axial).length() < 1e-10);
+
+    // At this off-axis point δ > 1/8, so Sources uses bounded adaptive
+    // quadrature. This independent midpoint sum evaluates the displayed
+    // angular integral directly and does not call the source evaluator.
+    let radial = source.axis.any_orthonormal_vector();
+    let off_axis_point = source.center + radial * 0.36 + source.axis * 0.7;
+    let off_axis = evaluator.evaluate(off_axis_point, &|| false).electric;
+    let FamilyResult::TargetMet(off_axis) = off_axis else {
+        panic!("off-axis source sample must meet the requested accuracy: {off_axis:?}");
+    };
+    const N: usize = 65_536;
+    let basis_1 = radial;
+    let basis_2 = source.axis.cross(basis_1);
+    let mut expected = DVec3::ZERO;
+    for k in 0..N {
+        let phi = std::f64::consts::TAU * (k as f64 + 0.5) / N as f64;
+        let ring_point = source.center + radius * (basis_1 * phi.cos() + basis_2 * phi.sin());
+        let displacement = off_axis_point - ring_point;
+        expected += displacement
+            / (displacement.length_squared() + scene.softening * scene.softening).powf(1.5);
+    }
+    expected *= charge / N as f64;
+    let tolerance = 2e-8 * (1.0 + expected.length());
+    assert!(
+        (off_axis.value - expected).length() <= tolerance,
+        "public Sources result {:?} differs from independent angular integral {:?} by more than {tolerance}",
+        off_axis.value,
+        expected
+    );
+}
+
 #[test]
 fn active_softened_point_charges_show_the_equation_and_snapshot_action() {
     let ctx = context();
@@ -1163,6 +1384,16 @@ fn texts(out: &egui::FullOutput) -> Vec<String> {
             _ => None,
         })
         .collect()
+}
+
+fn text_center(out: &egui::FullOutput, text: &str) -> Option<egui::Pos2> {
+    out.shapes.iter().find_map(|clipped| match &clipped.shape {
+        egui::Shape::Text(shape) if shape.galley.text().starts_with(text) => {
+            let rect = egui::Rect::from_min_size(shape.pos, shape.galley.size());
+            clipped.clip_rect.intersects(rect).then_some(rect.center())
+        }
+        _ => None,
+    })
 }
 
 fn nodes(out: &egui::FullOutput) -> Vec<(egui::Role, String)> {
