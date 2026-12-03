@@ -188,6 +188,120 @@ impl FiniteLineFlow {
     }
 }
 
+/// Adaptive Electric charged-ring Sources flow with one bounded evaluator per
+/// snapshot. `RefCell` lets the shared RK flow reuse the evaluator's scratch.
+#[derive(Debug)]
+pub struct ChargedRingFlow {
+    evaluator: RefCell<crate::sources::Evaluator>,
+    allow_inaccurate: bool,
+    work_used: Cell<u64>,
+    snapshot_work_limit: u64,
+    query_work_limit: u64,
+}
+
+impl ChargedRingFlow {
+    pub(crate) fn new(scene: &crate::source_scene::SourceScene) -> Option<Self> {
+        Self::with_policy(
+            scene,
+            crate::sources::AccuracyRequest::default(),
+            65_536,
+            FINITE_LINE_SNAPSHOT_WORK_LIMIT,
+        )
+    }
+
+    /// Configure a bounded snapshot for external regression tests.
+    ///
+    /// Test modules must live in `tests/` in this crate, so they cannot call
+    /// the private flow constructor. This narrow seam lets those integration
+    /// tests force accuracy, query, and cumulative-work boundaries; production
+    /// [`ChargedRingFlow::new`] always keeps the documented defaults.
+    #[doc(hidden)]
+    pub fn with_policy_for_tests(
+        scene: &crate::source_scene::SourceScene,
+        accuracy: crate::sources::AccuracyRequest,
+        max_queries: u64,
+        snapshot_work_limit: u64,
+    ) -> Option<Self> {
+        Self::with_policy(scene, accuracy, max_queries, snapshot_work_limit)
+    }
+
+    fn with_policy(
+        scene: &crate::source_scene::SourceScene,
+        accuracy: crate::sources::AccuracyRequest,
+        max_queries: u64,
+        snapshot_work_limit: u64,
+    ) -> Option<Self> {
+        use crate::sources::{EvalOptions, Evaluator, SourceSet, WorkLimits};
+
+        let sources: Vec<_> = scene
+            .enabled_sources()
+            .filter(|source| matches!(source.kind, crate::sources::SourceKind::ChargedRing { .. }))
+            .copied()
+            .collect();
+        let limits = WorkLimits {
+            work_per_family: FINITE_LINE_WORK_PER_QUERY,
+            cells_per_family: 2_048,
+            max_queries,
+            ..WorkLimits::default()
+        };
+        let set = SourceSet::new(&sources, &limits, &|| false).ok()?;
+        let options = EvalOptions {
+            softening: scene.softening,
+            accuracy,
+            limits,
+        };
+        let evaluator = Evaluator::new(&set, options, &|| false).ok()?;
+        Some(Self {
+            evaluator: RefCell::new(evaluator),
+            allow_inaccurate: scene.allow_inaccurate,
+            work_used: Cell::new(0),
+            snapshot_work_limit,
+            query_work_limit: limits.work_per_family,
+        })
+    }
+}
+
+impl Flow for ChargedRingFlow {
+    fn eval(&self, point: Vec3, _t: f32) -> Option<Vec3> {
+        use crate::sources::FamilyResult;
+
+        if self.work_used.get() >= self.snapshot_work_limit {
+            return None;
+        }
+        let sample = self
+            .evaluator
+            .borrow_mut()
+            .evaluate(point.as_dvec3(), &|| false);
+        let estimate = match sample.electric {
+            FamilyResult::TargetMet(estimate) => {
+                self.charge_work(estimate.diagnostics.work_units);
+                estimate
+            }
+            FamilyResult::AccuracyNotMet(estimate, _) => {
+                self.charge_work(estimate.diagnostics.work_units);
+                if !self.allow_inaccurate {
+                    return None;
+                }
+                estimate
+            }
+            FamilyResult::Unavailable(_) => {
+                self.charge_work(self.query_work_limit);
+                return None;
+            }
+        };
+        let value = estimate.value.as_vec3();
+        (value.is_finite() && value.abs().max_element() <= f32::MAX).then_some(value)
+    }
+}
+
+impl ChargedRingFlow {
+    fn charge_work(&self, work: u64) {
+        debug_assert!(work <= self.query_work_limit);
+        self.work_used
+            .set(self.work_used.get().saturating_add(work));
+    }
+}
+
 impl Flow for FiniteLineFlow {
     fn eval(&self, point: Vec3, _t: f32) -> Option<Vec3> {
         use crate::sources::FamilyResult;
@@ -242,6 +356,7 @@ pub enum SceneFlow<'a> {
     World(&'a FieldExpr),
     Sources(PointChargeFlow<'a>, Option<PlaneFrame>),
     FiniteLineSources(Box<FiniteLineFlow>, Option<PlaneFrame>),
+    ChargedRingSources(Box<ChargedRingFlow>, Option<PlaneFrame>),
     MagneticSources(StraightWireFlow<'a>, Option<PlaneFrame>),
     Unavailable,
     Plane(PlaneFlow<'a>),
@@ -264,6 +379,12 @@ impl Flow for SceneFlow<'_> {
             }
             .eval(point, t),
             SceneFlow::FiniteLineSources(field, None) => field.eval(point, t),
+            SceneFlow::ChargedRingSources(field, Some(frame)) => PlaneFlow {
+                field: field.as_ref(),
+                frame: *frame,
+            }
+            .eval(point, t),
+            SceneFlow::ChargedRingSources(field, None) => field.eval(point, t),
             SceneFlow::MagneticSources(field, Some(frame)) => PlaneFlow {
                 field,
                 frame: *frame,
@@ -280,6 +401,7 @@ impl Flow for SceneFlow<'_> {
         match self {
             SceneFlow::Sources(_, plane)
             | SceneFlow::FiniteLineSources(_, plane)
+            | SceneFlow::ChargedRingSources(_, plane)
             | SceneFlow::MagneticSources(_, plane) => plane.is_some(),
             SceneFlow::Unavailable | SceneFlow::World(_) => false,
             SceneFlow::Plane(flow) => flow.zero_velocity_is_stationary(),
