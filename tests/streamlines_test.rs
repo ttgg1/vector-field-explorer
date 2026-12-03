@@ -362,6 +362,257 @@ fn mixed_sphere_sources_remain_unavailable_in_normal_app_ui() {
 }
 
 #[test]
+fn magnetic_current_loop_streamlines_can_be_enabled_from_normal_controls_ui() {
+    use vector_field_explorer::source_scene::{FieldMode, SourceDisplay, SourceKindTag};
+    use vector_field_explorer::sources::SourceKind;
+
+    let ctx = support::context();
+    ctx.enable_accesskit();
+    ctx.all_styles_mut(|style| style.animation_time = 0.0);
+    let mut app = VfApp::new();
+    app.layout.help_visible = false;
+    app.layout.sources_expanded = true;
+    app.layout.controls_expanded = true;
+    app.state.set_mode(true);
+    app.state.set_field_mode(FieldMode::Sources);
+    app.state.set_formula("0, 0, -1".into());
+    let mut scene = app.state.sources.clone();
+    scene.display = SourceDisplay::Magnetic;
+    scene.softening = 1.0;
+    let mut current_loop = SourceKindTag::CurrentLoop.default_source();
+    current_loop.kind = SourceKind::CurrentLoop {
+        current: 1.0,
+        radius: 1.0,
+    };
+    scene.add(current_loop).unwrap();
+    app.state.set_source_scene(scene.clone());
+    app.state
+        .apply_generated_seeds(&[Vec3::new(1.0, 0.0, 0.4)])
+        .expect("a current loop streamline seed is valid");
+    let seeds = app.state.seed_layout().clone();
+
+    let before = app_idle(&ctx, &mut app, 3);
+    let checkbox_disabled = before
+        .platform_output
+        .accesskit_update
+        .as_ref()
+        .and_then(|update| {
+            update.nodes.iter().find_map(|(_, node)| {
+                (node.role() == egui::Role::CheckBox && node.label() == Some("Streamlines"))
+                    .then(|| node.is_disabled())
+            })
+        })
+        .expect("normal Controls panel exposes Streamlines");
+    assert!(
+        !checkbox_disabled,
+        "valid homogeneous current loops enable the normal Controls checkbox"
+    );
+    click_app_checkbox(&ctx, &mut app, "Streamlines");
+    let after = app_idle(&ctx, &mut app, 3);
+    assert!(app.state.streamlines, "the checkbox enables streamlines");
+    assert_eq!(
+        app.state.sources, scene,
+        "the committed current loop source is preserved"
+    );
+    assert_eq!(app.state.formula, "0, 0, -1", "Formula remains dormant");
+    assert_eq!(
+        app.state.seed_layout(),
+        &seeds,
+        "explicit seeds are preserved"
+    );
+    assert!(
+        !app.state.snapshot().lines.is_empty(),
+        "the normal app traces the active current loop scene"
+    );
+    assert!(
+        painted_texts(&after)
+            .iter()
+            .any(|text| text
+                .contains("series for δ ≤ 1/8 and bounded adaptive quadrature otherwise")),
+        "the normal Sources panel explains axial and off-axis current loop evaluation"
+    );
+
+    click_app_checkbox(&ctx, &mut app, "Streamlines");
+    let disabled = app_idle(&ctx, &mut app, 3);
+    assert!(!app.state.streamlines, "the checkbox disables streamlines");
+    assert!(
+        app.state.snapshot().lines.is_empty(),
+        "disabling Streamlines hides the current loop trace"
+    );
+    assert_eq!(
+        app.state.sources, scene,
+        "the committed current loop source is preserved"
+    );
+    assert_eq!(app.state.formula, "0, 0, -1", "Formula remains dormant");
+    assert_eq!(
+        app.state.seed_layout(),
+        &seeds,
+        "explicit seeds are preserved"
+    );
+    assert!(
+        painted_texts(&disabled)
+            .iter()
+            .any(|text| text
+                .contains("series for δ ≤ 1/8 and bounded adaptive quadrature otherwise")),
+        "the model explanation remains visible when tracing is off"
+    );
+}
+
+fn magnetic_current_loop_scene() -> vector_field_explorer::source_scene::SourceScene {
+    use vector_field_explorer::source_scene::{SourceDisplay, SourceKindTag, SourceScene};
+
+    let mut scene = SourceScene {
+        display: SourceDisplay::Magnetic,
+        softening: 1.0,
+        ..SourceScene::default()
+    };
+    scene
+        .add(SourceKindTag::CurrentLoop.default_source())
+        .unwrap();
+    scene
+}
+
+#[test]
+fn magnetic_current_loop_traces_match_world_and_projected_evaluator_tangents() {
+    use vector_field_explorer::source_scene::{FieldMode, SourceEntry, SourceKindTag};
+    use vector_field_explorer::sources::{
+        EvalOptions, Evaluator, FamilyResult, SourceKind, SourceSet, WorkLimits,
+    };
+
+    let mut state = State::new(true);
+    state.set_field_mode(FieldMode::Sources);
+    let mut scene = magnetic_current_loop_scene();
+    let source = &mut scene.entries[0].source;
+    source.center = glam::DVec3::new(0.25, -0.5, 0.125);
+    source.axis = glam::DVec3::Y;
+    let center = source.center.as_vec3();
+    scene.entries.push(SourceEntry {
+        source: SourceKindTag::Solenoid.default_source(),
+        enabled: false,
+    });
+    let enabled: Vec<_> = scene.enabled_sources().copied().collect();
+    let limits = WorkLimits::default();
+    let set = SourceSet::new(&enabled, &limits, &|| false).unwrap();
+    let mut evaluator = Evaluator::new(
+        &set,
+        EvalOptions {
+            softening: scene.softening,
+            ..EvalOptions::default()
+        },
+        &|| false,
+    )
+    .unwrap();
+    let mut magnetic = |point: Vec3| {
+        let result = evaluator.evaluate(point.as_dvec3(), &|| false).magnetic;
+        let FamilyResult::TargetMet(estimate) = result else {
+            panic!("expected target-met magnetic field at {point:?}: {result:?}");
+        };
+        estimate.value.as_vec3()
+    };
+    state.set_source_scene(scene.clone());
+    let axial_seed = center + 0.5 * Vec3::Y;
+    let axial = magnetic(axial_seed);
+    let expected_axial = std::f64::consts::TAU / (1.0 + 0.25 + scene.softening.powi(2)).powf(1.5);
+    assert!((f64::from(axial.y) - expected_axial).abs() < 1e-6);
+    assert_eq!(axial.x, 0.0);
+    assert_eq!(axial.z, 0.0);
+
+    let opts = StreamlineOpts {
+        max_len: 4,
+        step_scale: 0.005,
+        both_directions: false,
+    };
+    let tangent = |state: &State, seed| {
+        let line = trace_at(&state.scene_flow(), seed, &state.scene_domain(), &opts, 0.0);
+        assert!(line.len() > 1, "expected a path from {seed:?}");
+        (line[1] - line[0]).normalize()
+    };
+    assert!(tangent(&state, axial_seed).dot(axial.normalize()) > 0.999);
+
+    let off_axis = center + Vec3::new(0.5, 0.25, 0.375);
+    let field = magnetic(off_axis);
+    for time in [0.0, 17.0] {
+        let actual = state.scene_flow().eval(off_axis, time).unwrap();
+        assert!((actual - field).length() < 1e-6);
+    }
+    assert!(tangent(&state, off_axis).dot(field.normalize()) > 0.995);
+
+    let mut reversed = scene.clone();
+    reversed.entries[0].source.kind = SourceKind::CurrentLoop {
+        current: -1.0,
+        radius: 1.0,
+    };
+    state.set_source_scene(reversed);
+    assert!(tangent(&state, off_axis).dot(field.normalize()) < -0.995);
+
+    state.set_source_scene(scene);
+    state.set_plane_enabled(true);
+    state.set_plane_axis(PlaneAxis::X);
+    state.set_mode(false);
+    let frame = state.plane_frame().unwrap();
+    let plane_seed = Vec3::new(0.25, 0.375, 0.0);
+    let world_field = magnetic(frame.to_world(plane_seed));
+    let expected = frame.project(world_field);
+    assert!(world_field.dot(frame.normal).abs() > 1e-4);
+    let actual = state.scene_flow().eval(plane_seed, 0.0).unwrap();
+    assert!((actual - expected).length() < 1e-6);
+    assert!(tangent(&state, plane_seed).dot(expected.normalize()) > 0.995);
+}
+
+#[test]
+fn magnetic_current_loop_respects_accuracy_query_and_strict_snapshot_limits() {
+    use vector_field_explorer::flow::CurrentLoopFlow;
+    use vector_field_explorer::sources::{
+        AccuracyRequest, EvalOptions, Evaluator, FamilyResult, SourceSet, WorkLimits,
+    };
+
+    let mut scene = magnetic_current_loop_scene();
+    let query = Vec3::new(0.0, 0.0, 0.5);
+    let strict = AccuracyRequest {
+        epsilon: 1e-30,
+        ..AccuracyRequest::default()
+    };
+    let enabled: Vec<_> = scene.enabled_sources().copied().collect();
+    let limits = WorkLimits {
+        work_per_family: 2_048,
+        cells_per_family: 2_048,
+        ..WorkLimits::default()
+    };
+    let set = SourceSet::new(&enabled, &limits, &|| false).unwrap();
+    let mut evaluator = Evaluator::new(
+        &set,
+        EvalOptions {
+            softening: scene.softening,
+            accuracy: strict,
+            limits,
+        },
+        &|| false,
+    )
+    .unwrap();
+    let sample = evaluator.evaluate(query.as_dvec3(), &|| false).magnetic;
+    let FamilyResult::AccuracyNotMet(estimate, _) = sample else {
+        panic!("expected a complete estimate without meeting the target, got {sample:?}");
+    };
+    let flow = CurrentLoopFlow::with_policy_for_tests(&scene, strict, 8, 2_000_000).unwrap();
+    assert_eq!(flow.eval(query, 0.0), None);
+    scene.allow_inaccurate = true;
+    let one_query = CurrentLoopFlow::with_policy_for_tests(&scene, strict, 1, 2_000_000).unwrap();
+    assert_eq!(one_query.eval(query, 0.0), Some(estimate.value.as_vec3()));
+    assert_eq!(one_query.eval(query, 0.0), None);
+
+    let accuracy = AccuracyRequest::default();
+    let short = CurrentLoopFlow::with_policy_for_tests(&scene, accuracy, 8, 2_047).unwrap();
+    assert_eq!(short.eval(Vec3::ZERO, 0.0), None);
+    let one_reservation =
+        CurrentLoopFlow::with_policy_for_tests(&scene, accuracy, 8, 2_048).unwrap();
+    assert!(one_reservation.eval(Vec3::ZERO, 0.0).is_some());
+    assert_eq!(one_reservation.eval(Vec3::ZERO, 0.0), None);
+    let unavailable = CurrentLoopFlow::with_policy_for_tests(&scene, accuracy, 8, 2_048).unwrap();
+    assert_eq!(unavailable.eval(Vec3::splat(f32::NAN), 0.0), None);
+    assert_eq!(unavailable.eval(Vec3::ZERO, 0.0), None);
+}
+
+#[test]
 fn charged_disc_streamlines_can_be_enabled_from_normal_controls_ui() {
     use vector_field_explorer::source_scene::{FieldMode, SourceDisplay, SourceKindTag};
     use vector_field_explorer::sources::SourceKind;
