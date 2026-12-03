@@ -28,6 +28,7 @@ const MAX_SOURCE_FORMULA_BYTES: usize = 1_000_000;
 const SOURCE_FORMULA_RANGE_ERROR: &str =
     "Formula transfer unavailable: the finite line snapshot exceeds Formula's expression range.";
 const FINITE_LINE_NUMERIC_RANGE_ERROR: &str = "Formula transfer unavailable: finite-line values exceed Formula's safe numeric envelope (maximum centre-to-view displacement per axis 1e24, length 1e-24 to 1e100, softening 1e-12 to 1e24, and absolute charge per length per softening at most 1e35 per enabled line divided by the enabled line count; charge density must be representable).";
+const CHARGED_RING_FORMULA_UNAVAILABLE: &str = "Formula transfer unavailable: the Formula editor cannot represent a bound integral for this exact charged-ring field; no approximation is offered.";
 
 /// Session-only panel state: nothing here enters the scene or settings envelope.
 #[derive(Debug, Clone, Default)]
@@ -294,6 +295,95 @@ fn sources_point_charge_formula(scene: &SourceScene) -> Result<String, &'static 
     Ok(format!("({})", components.join(", ")))
 }
 
+fn sources_charged_ring_integral(
+    scene: &SourceScene,
+) -> Result<[(&'static str, &'static str); 4], &'static str> {
+    let mut enabled_rings = 0;
+    for entry in scene.entries.iter().filter(|entry| entry.enabled) {
+        if !matches!(entry.source.kind, SourceKind::ChargedRing { .. }) {
+            return Err(
+                "The displayed Electric field is mixed. The ring integral applies only when every enabled source is a charged ring.",
+            );
+        }
+        enabled_rings += 1;
+    }
+    if enabled_rings == 0 {
+        return Err("Formula transfer unavailable: no enabled charged rings are displayed.");
+    }
+
+    Ok([
+        (
+            r"\mathbf{v}_i(\phi)=\cos\phi\,\mathbf{e}_{i,1}+\sin\phi\,\mathbf{e}_{i,2}",
+            "v_i(phi)=cos(phi)e_i,1+sin(phi)e_i,2",
+        ),
+        (
+            r"\mathbf{r}_i(\phi)=\mathbf{c}_i+R_i\mathbf{v}_i(\phi)",
+            "r_i(phi)=c_i+R_i v_i(phi)",
+        ),
+        (
+            r"K_i(\mathbf{r},\phi)=\frac{\mathbf{r}-\mathbf{r}_i(\phi)}{\bigl(\lVert\mathbf{r}-\mathbf{r}_i(\phi)\rVert^2+a^2\bigr)^{3/2}}",
+            "K_i(r,phi)=(r-r_i(phi))/(|r-r_i(phi)|^2+a^2)^(3/2)",
+        ),
+        (
+            r"\mathbf{E}(\mathbf{r})=\sum_{i\in\mathrm{enabled}}\frac{Q_i}{2\pi}\int_0^{2\pi}K_i(\mathbf{r},\phi)\,d\phi",
+            "E(r)=sum_i Q_i/(2*pi) integral_0^(2*pi) K_i(r,phi) dphi",
+        ),
+    ])
+}
+
+fn show_charged_ring_equation(ui: &mut Ui, scene: &SourceScene, body_height: f32) {
+    let equation = match sources_charged_ring_integral(scene) {
+        Ok(equation) => equation,
+        Err(reason) => {
+            ui.label(reason);
+            return;
+        }
+    };
+    let enabled_rings = scene.enabled_sources().count();
+    ui.label("Electric field from softened charged rings");
+    ui.weak(format!(
+        "Live committed Sources model: {enabled_rings} enabled rings; total charges Q_i, centres c_i, radii R_i and axes n_i follow committed Sources edits. Disabled sources are omitted. Softening a = {}. Uniform ring charge uses the same normalized Coulomb convention as the point-charge field.",
+        format_number(scene.softening)
+    ));
+    ui.weak(
+        "For each ring, e_i,1 and e_i,2 are any orthonormal basis perpendicular to its unit axis n_i, with e_i,2 = n_i × e_i,1. The integral is the exact softened field model.",
+    );
+    ui.weak(
+        "Sources publishes a bounded numerical evaluation of this integral: it uses a series for δ_i ≤ 1/8, with δ_i = 2ρ_i R_i/(ρ_i² + R_i² + z_i² + a²), where ρ_i and z_i are the local radial and axial query coordinates relative to ring i; bounded adaptive quadrature is used otherwise. Sample accuracy and availability follow the Sources evaluator. The displayed world field is projected onto the selected plane in plane views.",
+    );
+    ui.label(CHARGED_RING_FORMULA_UNAVAILABLE);
+    egui::ScrollArea::vertical()
+        .max_height(body_height)
+        .show(ui, |ui| {
+            for (index, entry) in scene
+                .entries
+                .iter()
+                .filter(|entry| entry.enabled)
+                .enumerate()
+            {
+                let SourceKind::ChargedRing { charge, radius } = entry.source.kind else {
+                    unreachable!("the displayed ring model validated all enabled sources")
+                };
+                let source = entry.source;
+                ui.small(format!(
+                    "Ring {}: Q={}, R={}, c=({}, {}, {}), unit axis n=({}, {}, {})",
+                    index + 1,
+                    format_number(charge),
+                    format_number(radius),
+                    format_number(source.center.x),
+                    format_number(source.center.y),
+                    format_number(source.center.z),
+                    format_number(source.axis.x),
+                    format_number(source.axis.y),
+                    format_number(source.axis.z),
+                ));
+            }
+            for (equation_line, fallback) in equation {
+                crate::ui::math_view::paint_tex_or_linear(ui, Some(equation_line), fallback);
+            }
+        });
+}
+
 fn sources_straight_wire_formula(scene: &SourceScene) -> Result<String, &'static str> {
     let mut wires = Vec::new();
     for entry in scene.entries.iter().filter(|entry| entry.enabled) {
@@ -494,6 +584,20 @@ fn show_sources_equation(ui: &mut Ui, state: &State, body_height: f32) -> Option
     ui.label("Active Sources equation");
     if state.sources.validate().is_err() {
         ui.label("Formula transfer unavailable: the committed source scene is invalid.");
+        return None;
+    }
+    if state.sources.display == SourceDisplay::Electric
+        && matches!(
+            state
+                .sources
+                .entries
+                .iter()
+                .find(|entry| entry.enabled)
+                .map(|entry| entry.source.kind),
+            Some(SourceKind::ChargedRing { .. })
+        )
+    {
+        show_charged_ring_equation(ui, &state.sources, body_height);
         return None;
     }
     let (result, heading, note, axes) = match state.sources.display {
