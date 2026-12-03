@@ -168,6 +168,7 @@ pub(crate) const SOURCE_STREAMLINE_SEED_LIMIT: usize = 32;
 pub(crate) enum SourceTraceKind {
     Electric,
     FiniteLineElectric,
+    ChargedRingElectric,
     Magnetic,
 }
 
@@ -4164,7 +4165,7 @@ impl State {
         use crate::source_scene::{SourceDisplay, SourceKindTag, scene_error_message};
         if self.sources.display == SourceDisplay::Both {
             return Err(
-                "Both displays two fields. Select Electric to trace softened point or finite line charges, or Magnetic to trace straight wires."
+                "Both displays two fields. Select Electric to trace softened point or finite line charges or softened charged rings, or Magnetic to trace straight wires."
                     .into(),
             );
         }
@@ -4184,6 +4185,8 @@ impl State {
         let magnetic = self.sources.display == SourceDisplay::Magnetic;
         let mut source_count = 0;
         let mut finite_line = false;
+        let mut charged_ring = false;
+        let mut ring_incompatible = false;
         let mut absolute_strength = 0.0;
         for source in self.sources.enabled_sources() {
             let kind = SourceKindTag::of(&source.kind);
@@ -4199,7 +4202,9 @@ impl State {
                 }
             } else {
                 match source.kind {
-                    crate::sources::SourceKind::PointCharge { charge } if !finite_line => {
+                    crate::sources::SourceKind::PointCharge { charge }
+                        if !finite_line && !charged_ring =>
+                    {
                         source_count += 1;
                         absolute_strength += charge.abs();
                     }
@@ -4210,21 +4215,36 @@ impl State {
                         source_count += 1;
                         absolute_strength += charge.abs();
                     }
+                    crate::sources::SourceKind::ChargedRing { charge, .. }
+                        if source_count == 0 || charged_ring =>
+                    {
+                        charged_ring = true;
+                        source_count += 1;
+                        absolute_strength += charge.abs();
+                    }
                     kind if kind.family() == FieldFamily::Electric => {
                         return Err(format!(
-                            "{} is enabled. Trace electric point charges or softened finite line charges of one kind at a time.",
+                            "{} is enabled. Trace electric point charges, softened finite line charges, or softened charged rings of one kind at a time.",
                             SourceKindTag::of(&kind).label()
                         ));
                     }
-                    _ => {}
+                    _ => {
+                        ring_incompatible = true;
+                    }
                 }
             }
+        }
+        if charged_ring && ring_incompatible {
+            return Err(
+                "A non-ring source is enabled. Electric charged-ring streamlines require softened charged rings only."
+                    .into(),
+            );
         }
         if source_count == 0 {
             return Err(if magnetic {
                 "Add or enable a straight wire.".into()
             } else {
-                "Add or enable a point charge or finite line charge.".into()
+                "Add or enable a point charge, finite line charge, or charged ring.".into()
             });
         }
         // Sum the individual peak magnitudes to bound the field everywhere,
@@ -4244,6 +4264,8 @@ impl State {
             if !magnetic {
                 let noun = if finite_line {
                     "finite line charges"
+                } else if charged_ring {
+                    "charged rings"
                 } else if source_count == 1 {
                     "point charge"
                 } else {
@@ -4266,6 +4288,8 @@ impl State {
             if !magnetic {
                 let noun = if finite_line {
                     "finite line charges"
+                } else if charged_ring {
+                    "charged rings"
                 } else if source_count == 1 {
                     "point charge"
                 } else {
@@ -4286,6 +4310,8 @@ impl State {
             SourceTraceKind::Magnetic
         } else if finite_line {
             SourceTraceKind::FiniteLineElectric
+        } else if charged_ring {
+            SourceTraceKind::ChargedRingElectric
         } else {
             SourceTraceKind::Electric
         })
@@ -4305,6 +4331,13 @@ impl State {
                     super::flow::FiniteLineFlow::new(&self.sources)
                         .map(|flow| {
                             SceneFlow::FiniteLineSources(Box::new(flow), self.plane_frame())
+                        })
+                        .unwrap_or(SceneFlow::Unavailable)
+                }
+                Ok(SourceTraceKind::ChargedRingElectric) => {
+                    super::flow::ChargedRingFlow::new(&self.sources)
+                        .map(|flow| {
+                            SceneFlow::ChargedRingSources(Box::new(flow), self.plane_frame())
                         })
                         .unwrap_or(SceneFlow::Unavailable)
                 }

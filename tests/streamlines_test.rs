@@ -200,6 +200,245 @@ fn finite_line_flow_matches_the_public_sources_evaluator_off_axis() {
 }
 
 #[test]
+fn charged_ring_flow_matches_public_evaluator_and_ignores_dormant_formula() {
+    use vector_field_explorer::source_scene::{FieldMode, SourceDisplay, SourceKindTag};
+    use vector_field_explorer::sources::SourceKind;
+    use vector_field_explorer::sources::{
+        EvalOptions, Evaluator, FamilyResult, SourceSet, WorkLimits,
+    };
+
+    let mut state = State::new(true);
+    state.set_mode(true);
+    state.set_formula("0, 0, -1".into());
+    state.set_field_mode(FieldMode::Sources);
+    let mut scene = state.sources.clone();
+    scene.display = SourceDisplay::Electric;
+    scene.softening = 0.4;
+    let mut ring = SourceKindTag::ChargedRing.default_source();
+    ring.center = glam::DVec3::new(0.2, -0.3, 0.1);
+    ring.axis = glam::DVec3::new(0.0, 0.0, 1.0);
+    ring.kind = SourceKind::ChargedRing {
+        charge: 1.7,
+        radius: 1.2,
+    };
+    scene.add(ring).unwrap();
+    state.set_source_scene(scene.clone());
+    state.set_streamlines(true);
+    let point = Vec3::new(0.2, -0.3, 0.8);
+    let actual = state
+        .scene_flow()
+        .eval(point, 19.0)
+        .unwrap_or_else(|| panic!("ring scene flow unavailable at point {point:?}"));
+    let sources: Vec<_> = scene.enabled_sources().copied().collect();
+    let limits = WorkLimits {
+        work_per_family: 2_048,
+        cells_per_family: 2_048,
+        max_queries: 65_536,
+        ..WorkLimits::default()
+    };
+    let set = SourceSet::new(&sources, &limits, &|| false).unwrap();
+    let options = EvalOptions {
+        softening: scene.softening,
+        limits,
+        ..EvalOptions::default()
+    };
+    let mut evaluator = Evaluator::new(&set, options, &|| false).unwrap();
+    let expected = match evaluator.evaluate(point.as_dvec3(), &|| false).electric {
+        FamilyResult::TargetMet(estimate) => estimate.value.as_vec3(),
+        other => panic!("expected a target-met evaluator result, got {other:?}"),
+    };
+    assert!((actual - expected).length() < 1e-6);
+    assert_eq!(state.scene_flow().eval(point, -23.0), Some(actual));
+
+    let mut reversed_scene = scene.clone();
+    reversed_scene.entries[0].source.kind = SourceKind::ChargedRing {
+        charge: -1.7,
+        radius: 1.2,
+    };
+    state.set_source_scene(reversed_scene);
+    let reversed = state.scene_flow().eval(point, 19.0).unwrap();
+    assert!(reversed.normalize().dot(actual.normalize()) < -0.999);
+    state.set_source_scene(scene.clone());
+
+    let seed = point;
+    state.apply_generated_seeds(&[seed]).unwrap();
+    let snapshot = state.snapshot();
+    let segment = snapshot
+        .lines
+        .iter()
+        .find(|line| Vec3::from_slice(&line.a) == seed || Vec3::from_slice(&line.b) == seed)
+        .expect("Sources panel composition traces the explicit ring seed");
+    let tangent = if Vec3::from_slice(&segment.a) == seed {
+        Vec3::from_slice(&segment.b) - seed
+    } else {
+        seed - Vec3::from_slice(&segment.a)
+    };
+    assert!(tangent.normalize().dot(Vec3::Z) > 0.999);
+
+    use vector_field_explorer::plane::PlaneAxis;
+    let mut plane_state = State::new(true);
+    plane_state.set_field_mode(FieldMode::Sources);
+    plane_state.set_streamlines(true);
+    plane_state.set_plane_enabled(true);
+    plane_state.set_plane_axis(PlaneAxis::X);
+    plane_state.set_mode(false);
+    let frame = plane_state.plane_frame().unwrap();
+    let mut plane_scene = scene;
+    plane_scene.softening = 1.0;
+    plane_scene.entries[0].source.kind = SourceKind::ChargedRing {
+        charge: 1.0,
+        radius: 1.0,
+    };
+    plane_scene.entries[0].source.center = frame.to_world(Vec3::X).as_dvec3();
+    plane_scene.entries[0].source.axis = frame.normal.as_dvec3();
+    plane_state.set_source_scene(plane_scene);
+    let plane_seed = Vec3::ZERO;
+    plane_state.apply_generated_seeds(&[plane_seed]).unwrap();
+    let projected = plane_state.scene_flow().eval(plane_seed, 0.0).unwrap();
+    assert!(projected.normalize().dot(-Vec3::X) > 0.999);
+    let projected_path = plane_state.snapshot();
+    let segment = projected_path
+        .lines
+        .iter()
+        .find(|line| {
+            Vec3::from_slice(&line.a) == plane_seed || Vec3::from_slice(&line.b) == plane_seed
+        })
+        .expect("the Sources panel traces the ring in the active plane");
+    let tangent = if Vec3::from_slice(&segment.a) == plane_seed {
+        Vec3::from_slice(&segment.b) - plane_seed
+    } else {
+        plane_seed - Vec3::from_slice(&segment.a)
+    };
+    assert!(tangent.normalize().dot(-Vec3::X) > 0.999);
+}
+
+#[test]
+fn charged_ring_flow_respects_accuracy_availability_and_resource_limits() {
+    use vector_field_explorer::flow::ChargedRingFlow;
+    use vector_field_explorer::source_scene::{SourceDisplay, SourceKindTag, SourceScene};
+    use vector_field_explorer::sources::{
+        AccuracyRequest, EvalOptions, Evaluator, FamilyResult, SourceKind, SourceSet, WorkLimits,
+    };
+
+    let mut scene = SourceScene {
+        display: SourceDisplay::Electric,
+        softening: 1.0,
+        ..SourceScene::default()
+    };
+    let mut ring = SourceKindTag::ChargedRing.default_source();
+    ring.kind = SourceKind::ChargedRing {
+        charge: 1.0,
+        radius: 1.0,
+    };
+    scene.add(ring).unwrap();
+    let query = Vec3::new(1.3, 0.2, 0.4);
+    let inaccurate = AccuracyRequest {
+        epsilon: 1e-30,
+        ..AccuracyRequest::default()
+    };
+    let limits = WorkLimits {
+        work_per_family: 2_048,
+        cells_per_family: 2_048,
+        max_queries: 65_536,
+        ..WorkLimits::default()
+    };
+    let sources: Vec<_> = scene.enabled_sources().copied().collect();
+    let set = SourceSet::new(&sources, &limits, &|| false).unwrap();
+    let mut evaluator = Evaluator::new(
+        &set,
+        EvalOptions {
+            softening: scene.softening,
+            accuracy: inaccurate,
+            limits,
+        },
+        &|| false,
+    )
+    .unwrap();
+    assert!(matches!(
+        evaluator.evaluate(query.as_dvec3(), &|| false).electric,
+        FamilyResult::AccuracyNotMet(_, _)
+    ));
+
+    let denied = ChargedRingFlow::with_policy_for_tests(&scene, inaccurate, 65_536, 2_000_000)
+        .expect("valid charged-ring flow");
+    assert_eq!(denied.eval(query, 0.0), None);
+
+    scene.allow_inaccurate = true;
+    let allowed = ChargedRingFlow::with_policy_for_tests(&scene, inaccurate, 65_536, 2_000_000)
+        .expect("valid charged-ring flow");
+    let sources: Vec<_> = scene.enabled_sources().copied().collect();
+    let set = SourceSet::new(&sources, &limits, &|| false).unwrap();
+    let mut evaluator = Evaluator::new(
+        &set,
+        EvalOptions {
+            softening: scene.softening,
+            accuracy: inaccurate,
+            limits,
+        },
+        &|| false,
+    )
+    .unwrap();
+    assert!(matches!(
+        evaluator.evaluate(query.as_dvec3(), &|| false).electric,
+        FamilyResult::AccuracyNotMet(_, _)
+    ));
+    assert!(allowed.eval(query, 0.0).is_some());
+
+    let mut evaluator = Evaluator::new(
+        &set,
+        EvalOptions {
+            softening: scene.softening,
+            limits: WorkLimits {
+                max_queries: 1,
+                ..limits
+            },
+            ..EvalOptions::default()
+        },
+        &|| false,
+    )
+    .unwrap();
+    assert!(matches!(
+        evaluator
+            .evaluate(Vec3::new(0.0, 0.0, 1.0).as_dvec3(), &|| false)
+            .electric,
+        FamilyResult::TargetMet(_) | FamilyResult::AccuracyNotMet(_, _)
+    ));
+    assert!(matches!(
+        evaluator
+            .evaluate(Vec3::new(0.0, 0.0, 1.0).as_dvec3(), &|| false)
+            .electric,
+        FamilyResult::Unavailable(_)
+    ));
+    let query_limited = ChargedRingFlow::with_policy_for_tests(&scene, inaccurate, 1, 2_000_000)
+        .expect("valid charged-ring flow");
+    assert!(query_limited.eval(Vec3::new(0.0, 0.0, 1.0), 0.0).is_some());
+    assert_eq!(query_limited.eval(Vec3::new(0.0, 0.0, 1.0), 0.0), None);
+
+    let mut evaluator = Evaluator::new(&set, EvalOptions::default(), &|| false).unwrap();
+    assert!(matches!(
+        evaluator
+            .evaluate(glam::DVec3::splat(f64::NAN), &|| false)
+            .electric,
+        FamilyResult::Unavailable(_)
+    ));
+    let unavailable = ChargedRingFlow::with_policy_for_tests(
+        &scene,
+        AccuracyRequest::default(),
+        65_536,
+        2_000_000,
+    )
+    .expect("valid charged-ring flow");
+    assert_eq!(unavailable.eval(Vec3::splat(f32::NAN), 0.0), None);
+    assert!(unavailable.eval(Vec3::new(0.0, 0.0, 1.0), 0.0).is_some());
+
+    let exhausted =
+        ChargedRingFlow::with_policy_for_tests(&scene, AccuracyRequest::default(), 65_536, 1)
+            .expect("valid charged-ring flow");
+    assert!(exhausted.eval(Vec3::new(0.0, 0.0, 1.0), 0.0).is_some());
+    assert_eq!(exhausted.eval(Vec3::new(0.0, 0.0, 1.0), 0.0), None);
+}
+
+#[test]
 fn finite_line_flow_reverses_sign_sums_sources_and_ignores_disabled_entries() {
     use vector_field_explorer::source_scene::{FieldMode, SourceDisplay, SourceKindTag};
     use vector_field_explorer::sources::SourceKind;

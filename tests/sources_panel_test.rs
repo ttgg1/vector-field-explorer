@@ -352,7 +352,7 @@ fn sources_panel_adds_removes_and_resets_through_real_widgets() {
         ));
         assert!(has(
             &painted,
-            "Streamlines unavailable: Both displays two fields. Select Electric to trace softened point or finite line charges, or Magnetic to trace straight wires."
+            "Streamlines unavailable: Both displays two fields. Select Electric to trace softened point or finite line charges or softened charged rings, or Magnetic to trace straight wires."
         ));
         let add = find(&painted, "Add").unwrap().rect.center();
         click_sources(&ctx, width, add, &mut state, &mut panel, compact);
@@ -905,6 +905,7 @@ fn display_selector_changes_only_the_scene_display() {
     // The panel uses the same setter path; exercising it keeps the committed
     // scene and display isolated from the draft list.
     let mut scene = state.sources.clone();
+    scene.entries.clear();
     scene.display = SourceDisplay::Electric;
     state.set_source_scene(scene);
     assert_eq!(state.sources.display, SourceDisplay::Electric);
@@ -2042,6 +2043,171 @@ fn finite_line_sources_panel_reports_bounded_electric_streamlines() {
     let started = std::time::Instant::now();
     assert!(!state.snapshot().lines.is_empty());
     assert!(started.elapsed() < std::time::Duration::from_secs(2));
+}
+
+#[test]
+fn charged_ring_sources_panel_traces_bounded_electric_streamlines() {
+    let ctx = context();
+    let mut state = State::new(true);
+    state.set_formula("0, 0, -1".into());
+    state.set_field_mode(FieldMode::Sources);
+    let mut scene = state.sources.clone();
+    scene.display = SourceDisplay::Electric;
+    scene.softening = 1.0;
+    let mut ring = SourceKindTag::ChargedRing.default_source();
+    ring.kind = SourceKind::ChargedRing {
+        charge: 1.0,
+        radius: 1.0,
+    };
+    scene.add(ring).unwrap();
+    let mut disabled_point = SourceKindTag::PointCharge.default_source();
+    disabled_point.kind = SourceKind::PointCharge { charge: 1.0 };
+    scene.add(disabled_point).unwrap();
+    scene.set_enabled(1, false);
+    state.set_source_scene(scene);
+    state.set_streamlines(true);
+    state
+        .apply_generated_seeds(&[glam::Vec3::new(0.0, 0.0, 1.0)])
+        .unwrap();
+
+    let started = std::time::Instant::now();
+    let output = paint_panel(
+        &ctx,
+        1200.0,
+        &mut state,
+        &mut SourcesPanelState::default(),
+        false,
+        3,
+    );
+    assert!(nodes(&output).iter().any(|node| {
+        node.label.contains("adaptive charged-ring evaluation")
+            && node.label.contains("2,048 work units per query")
+            && node.label.contains("65,536 queries")
+            && node.label.contains("total |charge| = 1e0")
+    }));
+    assert!(!state.snapshot().lines.is_empty());
+    assert!(started.elapsed() < std::time::Duration::from_secs(2));
+}
+
+#[test]
+fn charged_ring_streamlines_refuse_mixed_kinds_and_out_of_range_bound() {
+    let ctx = context();
+    let mut state = State::new(true);
+    state.set_field_mode(FieldMode::Sources);
+    let mut scene = state.sources.clone();
+    scene.display = SourceDisplay::Electric;
+    scene.softening = 1.0;
+    let mut ring = SourceKindTag::ChargedRing.default_source();
+    ring.kind = SourceKind::ChargedRing {
+        charge: 1.0,
+        radius: 1.0,
+    };
+    scene.add(ring).unwrap();
+    scene
+        .add(SourceKindTag::PointCharge.default_source())
+        .unwrap();
+    state.set_source_scene(scene);
+    state.set_streamlines(true);
+    let output = paint_panel(
+        &ctx,
+        1200.0,
+        &mut state,
+        &mut SourcesPanelState::default(),
+        false,
+        3,
+    );
+    assert!(nodes(&output).iter().any(|node| {
+        node.label.contains("Streamlines unavailable") && node.label.contains("one kind at a time")
+    }));
+    assert!(state.snapshot().lines.is_empty());
+
+    let mut scene = state.sources.clone();
+    scene.entries.clear();
+    scene.display = SourceDisplay::Electric;
+    scene.softening = 1.0;
+    let mut ring = SourceKindTag::ChargedRing.default_source();
+    ring.kind = SourceKind::ChargedRing {
+        charge: 1e100,
+        radius: 1.0,
+    };
+    scene.add(ring).unwrap();
+    state.set_source_scene(scene);
+    let output = paint_panel(
+        &ctx,
+        1200.0,
+        &mut state,
+        &mut SourcesPanelState::default(),
+        false,
+        3,
+    );
+    assert!(nodes(&output).iter().any(|node| {
+        node.label.contains("Streamlines unavailable")
+            && node.label.contains("charged rings")
+            && node.label.contains("Reduce charge strengths")
+    }));
+    assert!(state.snapshot().lines.is_empty());
+}
+
+#[test]
+fn charged_ring_panel_preserves_scene_seed_and_plane_settings() {
+    use vector_field_explorer::flow::Flow;
+    use vector_field_explorer::plane::PlaneAxis;
+
+    let ctx = context();
+    let mut state = State::new(true);
+    state.set_field_mode(FieldMode::Sources);
+    state.set_streamlines(true);
+    state.set_streamline_count(7);
+    state.set_plane_enabled(true);
+    state.set_plane_axis(PlaneAxis::X);
+    state.set_mode(false);
+    let frame = state.plane_frame().unwrap();
+    let mut scene = state.sources.clone();
+    scene.display = SourceDisplay::Electric;
+    scene.softening = 1.0;
+    let mut ring = SourceKindTag::ChargedRing.default_source();
+    ring.center = frame.to_world(glam::Vec3::X).as_dvec3();
+    ring.axis = frame.normal.as_dvec3();
+    ring.kind = SourceKind::ChargedRing {
+        charge: 1.0,
+        radius: 1.0,
+    };
+    scene.add(ring).unwrap();
+    state.set_source_scene(scene.clone());
+    state.apply_generated_seeds(&[glam::Vec3::ZERO]).unwrap();
+    let seed_layout = state.seed_layout().clone();
+    let count = state.streamline_count;
+    let plane = state.plane_frame();
+    let field_at_zero = state.scene_flow().eval(glam::Vec3::ZERO, 0.0).unwrap();
+    assert_eq!(
+        state.scene_flow().eval(glam::Vec3::ZERO, 17.0),
+        Some(field_at_zero),
+        "charged-ring field evaluation is static across the shared time argument"
+    );
+
+    let output = paint_panel(
+        &ctx,
+        1200.0,
+        &mut state,
+        &mut SourcesPanelState::default(),
+        false,
+        3,
+    );
+    assert!(
+        nodes(&output)
+            .iter()
+            .any(|node| node.label.contains("adaptive charged-ring evaluation"))
+    );
+    assert!(!state.snapshot().lines.is_empty());
+    assert_eq!(state.sources, scene);
+    assert_eq!(state.seed_layout(), &seed_layout);
+    assert_eq!(state.streamline_count, count);
+    assert_eq!(state.sources.display, SourceDisplay::Electric);
+    assert_eq!(state.plane_frame(), plane);
+    assert_eq!(
+        state.scene_flow().eval(glam::Vec3::ZERO, 41.0),
+        Some(field_at_zero)
+    );
 }
 
 #[test]

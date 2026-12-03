@@ -783,6 +783,30 @@ pub(crate) fn show_streamline_status(ui: &mut egui::Ui, state: &State) -> bool {
                 crate::viewmodel::SourceTraceKind::FiniteLineElectric => {
                     "Electric streamlines use adaptive finite-line evaluation (2,048 work units per query; 2,000,000 work units per snapshot. The query reaching that budget may overshoot by up to 2,048 units, then tracing stops. Maximum 65,536 queries); accuracy-not-met samples are hidden unless inaccurate results are enabled. Unavailable samples always stop paths"
                 }
+                crate::viewmodel::SourceTraceKind::ChargedRingElectric => {
+                    let total_abs_charge: f64 = state
+                        .sources
+                        .enabled_sources()
+                        .filter_map(|source| match source.kind {
+                            crate::sources::SourceKind::ChargedRing { charge, .. } => {
+                                Some(charge.abs())
+                            }
+                            _ => None,
+                        })
+                        .sum();
+                    ui.label(format!(
+                        "Electric streamlines use adaptive charged-ring evaluation (2,048 work units per query; 2,000,000 work units per snapshot. The query reaching that budget may overshoot by up to 2,048 units, then tracing stops. Maximum 65,536 queries); accuracy-not-met samples are hidden unless inaccurate results are enabled. Unavailable samples always stop paths. Peak bound: 2 × total |charge| / (3√3 × softening²), with total |charge| = {total_abs_charge:e} and softening {}.",
+                        state.sources.softening
+                    ));
+                    let requested = state.requested_streamline_seeds();
+                    let limit = crate::viewmodel::SOURCE_STREAMLINE_SEED_LIMIT;
+                    if requested > limit {
+                        ui.label(format!(
+                            "Sources uses {limit} of {requested} seeds per frame."
+                        ));
+                    }
+                    return true;
+                }
                 crate::viewmodel::SourceTraceKind::Magnetic => {
                     "Magnetic streamlines follow the static softened infinite straight-wire field"
                 }

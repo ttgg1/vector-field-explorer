@@ -510,6 +510,13 @@ fn help_explains_source_mode_and_accuracy_opt_in() {
                 && row.action.contains("particles")
                 && row.action.contains("electric point charges")
                 && row.action.contains("finite line charges")
+                && row.action.contains("charged rings")
+                && row.action.contains("2,048 work units per query")
+                && row.action.contains("65,536 queries")
+                && row.action.contains("accuracy-not-met samples require")
+                && row
+                    .action
+                    .contains("conservative peak bound 2 × total |charge|")
                 && row.action.contains("Magnetic")
                 && row.action.contains("straight wires")
                 && row.action.contains("cannot be traced together")
