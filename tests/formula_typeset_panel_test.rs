@@ -76,24 +76,31 @@ fn equation_output(
     state: &State,
     events: Vec<egui::Event>,
 ) -> (egui::FullOutput, Option<String>) {
+    equation_output_in(ctx, panel, state, vec2(1280.0, 1000.0), VIEWPORT, events)
+}
+
+fn equation_output_in(
+    ctx: &egui::Context,
+    panel: &mut FormulaTypesetPanelState,
+    state: &State,
+    size: egui::Vec2,
+    viewport: egui::Rect,
+    events: Vec<egui::Event>,
+) -> (egui::FullOutput, Option<String>) {
     let mut action = None;
     let mut draw = |ui: &mut egui::Ui, action: &mut Option<String>| {
         *action = vector_field_explorer::ui::formula_typeset_panel::show(
             ui.ctx(),
-            VIEWPORT,
+            viewport,
             panel,
             &state.formula,
             state,
         )
         .inner;
     };
-    let out = frame_at(ctx, vec2(1280.0, 1000.0), events, |ui| {
-        draw(ui, &mut action)
-    });
+    let out = frame_at(ctx, size, events, |ui| draw(ui, &mut action));
     let out = if action.is_none() {
-        frame_at(ctx, vec2(1280.0, 1000.0), Vec::new(), |ui| {
-            draw(ui, &mut action)
-        })
+        frame_at(ctx, size, Vec::new(), |ui| draw(ui, &mut action))
     } else {
         out
     };
@@ -351,11 +358,32 @@ fn softened_charged_disc_scene() -> SourceScene {
         display: SourceDisplay::Electric,
         softening: 0.3,
         entries: vec![
-            disc(DVec3::new(0.2, -0.1, 0.3), DVec3::Z, 4.0, 1.5, true),
+            disc(
+                DVec3::new(0.2, -0.1, 0.3),
+                DVec3::new(0.0, 0.0, 2.0),
+                4.0,
+                1.5,
+                true,
+            ),
             disc(DVec3::ZERO, DVec3::X, 20.0, 3.0, false),
         ],
         ..SourceScene::default()
     }
+}
+
+fn accesskit_has_text(output: &egui::FullOutput, expected: &str) -> bool {
+    output
+        .platform_output
+        .accesskit_update
+        .as_ref()
+        .is_some_and(|update| {
+            update.nodes.iter().any(|(_, node)| {
+                [node.label(), node.value()]
+                    .into_iter()
+                    .flatten()
+                    .any(|value| value.contains(expected))
+            })
+        })
 }
 
 #[test]
@@ -392,10 +420,8 @@ fn active_softened_charged_discs_show_live_integral_and_explain_formula_limit() 
         shown.contains("Disc 1: Q=4, R=1.5"),
         "committed disc is listed: {shown}"
     );
-    assert!(
-        shown.contains("∫") && shown.contains("∑"),
-        "the rendered equation contains both the surface integral and enabled-source sum: {shown}"
-    );
+    assert!(shown.contains("stored axis a=(0, 0, 2)"), "{shown}");
+    assert!(shown.contains("n_i is the unit direction"), "{shown}");
     assert!(
         !shown.contains("Disc 2:"),
         "disabled disc is omitted: {shown}"
@@ -427,6 +453,34 @@ fn active_softened_charged_discs_show_live_integral_and_explain_formula_limit() 
     assert_eq!(app.state.formula, dormant_formula);
     assert_eq!(app.state.plane_frame(), plane);
     assert!(node_rect(&out, "Open in Formula").is_none());
+
+    let first_disc = text_center(&out, "Disc 1: Q=4, R=1.5").unwrap();
+    let mut scrolled = out;
+    for _ in 0..12 {
+        scrolled = app_output(
+            &ctx,
+            &mut app,
+            size,
+            vec![
+                egui::Event::PointerMoved(first_disc),
+                egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: vec2(0.0, -240.0),
+                    phase: egui::TouchPhase::Move,
+                    source: egui::MouseWheelSource::Wheel,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        if accesskit_has_text(&scrolled, "Equation text: E(r)=sum_i Q_i/(pi R_i^2)") {
+            break;
+        }
+    }
+    assert!(
+        accesskit_has_text(&scrolled, "Equation text: E(r)=sum_i Q_i/(pi R_i^2)"),
+        "the typeset integral has a screen-reader-readable equivalent: {:?}",
+        texts(&scrolled)
+    );
 
     let mut edited_scene = scene;
     let SourceKind::ChargedDisc { charge, .. } = &mut edited_scene.entries[0].source.kind else {
@@ -513,9 +567,20 @@ fn charged_disc_equation_reports_mixed_empty_and_non_electric_scenes() {
         display: SourceDisplay::Electric,
         ..SourceScene::default()
     };
+    let mut reversed_mixed = softened_charged_disc_scene();
+    reversed_mixed.entries.push(SourceEntry {
+        source: Source {
+            center: DVec3::ZERO,
+            axis: DVec3::Z,
+            kind: SourceKind::PointCharge { charge: 1.0 },
+        },
+        enabled: true,
+    });
+    reversed_mixed.entries.swap(0, 2);
 
     for (scene, expected) in [
         (mixed, "mixed. The disc integral applies only"),
+        (reversed_mixed, "mixed. The disc integral applies only"),
         (empty, "no enabled sources are displayed"),
         (
             SourceScene {
@@ -545,6 +610,65 @@ fn charged_disc_equation_reports_mixed_empty_and_non_electric_scenes() {
         );
         assert!(node_rect(&out, "Open snapshot in Formula").is_none());
     }
+}
+
+#[test]
+fn compact_charged_disc_panel_scroll_reaches_accessible_integral() {
+    let ctx = context();
+    let mut state = State::new(false);
+    state.set_field_mode(FieldMode::Sources);
+    assert!(state.set_source_scene(softened_charged_disc_scene()));
+    let mut panel = FormulaTypesetPanelState {
+        open: true,
+        ..FormulaTypesetPanelState::default()
+    };
+    let size = vec2(420.0, 260.0);
+    let viewport = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
+    let (initial, _) = equation_output_in(&ctx, &mut panel, &state, size, viewport, Vec::new());
+    let close = text_center(&initial, "Close typeset formula")
+        .unwrap_or_else(|| panic!("missing compact panel close button: {:?}", texts(&initial)));
+    let wheel_position = egui::pos2(close.x, close.y + 80.0);
+    let (mut output, _) = equation_output_in(
+        &ctx,
+        &mut panel,
+        &state,
+        size,
+        viewport,
+        vec![
+            egui::Event::PointerMoved(wheel_position),
+            egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: vec2(0.0, -180.0),
+                phase: egui::TouchPhase::Move,
+                source: egui::MouseWheelSource::Wheel,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ],
+    );
+    for _ in 0..8 {
+        let accessible = accesskit_has_text(&output, "Equation text: E(r)=sum_i Q_i/(pi R_i^2)");
+        if accessible {
+            return;
+        }
+        (output, _) = equation_output_in(
+            &ctx,
+            &mut panel,
+            &state,
+            size,
+            viewport,
+            vec![egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: vec2(0.0, -180.0),
+                phase: egui::TouchPhase::Move,
+                source: egui::MouseWheelSource::Wheel,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+    }
+    panic!(
+        "compact panel scroll did not expose the integral: {:?}",
+        texts(&output)
+    );
 }
 
 #[test]

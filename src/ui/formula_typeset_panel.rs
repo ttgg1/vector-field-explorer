@@ -430,21 +430,22 @@ fn show_charged_disc_equation(ui: &mut Ui, scene: &SourceScene, body_height: f32
         }
     };
     let enabled_discs = scene.enabled_sources().count();
-    ui.label("Electric field from softened charged discs");
-    ui.weak(format!(
-        "Live committed Sources model: {enabled_discs} enabled discs; total charges Q_i, centres c_i, radii R_i and axes n_i follow committed Sources edits. Disabled sources are omitted. Softening a = {}. Uniform surface charge uses the normalized Coulomb convention 1/(4πε₀) = 1.",
-        format_number(scene.softening)
-    ));
-    ui.weak(
-        "For each disc, e_i,1 and e_i,2 are any orthonormal basis perpendicular to its unit axis n_i, with e_i,2 = n_i × e_i,1. The integral is the exact softened field model.",
-    );
-    ui.weak(
-        "Sources evaluates the axial branch exactly and uses bounded adaptive quadrature off-axis. Sample accuracy and availability follow the Sources evaluator. The displayed world field is projected onto the selected plane in plane views.",
-    );
-    ui.label(CHARGED_DISC_FORMULA_UNAVAILABLE);
     egui::ScrollArea::vertical()
         .max_height(body_height)
+        .min_scrolled_height(body_height)
         .show(ui, |ui| {
+            ui.label("Electric field from softened charged discs");
+            ui.weak(format!(
+                "Live committed Sources model: {enabled_discs} enabled discs; total charges Q_i, centres c_i, radii R_i and stored axes a_i follow committed Sources edits. Disabled sources are omitted. Softening a = {}. Uniform surface charge uses the normalized Coulomb convention 1/(4πε₀) = 1.",
+                format_number(scene.softening)
+            ));
+            ui.weak(
+                "For each disc, n_i is the unit direction of its stored axis a_i; e_i,1 and e_i,2 are any orthonormal basis perpendicular to n_i, with e_i,2 = n_i × e_i,1. The integral is the exact softened field model.",
+            );
+            ui.weak(
+                "Sources evaluates the axial branch exactly and uses bounded adaptive quadrature off-axis. Sample accuracy and availability follow the Sources evaluator. The displayed world field is projected onto the selected plane in plane views.",
+            );
+            ui.label(CHARGED_DISC_FORMULA_UNAVAILABLE);
             for (index, entry) in scene
                 .entries
                 .iter()
@@ -456,7 +457,7 @@ fn show_charged_disc_equation(ui: &mut Ui, scene: &SourceScene, body_height: f32
                 };
                 let source = entry.source;
                 ui.small(format!(
-                    "Disc {}: Q={}, R={}, c=({}, {}, {}), unit axis n=({}, {}, {})",
+                    "Disc {}: Q={}, R={}, c=({}, {}, {}), stored axis a=({}, {}, {})",
                     index + 1,
                     format_number(charge),
                     format_number(radius),
@@ -470,6 +471,7 @@ fn show_charged_disc_equation(ui: &mut Ui, scene: &SourceScene, body_height: f32
             }
             for (equation_line, fallback) in equation {
                 crate::ui::math_view::paint_tex_or_linear(ui, Some(equation_line), fallback);
+                ui.small(format!("Equation text: {fallback}"));
             }
         });
 }
@@ -677,6 +679,15 @@ fn show_sources_equation(ui: &mut Ui, state: &State, body_height: f32) -> Option
         return None;
     }
     if state.sources.display == SourceDisplay::Electric
+        && state
+            .sources
+            .enabled_sources()
+            .any(|source| matches!(source.kind, SourceKind::ChargedDisc { .. }))
+    {
+        show_charged_disc_equation(ui, &state.sources, body_height);
+        return None;
+    }
+    if state.sources.display == SourceDisplay::Electric
         && matches!(
             state
                 .sources
@@ -688,20 +699,6 @@ fn show_sources_equation(ui: &mut Ui, state: &State, body_height: f32) -> Option
         )
     {
         show_charged_ring_equation(ui, &state.sources, body_height);
-        return None;
-    }
-    if state.sources.display == SourceDisplay::Electric
-        && matches!(
-            state
-                .sources
-                .entries
-                .iter()
-                .find(|entry| entry.enabled)
-                .map(|entry| entry.source.kind),
-            Some(SourceKind::ChargedDisc { .. })
-        )
-    {
-        show_charged_disc_equation(ui, &state.sources, body_height);
         return None;
     }
     let (result, heading, note, axes) = match state.sources.display {
