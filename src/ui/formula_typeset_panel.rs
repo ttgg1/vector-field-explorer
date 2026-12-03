@@ -10,7 +10,7 @@ use eframe::egui::{self, Context, InnerResponse, Pos2, Rect, Ui};
 use crate::source_scene::{FieldMode, SourceDisplay, SourceScene};
 use crate::sources::SourceKind;
 use crate::ui::viewport_panel::ViewportPanelState;
-use crate::viewmodel::State;
+use crate::viewmodel::{MAX_DOMAIN_EXTENT, State};
 
 /// Accessible label of the control that opens the panel.
 pub const TOGGLE_SHOW: &str = "Show typeset formula";
@@ -24,6 +24,10 @@ const NOTE: &str = "Active formula - committed values substituted";
 /// Caption for a stored Formula shown separately from a non-Formula model.
 pub const NOTE_NON_FORMULA: &str = "Inactive Formula reference";
 const FALLBACK_LABEL: &str = "linear fallback";
+const MAX_SOURCE_FORMULA_BYTES: usize = 1_000_000;
+const SOURCE_FORMULA_RANGE_ERROR: &str =
+    "Formula transfer unavailable: the finite line snapshot exceeds Formula's expression range.";
+const FINITE_LINE_NUMERIC_RANGE_ERROR: &str = "Formula transfer unavailable: finite-line values exceed Formula's safe numeric envelope (maximum centre-to-view displacement per axis 1e24, length 1e-24 to 1e100, softening 1e-12 to 1e24, and absolute charge per length per softening at most 1e35 per enabled line divided by the enabled line count; charge density must be representable).";
 
 /// Session-only panel state: nothing here enters the scene or settings envelope.
 #[derive(Debug, Clone, Default)]
@@ -366,6 +370,126 @@ fn sources_straight_wire_formula(scene: &SourceScene) -> Result<String, &'static
     Ok(format!("({})", components.join(", ")))
 }
 
+fn sources_finite_line_formula(scene: &SourceScene) -> Result<String, &'static str> {
+    let mut lines = Vec::new();
+    let enabled_count = scene.entries.iter().filter(|entry| entry.enabled).count();
+    for entry in scene.entries.iter().filter(|entry| entry.enabled) {
+        let SourceKind::FiniteLineCharge { charge, length } = entry.source.kind else {
+            return Err(
+                "Formula transfer unavailable: every enabled Electric source must be a softened finite line charge.",
+            );
+        };
+
+        let axis = entry.source.axis;
+        let scale = axis.abs().max_element();
+        if !scale.is_finite() || scale == 0.0 {
+            return Err("Formula transfer unavailable: the committed source scene is invalid.");
+        }
+        let scaled_axis = axis / scale;
+        let scaled_norm = scaled_axis.dot(scaled_axis).sqrt();
+        if !scaled_norm.is_finite() || scaled_norm == 0.0 {
+            return Err("Formula transfer unavailable: the committed source scene is invalid.");
+        }
+        let unit_axis = scaled_axis / scaled_norm;
+
+        let axes = ["x", "y", "z"];
+        let displacement = axes
+            .iter()
+            .zip(entry.source.center.to_array())
+            .map(|(axis, origin)| format!("({axis} - ({}))", format_number(origin)))
+            .collect::<Vec<_>>();
+        let unit = unit_axis.to_array().map(format_number);
+        let axial = displacement
+            .iter()
+            .zip(unit.iter())
+            .map(|(offset, component)| format!("({component}) * ({offset})"))
+            .collect::<Vec<_>>()
+            .join(" + ");
+        let radial = displacement
+            .iter()
+            .zip(unit.iter())
+            .map(|(offset, component)| format!("({offset}) - ({component}) * ({axial})"))
+            .collect::<Vec<_>>();
+        let softening = format_number(scene.softening);
+        let a2 = radial
+            .iter()
+            .map(|component| format!("({component})^2"))
+            .chain(std::iter::once(format!("({softening})^2")))
+            .collect::<Vec<_>>()
+            .join(" + ");
+        let half_length_value = length * 0.5;
+        // A displacement component is bounded by |centre| + the domain extent.
+        // Over this box, |axial| <= 3e24, each radial component <= 4e24,
+        // a2 <= 5e49 and both endpoint distances <= 1e100. Hence the quartic
+        // a2*(U²+V²+a2) is below 2e250 and the cubic products below 1e301.
+        // du*dv + |UV| >= a2, so the rationalized radial numerator divided
+        // by that product is bounded by U²+V²+a2 even at the soft core.
+        // The softening floor keeps a2² and du*dv*(du+dv) normal. The length
+        // floor keeps length*a2 normal even for the shortest accepted line.
+        let max_displacement = 1e24;
+        if entry.source.center.abs().max_element() > max_displacement - f64::from(MAX_DOMAIN_EXTENT)
+            || !(1e-24..=1e100).contains(&length)
+            || !(1e-12..=1e24).contains(&scene.softening)
+        {
+            return Err(FINITE_LINE_NUMERIC_RANGE_ERROR);
+        }
+        // The integrated radial and axial endpoint differences each have
+        // magnitude <= 2/softening after their geometric factors. Reserve
+        // room for every enabled line to add constructively in the f32 field.
+        let max_charge = 1e35 / enabled_count as f64 * scene.softening * length;
+        if charge.abs() > max_charge || (charge != 0.0 && charge / length == 0.0) {
+            return Err(FINITE_LINE_NUMERIC_RANGE_ERROR);
+        }
+        let half_length = format_number(half_length_value);
+        let upper = format!("({axial}) + ({half_length})");
+        let lower = format!("({axial}) - ({half_length})");
+        let du = format!("sqrt(({a2}) + ({upper})^2)");
+        let dv = format!("sqrt(({a2}) + ({lower})^2)");
+        let endpoint_denominator = format!("({du}) * ({dv}) * (({du}) + ({dv}))");
+        let uv = format!("({upper}) * ({lower})");
+        // Avoid squaring U*V, which can overflow even when the endpoint
+        // magnitudes and final field remain representable.
+        let abs_uv = format!("abs({upper}) * abs({lower})");
+        // Rationalize both endpoint differences so a short but valid segment
+        // remains representable when U and V round to the same f64 value.
+        let radial_difference = format!(
+            "({}) * (({a2}) + (({a2}) * (({upper})^2 + ({lower})^2 + ({a2})) / (({du}) * ({dv}) + ({abs_uv}))) + (({abs_uv}) - ({uv}))) / ({endpoint_denominator})",
+            format_number(length)
+        );
+        let axial_difference = format!(
+            "({}) * (2 * ({axial})) / ({endpoint_denominator})",
+            format_number(length)
+        );
+        let charge_per_length = format!("({} / {})", format_number(charge), format_number(length));
+        let components = [0, 1, 2].map(|index| {
+            format!(
+                "({charge_per_length}) * (({radial}) * ({radial_difference}) / ({a2}) + ({unit}) * ({axial_difference}))",
+                radial = radial[index],
+                unit = unit[index],
+            )
+        });
+        lines.push(components);
+    }
+    if lines.is_empty() {
+        return Err(
+            "Formula transfer unavailable: no enabled finite line charges are displayed in Electric.",
+        );
+    }
+
+    let components = [0, 1, 2].map(|index| {
+        lines
+            .iter()
+            .map(|line| line[index].as_str())
+            .collect::<Vec<_>>()
+            .join(" + ")
+    });
+    let formula = format!("({})", components.join(", "));
+    if formula.len() > MAX_SOURCE_FORMULA_BYTES {
+        return Err(SOURCE_FORMULA_RANGE_ERROR);
+    }
+    Ok(formula)
+}
+
 fn show_sources_equation(ui: &mut Ui, state: &State, body_height: f32) -> Option<String> {
     ui.label("Active Sources equation");
     if state.sources.validate().is_err() {
@@ -373,12 +497,26 @@ fn show_sources_equation(ui: &mut Ui, state: &State, body_height: f32) -> Option
         return None;
     }
     let (result, heading, note, axes) = match state.sources.display {
-        SourceDisplay::Electric => (
-            sources_point_charge_formula(&state.sources),
-            "Electric field from softened point charges",
-            "Fixed snapshot in normalized epsilon_0 = 1 teaching units. Opening in Formula copies enabled charges and softening as constants; it will not follow later Sources edits. Disabled sources are omitted.",
-            ["E_x", "E_y", "E_z"],
-        ),
+        SourceDisplay::Electric => match state
+            .sources
+            .entries
+            .iter()
+            .find(|entry| entry.enabled)
+            .map(|entry| entry.source.kind)
+        {
+            Some(SourceKind::FiniteLineCharge { .. }) => (
+                sources_finite_line_formula(&state.sources),
+                "Electric field from softened finite line charges",
+                "Fixed snapshot of uniform finite line charges in normalized epsilon_0 = 1 teaching units. Softening removes the singularity. Opening in Formula copies enabled charges, lengths, centres, normalized axes and softening as constants; it will not follow later Sources edits. Disabled sources are omitted.",
+                ["E_x", "E_y", "E_z"],
+            ),
+            _ => (
+                sources_point_charge_formula(&state.sources),
+                "Electric field from softened point charges",
+                "Fixed snapshot in normalized epsilon_0 = 1 teaching units. Opening in Formula copies enabled charges and softening as constants; it will not follow later Sources edits. Disabled sources are omitted.",
+                ["E_x", "E_y", "E_z"],
+            ),
+        },
         SourceDisplay::Magnetic => (
             sources_straight_wire_formula(&state.sources),
             "Magnetic field from softened infinite straight wires",
@@ -409,7 +547,16 @@ fn show_sources_equation(ui: &mut Ui, state: &State, body_height: f32) -> Option
                         );
                     }
                 });
-            open_snapshot.then_some(formula)
+            if open_snapshot {
+                if crate::field::FieldExpr::parse(&formula).is_ok() {
+                    Some(formula)
+                } else {
+                    ui.label(SOURCE_FORMULA_RANGE_ERROR);
+                    None
+                }
+            } else {
+                None
+            }
         }
         Err(reason) => {
             ui.label(reason);
