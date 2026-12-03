@@ -578,9 +578,20 @@ fn charged_disc_equation_reports_mixed_empty_and_non_electric_scenes() {
     });
     reversed_mixed.entries.swap(0, 2);
 
+    let mut disc_and_wire = softened_charged_disc_scene();
+    disc_and_wire.entries.push(SourceEntry {
+        source: Source {
+            center: DVec3::ZERO,
+            axis: DVec3::Z,
+            kind: SourceKind::StraightWire { current: 1.0 },
+        },
+        enabled: true,
+    });
+
     for (scene, expected) in [
-        (mixed, "mixed. The disc integral applies only"),
-        (reversed_mixed, "mixed. The disc integral applies only"),
+        (mixed, "enabled Sources scene is mixed"),
+        (reversed_mixed, "enabled Sources scene is mixed"),
+        (disc_and_wire, "enabled Sources scene is mixed"),
         (empty, "no enabled sources are displayed"),
         (
             SourceScene {

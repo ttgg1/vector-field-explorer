@@ -392,7 +392,7 @@ fn sources_charged_disc_integral(
     for entry in scene.entries.iter().filter(|entry| entry.enabled) {
         if !matches!(entry.source.kind, SourceKind::ChargedDisc { .. }) {
             return Err(
-                "The displayed Electric field is mixed. The disc integral applies only when every enabled source is a charged disc.",
+                "The enabled Sources scene is mixed. The disc equation is shown only when every enabled source is a charged disc.",
             );
         }
         enabled_discs += 1;
