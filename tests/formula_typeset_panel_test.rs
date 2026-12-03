@@ -271,6 +271,46 @@ fn softened_straight_wire_scene() -> SourceScene {
     }
 }
 
+fn softened_finite_line_scene() -> SourceScene {
+    SourceScene {
+        display: SourceDisplay::Electric,
+        softening: 0.35,
+        entries: vec![
+            SourceEntry {
+                enabled: true,
+                source: Source {
+                    center: DVec3::new(0.25, -0.5, 0.75),
+                    axis: DVec3::new(1.0, 2.0, -1.0),
+                    kind: SourceKind::FiniteLineCharge {
+                        charge: 1.5,
+                        length: 1.2,
+                    },
+                },
+            },
+            SourceEntry {
+                enabled: true,
+                source: Source {
+                    center: DVec3::new(-0.75, 0.5, 0.0),
+                    axis: DVec3::Y,
+                    kind: SourceKind::FiniteLineCharge {
+                        charge: -0.6,
+                        length: 0.8,
+                    },
+                },
+            },
+            SourceEntry {
+                enabled: false,
+                source: Source {
+                    center: DVec3::ZERO,
+                    axis: DVec3::Z,
+                    kind: SourceKind::PointCharge { charge: 5.0 },
+                },
+            },
+        ],
+        ..SourceScene::default()
+    }
+}
+
 #[test]
 fn active_softened_point_charges_show_the_equation_and_snapshot_action() {
     let ctx = context();
@@ -284,7 +324,8 @@ fn active_softened_point_charges_show_the_equation_and_snapshot_action() {
     click_app_button(&ctx, &mut app, TOGGLE_SHOW);
     app_idle(&ctx, &mut app, size, 3);
 
-    let shown = texts(&app_output(&ctx, &mut app, size, Vec::new())).join("\n");
+    let out = app_output(&ctx, &mut app, size, Vec::new());
+    let shown = texts(&out).join("\n");
     assert!(
         shown.contains("Electric field from softened point charges"),
         "the panel names the current electric source model: {shown}"
@@ -301,6 +342,432 @@ fn active_softened_point_charges_show_the_equation_and_snapshot_action() {
         shown.contains("(x -") || shown.contains("x -"),
         "the field equation uses source-relative coordinates: {shown}"
     );
+}
+
+#[test]
+fn active_softened_finite_lines_show_the_equation_and_snapshot_action() {
+    let ctx = context();
+    let mut app = VfApp::new();
+    app.layout.help_visible = false;
+    let scene = softened_finite_line_scene();
+    assert!(app.state.set_source_scene(scene));
+    app.state.set_mode(true);
+    app.state.set_plane_enabled(true);
+    app.state.set_mode(false);
+    let size = vec2(1280.0, 1000.0);
+    app_idle(&ctx, &mut app, size, 3);
+    click_app_label(&ctx, &mut app, size, "Sources");
+    click_app_button(&ctx, &mut app, TOGGLE_SHOW);
+    app_idle(&ctx, &mut app, size, 3);
+
+    let out = app_output(&ctx, &mut app, size, Vec::new());
+    let shown = texts(&out).join("\n");
+    assert!(
+        shown.contains("Electric field from softened finite line charges"),
+        "the panel names the current finite-line model: {shown}"
+    );
+    assert!(shown.to_lowercase().contains("uniform") && shown.contains("epsilon_0 = 1"));
+    assert!(shown.to_lowercase().contains("fixed snapshot") && shown.contains("softening"));
+    assert!(shown.contains("Open snapshot in Formula"));
+    let action_rect = node_rect(&out, "Open snapshot in Formula").unwrap();
+    let scroll_pos = action_rect.center() + egui::vec2(0.0, 140.0);
+    let mut reached_last_component = false;
+    let (mut saw_ex, mut saw_ey, mut saw_ez, mut saw_sqrt) = (false, false, false, false);
+    for _ in 0..200 {
+        let out = app_output(
+            &ctx,
+            &mut app,
+            size,
+            vec![
+                egui::Event::PointerMoved(scroll_pos),
+                egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: egui::vec2(0.0, -200.0),
+                    phase: egui::TouchPhase::Move,
+                    source: egui::MouseWheelSource::Wheel,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        let visible = texts(&out).join("\n");
+        saw_ex |= visible.contains("E_x");
+        saw_ey |= visible.contains("E_y");
+        saw_ez |= visible.contains("E_z");
+        saw_sqrt |= visible.contains("sqrt");
+        reached_last_component = saw_ex && saw_ey && saw_ez && saw_sqrt;
+        if reached_last_component {
+            break;
+        }
+    }
+    assert!(
+        reached_last_component,
+        "the last component and its parsed square roots can be reached by scrolling"
+    );
+}
+
+#[test]
+fn finite_line_snapshot_matches_the_evaluator_and_axial_fixture() {
+    let ctx = context();
+    let mut app = VfApp::new();
+    app.layout.help_visible = false;
+    let before_scene = softened_finite_line_scene();
+    assert!(app.state.set_source_scene(before_scene.clone()));
+    app.state.set_mode(true);
+    app.state.set_plane_enabled(true);
+    app.state.set_mode(false);
+    let size = vec2(1280.0, 1000.0);
+    app_idle(&ctx, &mut app, size, 3);
+    click_app_label(&ctx, &mut app, size, "Sources");
+    click_app_button(&ctx, &mut app, TOGGLE_SHOW);
+    app_idle(&ctx, &mut app, size, 2);
+    click_app_button(&ctx, &mut app, "Open snapshot in Formula");
+    app_idle(&ctx, &mut app, size, 3);
+
+    assert_eq!(app.state.field_mode, FieldMode::Formula);
+    assert_eq!(app.state.sources, before_scene);
+    assert!(
+        app.state.parse_error.is_empty(),
+        "{}",
+        app.state.parse_error
+    );
+    let formula = app.state.formula.clone();
+    assert!(
+        formula.contains("sqrt"),
+        "the snapshot uses Formula sqrt: {formula}"
+    );
+    let field = app.state.field.clone();
+
+    let enabled = before_scene.enabled_sources().copied().collect::<Vec<_>>();
+    let set = SourceSet::new(&enabled, &WorkLimits::default(), &|| false).unwrap();
+    let options = EvalOptions {
+        softening: before_scene.softening,
+        accuracy: AccuracyRequest {
+            epsilon: 1e-10,
+            ..AccuracyRequest::default()
+        },
+        ..EvalOptions::default()
+    };
+    let mut evaluator = Evaluator::new(&set, options, &|| false).unwrap();
+    let remaining_set = SourceSet::new(&enabled[1..], &WorkLimits::default(), &|| false).unwrap();
+    let mut remaining_evaluator = Evaluator::new(&remaining_set, options, &|| false).unwrap();
+
+    let SourceKind::FiniteLineCharge { charge, length } = before_scene.entries[0].source.kind
+    else {
+        panic!("fixture starts with a finite line");
+    };
+    let center = before_scene.entries[0].source.center;
+    let axis = before_scene.entries[0].source.axis.normalize();
+    let radial = axis.cross(DVec3::Z).normalize();
+    let zeta = 0.9;
+    let axial_point = center + axis * zeta;
+    let upper = zeta + length * 0.5;
+    let lower = zeta - length * 0.5;
+    let hand_axial = axis
+        * (charge / length)
+        * (1.0 / (before_scene.softening.powi(2) + lower.powi(2)).sqrt()
+            - 1.0 / (before_scene.softening.powi(2) + upper.powi(2)).sqrt());
+    let points = [
+        axial_point,
+        center + axis * 0.3 + radial * 0.2,
+        center + axis * (length * 0.5 + 0.7) + radial * 0.4,
+        DVec3::new(-1.25, 0.25, 1.5),
+    ];
+    let mut hand_case_checked = false;
+    for (index, point) in points.into_iter().enumerate() {
+        let sample = evaluator.evaluate(point, &|| false);
+        let estimate = match sample.electric {
+            FamilyResult::TargetMet(estimate) => estimate,
+            FamilyResult::AccuracyNotMet(_, reason) => {
+                panic!("target missed at {point:?}: {reason:?}")
+            }
+            FamilyResult::Unavailable(reason) => {
+                panic!("source evaluator unavailable at {point:?}: {reason:?}")
+            }
+        };
+        let actual = field
+            .eval3_at_f64(point, 7.0)
+            .expect("production Formula field evaluates")
+            .as_dvec3();
+        let tolerance =
+            1e-6 * (1.0 + estimate.value.length()) + estimate.uncertainty + estimate.target;
+        assert!(
+            (actual - estimate.value).length() <= tolerance,
+            "at {point:?}: formula {actual:?} differs from Sources {:?}; tolerance {tolerance:e}",
+            estimate.value
+        );
+        if index == 0 {
+            let remaining = match remaining_evaluator.evaluate(point, &|| false).electric {
+                FamilyResult::TargetMet(estimate) => estimate,
+                FamilyResult::AccuracyNotMet(_, reason) => {
+                    panic!("second target missed at {point:?}: {reason:?}")
+                }
+                FamilyResult::Unavailable(reason) => {
+                    panic!("second source unavailable at {point:?}: {reason:?}")
+                }
+            };
+            let hand_total = hand_axial + remaining.value;
+            let tolerance =
+                1e-6 * (1.0 + hand_total.length()) + remaining.uncertainty + remaining.target;
+            assert!(
+                (actual - hand_total).length() <= tolerance,
+                "{actual:?} vs hand axial plus remaining source {hand_total:?}"
+            );
+            hand_case_checked = true;
+        }
+    }
+    assert!(hand_case_checked);
+}
+
+#[test]
+fn tiny_finite_line_snapshot_preserves_axial_and_off_axis_fields() {
+    let ctx = context();
+    let mut app = VfApp::new();
+    app.layout.help_visible = false;
+    let scene = SourceScene {
+        display: SourceDisplay::Electric,
+        softening: 1.0,
+        entries: vec![SourceEntry {
+            enabled: true,
+            source: Source {
+                center: DVec3::ZERO,
+                axis: DVec3::Z,
+                kind: SourceKind::FiniteLineCharge {
+                    charge: 1.0,
+                    length: 1.0e-20,
+                },
+            },
+        }],
+        ..SourceScene::default()
+    };
+    assert!(app.state.set_source_scene(scene));
+    app.state.set_mode(true);
+    app.state.set_plane_enabled(true);
+    app.state.set_mode(false);
+    let size = vec2(1280.0, 1000.0);
+    app_idle(&ctx, &mut app, size, 3);
+    click_app_label(&ctx, &mut app, size, "Sources");
+    click_app_button(&ctx, &mut app, TOGGLE_SHOW);
+    app_idle(&ctx, &mut app, size, 2);
+    click_app_button(&ctx, &mut app, "Open snapshot in Formula");
+    app_idle(&ctx, &mut app, size, 3);
+    assert_eq!(app.state.field_mode, FieldMode::Formula);
+    assert!(
+        app.state.parse_error.is_empty(),
+        "{}",
+        app.state.parse_error
+    );
+
+    let axial = app
+        .state
+        .field
+        .eval3_at_f64(DVec3::new(0.0, 0.0, 1.0), 0.0)
+        .unwrap()
+        .as_dvec3();
+    assert!(
+        (axial - DVec3::new(0.0, 0.0, 1.0 / (2.0_f64.sqrt() * 2.0))).length() < 1e-6,
+        "tiny segment axial field is retained: {axial:?}"
+    );
+
+    let off_axis = app
+        .state
+        .field
+        .eval3_at_f64(DVec3::new(0.5, 0.0, 1.0), 0.0)
+        .unwrap()
+        .as_dvec3();
+    let point_limit = DVec3::new(0.5, 0.0, 1.0) / 2.25_f64.powf(1.5);
+    assert!(
+        (off_axis - point_limit).length() < 1e-6,
+        "tiny segment off-axis field approaches its point-charge limit: {off_axis:?} vs {point_limit:?}"
+    );
+
+    let midplane_off_axis = app
+        .state
+        .field
+        .eval3_at_f64(DVec3::new(0.5, 0.0, 0.0), 0.0)
+        .unwrap()
+        .as_dvec3();
+    let midplane_point_limit = DVec3::new(0.5, 0.0, 0.0) / 1.25_f64.powf(1.5);
+    assert!(
+        (midplane_off_axis - midplane_point_limit).length() < 1e-6,
+        "tiny segment off-axis at the endpoint midpoint retains its radial field: {midplane_off_axis:?} vs {midplane_point_limit:?}"
+    );
+}
+
+#[test]
+fn very_long_finite_line_snapshot_stays_finite_in_production_evaluator() {
+    let ctx = context();
+    let mut app = VfApp::new();
+    app.layout.help_visible = false;
+    let scene = SourceScene {
+        display: SourceDisplay::Electric,
+        softening: 1.0,
+        entries: vec![SourceEntry {
+            enabled: true,
+            source: Source {
+                center: DVec3::ZERO,
+                axis: DVec3::Z,
+                kind: SourceKind::FiniteLineCharge {
+                    charge: 1.0e100,
+                    length: 1.0e100,
+                },
+            },
+        }],
+        ..SourceScene::default()
+    };
+    assert!(app.state.set_source_scene(scene.clone()));
+    app.state.set_mode(true);
+    app.state.set_plane_enabled(true);
+    app.state.set_mode(false);
+    let size = vec2(1280.0, 1000.0);
+    app_idle(&ctx, &mut app, size, 3);
+    click_app_label(&ctx, &mut app, size, "Sources");
+    click_app_button(&ctx, &mut app, TOGGLE_SHOW);
+    app_idle(&ctx, &mut app, size, 2);
+    click_app_button(&ctx, &mut app, "Open snapshot in Formula");
+    app_idle(&ctx, &mut app, size, 3);
+
+    assert_eq!(app.state.field_mode, FieldMode::Formula);
+    assert!(
+        app.state.parse_error.is_empty(),
+        "{}",
+        app.state.parse_error
+    );
+    let point = DVec3::new(1.0, 0.0, 0.0);
+    let formula = app
+        .state
+        .field
+        .eval3_at_f64(point, 0.0)
+        .expect("large finite-line Formula field evaluates")
+        .as_dvec3();
+
+    assert!(
+        (formula - DVec3::X).length() < 1e-6,
+        "the large-length finite-line limit is finite and radial: {formula:?}"
+    );
+
+    // The Sources numerical evaluator reports UnresolvedFeature for this
+    // extreme length. Inspect the transferred expression in f64 at a positive
+    // U*V point, where the small softened radial terms must survive grouping;
+    // the production FieldExpr path above covers the negative U*V midpoint.
+    let components = split_formula_components(&app.state.formula)
+        .into_iter()
+        .map(|component| component.parse::<meval::Expr>().expect("component parses"))
+        .map(|expression| {
+            expression
+                .bind4("x", "y", "z", "t")
+                .expect("component binds")
+        })
+        .collect::<Vec<_>>();
+    let positive_uv_radial = components[0](1.0, 0.0, 1.0e100, 0.0);
+    let positive_uv_limit = (16.0 / 9.0) * 1.0e-200;
+    assert!(
+        (positive_uv_radial / positive_uv_limit - 1.0).abs() < 1e-12,
+        "positive U*V retains the small radial endpoint difference: {positive_uv_radial:e} vs {positive_uv_limit:e}"
+    );
+}
+
+#[test]
+fn finite_line_snapshot_refuses_when_cubic_intermediates_exceed_f64_range() {
+    check_finite_line_refusal(DVec3::ZERO, 1e110, 1e110);
+}
+
+#[test]
+fn distant_finite_line_refuses_snapshot_for_ordinary_view_positions() {
+    // Includes the origin in the supported world domain of ±100 on each axis.
+    check_finite_line_refusal(DVec3::Z * 1e110, 1e220, 1.0);
+    // Isolate displacement when the charge itself is within the allowed range.
+    check_finite_line_refusal(DVec3::Z * 1e110, 1.0, 1.0);
+}
+
+fn check_finite_line_refusal(center: DVec3, charge: f64, length: f64) {
+    let ctx = context();
+    let mut app = VfApp::new();
+    app.layout.help_visible = false;
+    let scene = SourceScene {
+        display: SourceDisplay::Electric,
+        softening: 1.0,
+        entries: vec![SourceEntry {
+            enabled: true,
+            source: Source {
+                center,
+                axis: DVec3::Z,
+                kind: SourceKind::FiniteLineCharge { charge, length },
+            },
+        }],
+        ..SourceScene::default()
+    };
+    assert!(app.state.set_source_scene(scene));
+    app.state.set_mode(true);
+    app.state.set_plane_enabled(true);
+    app.state.set_mode(false);
+    let size = vec2(1280.0, 1000.0);
+    app_idle(&ctx, &mut app, size, 3);
+    click_app_label(&ctx, &mut app, size, "Sources");
+    click_app_button(&ctx, &mut app, TOGGLE_SHOW);
+    app_idle(&ctx, &mut app, size, 3);
+
+    let shown = texts(&app_output(&ctx, &mut app, size, Vec::new())).join("\n");
+    assert!(
+        shown.contains("maximum centre-to-view displacement")
+            && shown.contains("charge per length per softening"),
+        "the panel explains the conservative numeric refusal: {shown}"
+    );
+    assert!(
+        !shown.contains("Open snapshot in Formula"),
+        "the unsupported range exposes no transfer action: {shown}"
+    );
+    assert_eq!(app.state.field_mode, FieldMode::Sources);
+}
+
+#[test]
+fn finite_line_snapshot_edit_menu_undo_redo_restores_the_experiment() {
+    let ctx = context();
+    let mut app = VfApp::new();
+    app.layout.help_visible = false;
+    let original_formula = app.state.formula.clone();
+    let before_scene = softened_finite_line_scene();
+    assert!(app.state.set_source_scene(before_scene.clone()));
+    app.state.set_mode(true);
+    app.state.set_plane_enabled(true);
+    app.state.set_mode(false);
+    let size = vec2(1280.0, 1000.0);
+    app_idle(&ctx, &mut app, size, 3);
+    click_app_label(&ctx, &mut app, size, "Sources");
+    click_app_button(&ctx, &mut app, TOGGLE_SHOW);
+    app_idle(&ctx, &mut app, size, 2);
+    click_app_button(&ctx, &mut app, "Open snapshot in Formula");
+    app_idle(&ctx, &mut app, size, 3);
+
+    assert_eq!(app.state.field_mode, FieldMode::Formula);
+    assert_eq!(app.state.sources, before_scene);
+    let snapshot_formula = app.state.formula.clone();
+    assert_ne!(snapshot_formula, original_formula);
+
+    click_app_label(&ctx, &mut app, size, "Edit");
+    app_idle(&ctx, &mut app, size, 2);
+    click_app_label(
+        &ctx,
+        &mut app,
+        size,
+        "Undo open Sources snapshot in Formula Ctrl+Z",
+    );
+    app_idle(&ctx, &mut app, size, 3);
+    assert_eq!(app.state.field_mode, FieldMode::Sources);
+    assert_eq!(app.state.sources, before_scene);
+    assert_eq!(app.state.formula, original_formula);
+
+    click_app_label(&ctx, &mut app, size, "Edit");
+    app_idle(&ctx, &mut app, size, 2);
+    click_app_label(
+        &ctx,
+        &mut app,
+        size,
+        "Redo open Sources snapshot in Formula Ctrl+Shift+Z",
+    );
+    app_idle(&ctx, &mut app, size, 3);
+    assert_eq!(app.state.field_mode, FieldMode::Formula);
+    assert_eq!(app.state.formula, snapshot_formula);
+    assert_eq!(app.state.sources, before_scene);
 }
 
 #[test]
@@ -486,6 +953,17 @@ fn unsupported_source_scenes_explain_why_formula_transfer_is_unavailable() {
         },
     });
     cases.push((non_point, "every enabled source"));
+
+    let mut mixed_finite_lines = softened_finite_line_scene();
+    mixed_finite_lines.entries.push(SourceEntry {
+        enabled: true,
+        source: Source {
+            center: DVec3::ZERO,
+            axis: DVec3::Z,
+            kind: SourceKind::PointCharge { charge: 1.0 },
+        },
+    });
+    cases.push((mixed_finite_lines, "every enabled Electric source"));
 
     let mut non_wire_magnetic = softened_straight_wire_scene();
     non_wire_magnetic.entries[2].enabled = true;
