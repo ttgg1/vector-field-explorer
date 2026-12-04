@@ -196,6 +196,7 @@ enum AdaptiveSource {
     ChargedDisc,
     SolidSphere,
     CurrentLoop,
+    Solenoid,
 }
 
 impl AdaptiveSource {
@@ -214,7 +215,7 @@ impl AdaptiveSource {
             ) | (
                 Self::CurrentLoop,
                 crate::sources::SourceKind::CurrentLoop { .. }
-            )
+            ) | (Self::Solenoid, crate::sources::SourceKind::Solenoid { .. })
         )
     }
 }
@@ -276,8 +277,10 @@ impl AdaptiveSourceFlow {
             .saturating_sub(self.work_used.get());
         // Current-loop traces reserve a full query to enforce a strict cap.
         if remaining_work == 0
-            || matches!(self.source_kind, AdaptiveSource::CurrentLoop)
-                && remaining_work < self.query_work_limit
+            || matches!(
+                self.source_kind,
+                AdaptiveSource::CurrentLoop | AdaptiveSource::Solenoid
+            ) && remaining_work < self.query_work_limit
         {
             return None;
         }
@@ -286,7 +289,7 @@ impl AdaptiveSourceFlow {
             .borrow_mut()
             .evaluate(point.as_dvec3(), &|| false);
         let result = match self.source_kind {
-            AdaptiveSource::CurrentLoop => sample.magnetic,
+            AdaptiveSource::CurrentLoop | AdaptiveSource::Solenoid => sample.magnetic,
             _ => sample.electric,
         };
         let estimate = match result {
@@ -516,6 +519,56 @@ impl Flow for CurrentLoopFlow {
     }
 }
 
+/// Adaptive Magnetic continuous-solenoid Sources flow with one bounded evaluator per snapshot.
+#[derive(Debug)]
+pub struct SolenoidFlow(AdaptiveSourceFlow);
+
+impl SolenoidFlow {
+    pub(crate) fn new(scene: &crate::source_scene::SourceScene) -> Option<Self> {
+        Self::with_policy(
+            scene,
+            crate::sources::AccuracyRequest::default(),
+            65_536,
+            FINITE_LINE_SNAPSHOT_WORK_LIMIT,
+        )
+    }
+
+    #[doc(hidden)]
+    pub fn with_policy_for_tests(
+        scene: &crate::source_scene::SourceScene,
+        accuracy: crate::sources::AccuracyRequest,
+        max_queries: u64,
+        snapshot_work_limit: u64,
+    ) -> Option<Self> {
+        Self::with_policy(scene, accuracy, max_queries, snapshot_work_limit)
+    }
+
+    fn with_policy(
+        scene: &crate::source_scene::SourceScene,
+        accuracy: crate::sources::AccuracyRequest,
+        max_queries: u64,
+        snapshot_work_limit: u64,
+    ) -> Option<Self> {
+        if scene.display != crate::source_scene::SourceDisplay::Magnetic {
+            return None;
+        }
+        AdaptiveSourceFlow::with_policy(
+            scene,
+            AdaptiveSource::Solenoid,
+            accuracy,
+            max_queries,
+            snapshot_work_limit,
+        )
+        .map(Self)
+    }
+}
+
+impl Flow for SolenoidFlow {
+    fn eval(&self, point: Vec3, _t: f32) -> Option<Vec3> {
+        self.0.eval(point)
+    }
+}
+
 impl Flow for FiniteLineFlow {
     fn eval(&self, point: Vec3, _t: f32) -> Option<Vec3> {
         use crate::sources::FamilyResult;
@@ -574,6 +627,7 @@ pub enum SceneFlow<'a> {
     ChargedDiscSources(Box<ChargedDiscFlow>, Option<PlaneFrame>),
     SolidSphereSources(Box<SolidSphereFlow>, Option<PlaneFrame>),
     CurrentLoopSources(Box<CurrentLoopFlow>, Option<PlaneFrame>),
+    SolenoidSources(Box<SolenoidFlow>, Option<PlaneFrame>),
     MagneticSources(StraightWireFlow<'a>, Option<PlaneFrame>),
     Unavailable,
     Plane(PlaneFlow<'a>),
@@ -620,6 +674,12 @@ impl Flow for SceneFlow<'_> {
             }
             .eval(point, t),
             SceneFlow::CurrentLoopSources(field, None) => field.eval(point, t),
+            SceneFlow::SolenoidSources(field, Some(frame)) => PlaneFlow {
+                field: field.as_ref(),
+                frame: *frame,
+            }
+            .eval(point, t),
+            SceneFlow::SolenoidSources(field, None) => field.eval(point, t),
             SceneFlow::MagneticSources(field, Some(frame)) => PlaneFlow {
                 field,
                 frame: *frame,
@@ -640,6 +700,7 @@ impl Flow for SceneFlow<'_> {
             | SceneFlow::ChargedDiscSources(_, plane)
             | SceneFlow::SolidSphereSources(_, plane)
             | SceneFlow::CurrentLoopSources(_, plane)
+            | SceneFlow::SolenoidSources(_, plane)
             | SceneFlow::MagneticSources(_, plane) => plane.is_some(),
             SceneFlow::Unavailable | SceneFlow::World(_) => false,
             SceneFlow::Plane(flow) => flow.zero_velocity_is_stationary(),

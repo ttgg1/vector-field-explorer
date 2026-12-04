@@ -172,6 +172,7 @@ pub(crate) enum SourceTraceKind {
     ChargedDiscElectric,
     SolidSphereElectric,
     CurrentLoopMagnetic,
+    SolenoidMagnetic,
     Magnetic,
 }
 
@@ -4168,7 +4169,7 @@ impl State {
         use crate::source_scene::{SourceDisplay, SourceKindTag, scene_error_message};
         if self.sources.display == SourceDisplay::Both {
             return Err(
-                "Both displays two fields. Select Electric to trace softened point or finite line charges, charged rings, charged discs, or solid spheres, or Magnetic to trace straight wires or current loops."
+                "Both displays two fields. Select Electric to trace softened point or finite line charges, charged rings, charged discs, or solid spheres, or Magnetic to trace straight wires, current loops, or solenoids."
                     .into(),
             );
         }
@@ -4194,6 +4195,14 @@ impl State {
         {
             return self.current_loop_streamline_availability();
         }
+        if magnetic
+            && self
+                .sources
+                .enabled_sources()
+                .any(|source| matches!(source.kind, crate::sources::SourceKind::Solenoid { .. }))
+        {
+            return self.solenoid_streamline_availability();
+        }
         let mut source_count = 0;
         let mut finite_line = false;
         let mut charged_ring = false;
@@ -4211,7 +4220,7 @@ impl State {
                     absolute_strength += current.abs();
                 } else {
                     return Err(format!(
-                        "{} is enabled. Magnetic streamlines require straight wires or current loops of one kind at a time.",
+                        "{} is enabled. Magnetic streamlines require straight wires, current loops, or solenoids of one kind at a time.",
                         kind.label()
                     ));
                 }
@@ -4285,7 +4294,7 @@ impl State {
         }
         if source_count == 0 {
             return Err(if magnetic {
-                "Add or enable a straight wire or current loop.".into()
+                "Add or enable a straight wire, current loop, or solenoid.".into()
             } else {
                 "Add or enable a point charge, finite line charge, charged ring, charged disc, or solid sphere."
                     .into()
@@ -4373,6 +4382,46 @@ impl State {
         })
     }
 
+    fn solenoid_streamline_availability(&self) -> Result<SourceTraceKind, String> {
+        use crate::source_scene::SourceKindTag;
+        use crate::sources::SourceKind;
+        let mut log_peak = f64::NEG_INFINITY;
+        for source in self.sources.enabled_sources() {
+            let SourceKind::Solenoid {
+                current,
+                radius,
+                turns,
+                ..
+            } = source.kind
+            else {
+                return Err(format!(
+                    "{} is enabled. Trace magnetic solenoids of one kind at a time.",
+                    SourceKindTag::of(&source.kind).label()
+                ));
+            };
+            if current != 0.0 {
+                let term = (4.0 * std::f64::consts::PI / (3.0 * 3.0_f64.sqrt())).ln()
+                    + (turns as f64).ln()
+                    + current.abs().ln()
+                    + radius.ln()
+                    - 2.0 * self.sources.softening.ln();
+                if log_peak == f64::NEG_INFINITY {
+                    log_peak = term;
+                } else {
+                    let max = log_peak.max(term);
+                    log_peak = max + ((log_peak - max).exp() + (term - max).exp()).ln();
+                }
+            }
+        }
+        if log_peak > f64::from(f32::MAX).ln() {
+            return Err("The conservative representability bound exceeds the streamline numeric range for the enabled solenoids. Reduce current, turns, or radius, or increase softening.".into());
+        }
+        if log_peak <= (0.5 * f64::from(f32::from_bits(1))).ln() {
+            return Err("The conservative representability bound is below the streamline numeric range for the enabled solenoids. Increase current, turns, or radius, or decrease softening.".into());
+        }
+        Ok(SourceTraceKind::SolenoidMagnetic)
+    }
+
     fn current_loop_streamline_availability(&self) -> Result<SourceTraceKind, String> {
         use crate::source_scene::SourceKindTag;
         use crate::sources::SourceKind;
@@ -4452,6 +4501,11 @@ impl State {
                         .map(|flow| {
                             SceneFlow::CurrentLoopSources(Box::new(flow), self.plane_frame())
                         })
+                        .unwrap_or(SceneFlow::Unavailable)
+                }
+                Ok(SourceTraceKind::SolenoidMagnetic) => {
+                    super::flow::SolenoidFlow::new(&self.sources)
+                        .map(|flow| SceneFlow::SolenoidSources(Box::new(flow), self.plane_frame()))
                         .unwrap_or(SceneFlow::Unavailable)
                 }
                 Ok(SourceTraceKind::Magnetic) => SceneFlow::MagneticSources(
