@@ -10,7 +10,7 @@ use eframe::egui::{self, Context, InnerResponse, Pos2, Rect, Ui};
 use crate::source_scene::{FieldMode, SourceDisplay, SourceScene};
 use crate::sources::SourceKind;
 use crate::ui::viewport_panel::ViewportPanelState;
-use crate::viewmodel::{MAX_DOMAIN_EXTENT, State};
+use crate::viewmodel::{State, MAX_DOMAIN_EXTENT};
 
 /// Accessible label of the control that opens the panel.
 pub const TOGGLE_SHOW: &str = "Show typeset formula";
