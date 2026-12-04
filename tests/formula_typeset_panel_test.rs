@@ -11,8 +11,7 @@ use glam::DVec3;
 
 use crate::support;
 
-use vector_field_explorer::VfApp;
-use vector_field_explorer::maxwell_wave::{WaveFamily, WaveSpec, plane_wave_formula};
+use vector_field_explorer::maxwell_wave::{plane_wave_formula, WaveFamily, WaveSpec};
 use vector_field_explorer::parameters::{Parameter, ParameterSet};
 use vector_field_explorer::source_scene::{FieldMode, SourceDisplay, SourceEntry, SourceScene};
 use vector_field_explorer::sources::{
@@ -20,9 +19,10 @@ use vector_field_explorer::sources::{
     WorkLimits,
 };
 use vector_field_explorer::ui::formula_typeset_panel::{
-    FormulaTypesetPanelState, TOGGLE_HIDE, TOGGLE_SHOW, composed_formula, toggle_button,
+    composed_formula, toggle_button, FormulaTypesetPanelState, TOGGLE_HIDE, TOGGLE_SHOW,
 };
 use vector_field_explorer::viewmodel::State;
+use vector_field_explorer::VfApp;
 
 const VIEWPORT: egui::Rect =
     egui::Rect::from_min_max(egui::pos2(12.0, 72.0), egui::pos2(1252.0, 932.0));
@@ -1437,13 +1437,11 @@ fn maximum_charged_ring_list_scroll_reaches_final_integral_row() {
             || text_center(&scrolled, "E(r)=sum_i Q_i/(2*pi)").is_some(),
         "scrolling over the ring parameter list reaches the final sum/integral row: {visible}"
     );
-    assert!(
-        text_center(
-            &scrolled,
-            "Sources publishes a bounded numerical evaluation"
-        )
-        .is_some()
-    );
+    assert!(text_center(
+        &scrolled,
+        "Sources publishes a bounded numerical evaluation"
+    )
+    .is_some());
     assert!(text_center(&scrolled, "Formula transfer unavailable").is_some());
 }
 
@@ -2880,22 +2878,18 @@ fn controls_equation_preference_survives_scalar_plot_in_wide_and_compact() {
         );
         assert!(!texts(&scalar).iter().any(|text| text == "Typeset formula"));
         assert!(!texts(&scalar).iter().any(|text| text == "Show equation"));
-        assert!(
-            texts(&scalar)
-                .iter()
-                .any(|text| text.contains("unavailable"))
-        );
+        assert!(texts(&scalar)
+            .iter()
+            .any(|text| text.contains("unavailable")));
 
         click_app_label(&ctx, &mut app, size, "Vector field");
         app_idle(&ctx, &mut app, size, 6);
         let restored = app_output(&ctx, &mut app, size, Vec::new());
         assert!(app.state.is_vector_mode());
         assert!(app.formula_typeset.open);
-        assert!(
-            texts(&restored)
-                .iter()
-                .any(|text| text == "Typeset formula")
-        );
+        assert!(texts(&restored)
+            .iter()
+            .any(|text| text == "Typeset formula"));
         let restored_panel = node_rect(&restored, "Typeset formula").unwrap();
         assert_eq!(
             restored_panel.min, moved.min,
