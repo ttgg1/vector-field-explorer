@@ -10,7 +10,7 @@ use eframe::egui::{self, Context, InnerResponse, Pos2, Rect, Ui};
 use crate::source_scene::{FieldMode, SourceDisplay, SourceScene};
 use crate::sources::SourceKind;
 use crate::ui::viewport_panel::ViewportPanelState;
-use crate::viewmodel::{State, MAX_DOMAIN_EXTENT};
+use crate::viewmodel::{MAX_DOMAIN_EXTENT, State};
 
 /// Accessible label of the control that opens the panel.
 pub const TOGGLE_SHOW: &str = "Show typeset formula";
@@ -31,6 +31,7 @@ const FINITE_LINE_NUMERIC_RANGE_ERROR: &str = "Formula transfer unavailable: fin
 const CHARGED_RING_FORMULA_UNAVAILABLE: &str = "Formula transfer unavailable: the Formula editor cannot represent a bound integral for this exact charged-ring field; no approximation is offered.";
 const CHARGED_DISC_FORMULA_UNAVAILABLE: &str = "Formula transfer unavailable: the Formula editor cannot represent the full bound integral for this exact charged-disc field; no approximation is offered.";
 const CURRENT_LOOP_FORMULA_UNAVAILABLE: &str = "Formula transfer unavailable: the Formula editor cannot represent the bound integral for this exact softened current-loop field; no approximation is offered.";
+const SOLID_SPHERE_FORMULA_UNAVAILABLE: &str = "Formula transfer unavailable: the Formula editor cannot represent the bound volume integral for this exact softened solid-sphere field; no approximation is offered.";
 
 /// Session-only panel state: nothing here enters the scene or settings envelope.
 #[derive(Debug, Clone, Default)]
@@ -572,6 +573,90 @@ fn show_current_loop_equation(ui: &mut Ui, scene: &SourceScene, body_height: f32
         });
 }
 
+fn sources_solid_sphere_integral(
+    scene: &SourceScene,
+) -> Result<[(&'static str, &'static str); 3], &'static str> {
+    let mut enabled_spheres = 0;
+    for entry in scene.entries.iter().filter(|entry| entry.enabled) {
+        if !matches!(entry.source.kind, SourceKind::SolidSphere { .. }) {
+            return Err(
+                "Formula transfer unavailable: every enabled Electric source must be a solid sphere for this equation; the enabled Sources scene is mixed.",
+            );
+        }
+        enabled_spheres += 1;
+    }
+    if enabled_spheres == 0 {
+        return Err("Formula transfer unavailable: no enabled solid spheres are displayed.");
+    }
+
+    Ok([
+        (
+            r"\rho_i=\frac{3Q_i}{4\pi R_i^3}",
+            "rho_i = 3 Q_i/(4 pi R_i^3)",
+        ),
+        (
+            r"K_i(\mathbf{r},\mathbf{x})=\frac{\mathbf{r}-\mathbf{c}_i-\mathbf{x}}{\bigl(\lVert\mathbf{r}-\mathbf{c}_i-\mathbf{x}\rVert^2+a^2\bigr)^{3/2}}",
+            "K_i(r,x)=(r-c_i-x)/(|r-c_i-x|^2+a^2)^(3/2)",
+        ),
+        (
+            r"\mathbf{E}(\mathbf{r})=\sum_{i\in\mathrm{enabled}}\rho_i\int_{\lVert\mathbf{x}\rVert\le R_i}K_i(\mathbf{r},\mathbf{x})\,d^3\mathbf{x}",
+            "E(r)=sum_i rho_i integral_(|x|<=R_i) K_i(r,x) d^3x",
+        ),
+    ])
+}
+
+fn show_solid_sphere_equation(ui: &mut Ui, scene: &SourceScene, body_height: f32) {
+    let equation = match sources_solid_sphere_integral(scene) {
+        Ok(equation) => equation,
+        Err(reason) => {
+            ui.label(reason);
+            return;
+        }
+    };
+    let enabled_spheres = scene.enabled_sources().count();
+    egui::ScrollArea::vertical()
+        .max_height(body_height)
+        .min_scrolled_height(body_height)
+        .show(ui, |ui| {
+            ui.label("Electric field from softened solid spheres");
+            ui.weak(format!(
+                "Live committed Sources model: {enabled_spheres} enabled spheres; charges Q_i, radii R_i and centres c_i follow committed Sources edits. Disabled sources are omitted. Softening a = {}. Uniform volume charge uses the normalized Coulomb prefactor 1/(4πε₀) = 1.",
+                format_number(scene.softening)
+            ));
+            ui.weak(
+                "Each sphere has uniform density rho_i = 3 Q_i/(4 pi R_i^3). Its stored orientation axis is unused because the volume-charge model is spherically symmetric. The displayed integral is the exact softened field model.",
+            );
+            ui.weak(
+                "The Sources evaluator reduces the volume integral to a sphere-surface integral, integrates azimuth by symmetry, and uses bounded adaptive quadrature over the paired polar cosine. A sphere contributes exactly zero at its own centre; accuracy and availability follow the Sources evaluator. The displayed world field is projected onto the selected plane in plane views.",
+            );
+            ui.label(SOLID_SPHERE_FORMULA_UNAVAILABLE);
+            for (index, entry) in scene
+                .entries
+                .iter()
+                .filter(|entry| entry.enabled)
+                .enumerate()
+            {
+                let SourceKind::SolidSphere { charge, radius } = entry.source.kind else {
+                    unreachable!("the displayed solid-sphere model validated all enabled sources")
+                };
+                let source = entry.source;
+                ui.small(format!(
+                    "Sphere {}: Q={}, R={}, c=({}, {}, {})",
+                    index + 1,
+                    format_number(charge),
+                    format_number(radius),
+                    format_number(source.center.x),
+                    format_number(source.center.y),
+                    format_number(source.center.z),
+                ));
+            }
+            for (equation_line, fallback) in equation {
+                crate::ui::math_view::paint_tex_or_linear(ui, Some(equation_line), fallback);
+                ui.small(format!("Equation text: {fallback}"));
+            }
+        });
+}
+
 fn sources_straight_wire_formula(scene: &SourceScene) -> Result<String, &'static str> {
     let mut wires = Vec::new();
     for entry in scene.entries.iter().filter(|entry| entry.enabled) {
@@ -781,6 +866,15 @@ fn show_sources_equation(ui: &mut Ui, state: &State, body_height: f32) -> Option
             .any(|source| matches!(source.kind, SourceKind::CurrentLoop { .. }))
     {
         show_current_loop_equation(ui, &state.sources, body_height);
+        return None;
+    }
+    if state.sources.display == SourceDisplay::Electric
+        && state
+            .sources
+            .enabled_sources()
+            .any(|source| matches!(source.kind, SourceKind::SolidSphere { .. }))
+    {
+        show_solid_sphere_equation(ui, &state.sources, body_height);
         return None;
     }
     if state.sources.display == SourceDisplay::Electric
