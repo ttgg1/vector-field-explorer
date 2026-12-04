@@ -4391,7 +4391,21 @@ impl State {
         if !self.mode_3d && !self.plane.enabled {
             return Err("Enable plane-by-plane in 3D before returning to the 2D plane.".into());
         }
-        validate_material(&self.material).map_err(|error| material_error_text(&error))
+        validate_material(&self.material).map_err(|error| material_error_text(&error))?;
+        let applied = material_applied(&self.material);
+        let magnitude_squared = applied.length_squared();
+        let magnitude = applied.length();
+        if !applied.is_finite()
+            || !magnitude_squared.is_finite()
+            || magnitude_squared == 0.0
+            || !magnitude.is_finite()
+            || magnitude == 0.0
+        {
+            return Err(
+                "Applied field is outside the streamline numeric range after conversion to f32; adjust its magnitude to a finite, nonzero representable value.".into(),
+            );
+        }
+        Ok(())
     }
 
     fn solenoid_streamline_availability(&self) -> Result<SourceTraceKind, String> {

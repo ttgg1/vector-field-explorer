@@ -1410,6 +1410,37 @@ fn applied_material_streamlines_are_exposed_in_normal_controls() {
                 && text.contains("fixed-step tracer")
         }));
     }
+    for applied in [[1e100, 0.0, 0.0], [1e-100, 0.0, 0.0]] {
+        app.state
+            .set_material_scene(MaterialScene {
+                case: MaterialCase::DielectricSphere,
+                applied,
+                view: MaterialView::Applied,
+                ..MaterialScene::default()
+            })
+            .unwrap();
+        let frame = app_idle(&ctx, &mut app, 3);
+        let disabled = frame
+            .platform_output
+            .accesskit_update
+            .as_ref()
+            .and_then(|update| {
+                update.nodes.iter().find_map(|(_, node)| {
+                    (node.role() == egui::Role::CheckBox && node.label() == Some("Streamlines"))
+                        .then(|| node.is_disabled())
+                })
+            })
+            .expect("Controls keeps the Streamlines checkbox visible");
+        assert!(
+            disabled,
+            "unrepresentable Applied vector {applied:?} is refused"
+        );
+        assert!(
+            painted_texts(&frame)
+                .iter()
+                .any(|text| { text.contains("streamline numeric range") })
+        );
+    }
 }
 
 #[test]
