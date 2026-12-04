@@ -751,8 +751,9 @@ fn compact_current_loop_panel_scroll_reaches_accessible_integral() {
         )
         .0;
         let visible = texts(&output).join("\n");
-        saw_enabled_loop_parameters |=
-            visible.contains("Loop 1: I=2.5, R=1.5") && visible.contains("stored axis a=(0, 0, 2)");
+        saw_enabled_loop_parameters |= visible.contains("Loop 1: I=2.5, R=1.5")
+            && visible.contains("c=(0.2, -0.1, 0.3)")
+            && visible.contains("stored axis a=(0, 0, 2)");
     }
     assert!(
         saw_enabled_loop_parameters,
