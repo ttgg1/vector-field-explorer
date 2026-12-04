@@ -621,6 +621,7 @@ impl FiniteLineFlow {
 #[derive(Debug)]
 pub enum SceneFlow<'a> {
     World(&'a FieldExpr),
+    MaterialApplied(Vec3, Option<PlaneFrame>),
     Sources(PointChargeFlow<'a>, Option<PlaneFrame>),
     FiniteLineSources(Box<FiniteLineFlow>, Option<PlaneFrame>),
     ChargedRingSources(Box<ChargedRingFlow>, Option<PlaneFrame>),
@@ -638,6 +639,12 @@ impl Flow for SceneFlow<'_> {
     fn eval(&self, point: Vec3, t: f32) -> Option<Vec3> {
         match self {
             SceneFlow::World(field) => field.eval(point, t),
+            SceneFlow::MaterialApplied(field, Some(frame)) => PlaneFlow {
+                field: &UniformVectorFlow(*field),
+                frame: *frame,
+            }
+            .eval(point, t),
+            SceneFlow::MaterialApplied(field, None) => Some(*field),
             SceneFlow::Sources(field, Some(frame)) => PlaneFlow {
                 field,
                 frame: *frame,
@@ -702,11 +709,21 @@ impl Flow for SceneFlow<'_> {
             | SceneFlow::CurrentLoopSources(_, plane)
             | SceneFlow::SolenoidSources(_, plane)
             | SceneFlow::MagneticSources(_, plane) => plane.is_some(),
+            SceneFlow::MaterialApplied(_, plane) => plane.is_some(),
             SceneFlow::Unavailable | SceneFlow::World(_) => false,
             SceneFlow::Plane(flow) => flow.zero_velocity_is_stationary(),
             // A baked lattice is a sampled approximation, so an exact zero is
             // treated like a plane slice rather than triggering respawn.
             SceneFlow::Baked(_) => true,
         }
+    }
+}
+
+#[derive(Debug)]
+struct UniformVectorFlow(Vec3);
+
+impl Flow for UniformVectorFlow {
+    fn eval(&self, _point: Vec3, _t: f32) -> Option<Vec3> {
+        Some(self.0)
     }
 }

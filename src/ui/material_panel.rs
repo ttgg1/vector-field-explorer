@@ -21,9 +21,8 @@ use crate::plane::PlaneAxis;
 use crate::ui::help_overlay::HelpRow;
 use crate::viewmodel::State;
 
-/// The exact arrows-only note shared by the panel and the Features section.
-pub const MATERIALS_ONLY_NOTE: &str =
-    "Arrows only: streamlines, particles and click seeding stay off in Materials.";
+/// Summary of the material field views and the streamline safety boundary.
+pub const MATERIALS_ONLY_NOTE: &str = "Applied is uniform and can be traced. Total and Response can jump at the material interface, so streamlines stay off there. Particles and click seeding are unavailable in Materials.";
 
 /// A one-shot request from the panel to the app.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

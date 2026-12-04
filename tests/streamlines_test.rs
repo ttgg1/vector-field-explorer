@@ -1328,6 +1328,179 @@ fn solid_sphere_streamlines_can_be_enabled_from_normal_controls_ui() {
 }
 
 #[test]
+fn applied_material_streamlines_are_exposed_in_normal_controls() {
+    use vector_field_explorer::material::{MaterialCase, MaterialScene, MaterialView};
+    use vector_field_explorer::source_scene::FieldMode;
+
+    let ctx = support::context();
+    ctx.enable_accesskit();
+    ctx.all_styles_mut(|style| style.animation_time = 0.0);
+    let mut app = VfApp::new();
+    app.layout.help_visible = false;
+    app.layout.controls_expanded = true;
+    app.state.set_mode(true);
+    app.state.set_field_mode(FieldMode::Materials);
+    for case in [
+        MaterialCase::DielectricSphere,
+        MaterialCase::DielectricBoundary,
+        MaterialCase::PermeableSphere,
+        MaterialCase::PermeableBoundary,
+    ] {
+        let scene = MaterialScene {
+            case,
+            view: MaterialView::Applied,
+            ..MaterialScene::default()
+        };
+        app.state.set_material_scene(scene).unwrap();
+        let frame = app_idle(&ctx, &mut app, 3);
+        let disabled = frame
+            .platform_output
+            .accesskit_update
+            .as_ref()
+            .and_then(|update| {
+                update.nodes.iter().find_map(|(_, node)| {
+                    (node.role() == egui::Role::CheckBox && node.label() == Some("Streamlines"))
+                        .then(|| node.is_disabled())
+                })
+            })
+            .expect("normal Controls panel exposes Streamlines for Applied Materials");
+        assert!(!disabled, "valid Applied {case:?} enables streamlines");
+        if case == MaterialCase::DielectricSphere {
+            let committed = app.state.material.clone();
+            let formula = app.state.formula.clone();
+            click_app_checkbox(&ctx, &mut app, "Streamlines");
+            app_idle(&ctx, &mut app, 3);
+            assert!(app.state.streamlines);
+            assert_eq!(
+                app.state.material, committed,
+                "the material experiment is preserved"
+            );
+            assert_eq!(app.state.formula, formula, "dormant Formula is preserved");
+            assert!(
+                !app.state.snapshot().lines.is_empty(),
+                "the normal app traces Applied"
+            );
+            click_app_checkbox(&ctx, &mut app, "Streamlines");
+            app_idle(&ctx, &mut app, 3);
+        }
+    }
+    for view in [MaterialView::Total, MaterialView::Response] {
+        app.state
+            .set_material_scene(MaterialScene {
+                case: MaterialCase::PermeableBoundary,
+                view,
+                ..MaterialScene::default()
+            })
+            .unwrap();
+        let frame = app_idle(&ctx, &mut app, 3);
+        let disabled = frame
+            .platform_output
+            .accesskit_update
+            .as_ref()
+            .and_then(|update| {
+                update.nodes.iter().find_map(|(_, node)| {
+                    (node.role() == egui::Role::CheckBox && node.label() == Some("Streamlines"))
+                        .then(|| node.is_disabled())
+                })
+            })
+            .expect("Controls keeps the Streamlines checkbox visible");
+        assert!(disabled, "{view:?} streamlines remain disabled");
+        assert!(painted_texts(&frame).iter().any(|text| {
+            text.contains("discontinuous at the material interface")
+                && text.contains("fixed-step tracer")
+        }));
+    }
+}
+
+#[test]
+fn material_applied_streamlines_use_the_committed_family_and_refuse_interface_views() {
+    use vector_field_explorer::material::{MaterialCase, MaterialScene, MaterialView};
+    use vector_field_explorer::source_scene::FieldMode;
+
+    let mut state = State::new(true);
+    state.set_field_mode(FieldMode::Materials);
+    for (case, expected) in [
+        (MaterialCase::DielectricSphere, Vec3::X),
+        (MaterialCase::DielectricBoundary, Vec3::X),
+        (MaterialCase::PermeableSphere, Vec3::Z),
+        (MaterialCase::PermeableBoundary, Vec3::Z),
+    ] {
+        let scene = MaterialScene {
+            case,
+            applied: expected.to_array().map(f64::from),
+            view: MaterialView::Applied,
+            ..MaterialScene::default()
+        };
+        state.set_material_scene(scene.clone()).unwrap();
+        assert_eq!(
+            state.scene_flow().eval(Vec3::new(0.2, 0.3, 0.4), 12.0),
+            Some(expected)
+        );
+        let mut refused = scene.clone();
+        refused.view = MaterialView::Total;
+        state.set_material_scene(refused).unwrap();
+        assert!(matches!(
+            state.scene_flow(),
+            vector_field_explorer::flow::SceneFlow::Unavailable
+        ));
+        let mut refused = scene;
+        refused.view = MaterialView::Response;
+        state.set_material_scene(refused).unwrap();
+        assert!(matches!(
+            state.scene_flow(),
+            vector_field_explorer::flow::SceneFlow::Unavailable
+        ));
+    }
+}
+
+#[test]
+fn material_applied_streamlines_project_onto_plane_and_stop_for_normal_field() {
+    use vector_field_explorer::material::{MaterialCase, MaterialScene, MaterialView};
+    use vector_field_explorer::source_scene::FieldMode;
+
+    let mut state = State::new(true);
+    state.set_field_mode(FieldMode::Materials);
+    state.set_plane_enabled(true);
+    state.set_plane_axis(PlaneAxis::X);
+    state.set_mode(false);
+    let scene = MaterialScene {
+        case: MaterialCase::DielectricBoundary,
+        applied: [1.0, 2.0, 3.0],
+        view: MaterialView::Applied,
+        ..MaterialScene::default()
+    };
+    state.set_material_scene(scene.clone()).unwrap();
+    let frame = state.plane_frame().unwrap();
+    let seed = Vec3::new(0.25, 0.375, 0.0);
+    assert_eq!(
+        state.scene_flow().eval(seed, 17.0),
+        Some(frame.project(Vec3::new(1.0, 2.0, 3.0)))
+    );
+
+    let normal_scene = MaterialScene {
+        applied: frame.normal.to_array().map(f64::from),
+        ..scene
+    };
+    state.set_material_scene(normal_scene).unwrap();
+    assert_eq!(state.scene_flow().eval(seed, 0.0), Some(Vec3::ZERO));
+    let line = trace_at(
+        &state.scene_flow(),
+        seed,
+        &state.scene_domain(),
+        &StreamlineOpts {
+            max_len: 16,
+            step_scale: 0.01,
+            both_directions: true,
+        },
+        0.0,
+    );
+    assert!(
+        line.len() <= 1,
+        "normal-only applied field has no extended trace"
+    );
+}
+
+#[test]
 fn solid_sphere_flow_matches_public_evaluator_and_ignores_dormant_formula() {
     use vector_field_explorer::source_scene::{FieldMode, SourceDisplay, SourceKindTag};
     use vector_field_explorer::sources::SourceKind;

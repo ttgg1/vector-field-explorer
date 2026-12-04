@@ -198,6 +198,14 @@ fn material_panel_lists_all_cases_and_view_choices() {
 }
 
 #[test]
+fn material_panel_explains_applied_streamline_boundary() {
+    let note = material_panel::MATERIALS_ONLY_NOTE;
+    assert!(note.contains("Applied is uniform"));
+    assert!(note.contains("Total and Response"));
+    assert!(note.contains("interface"));
+}
+
+#[test]
 fn material_geometry_and_constants_commit_on_release() {
     let mut state = State::new(true);
     state.set_field_mode(FieldMode::Materials);
@@ -404,11 +412,12 @@ fn materials_features_and_cas_are_disabled() {
         "feature controls are disabled in Materials"
     );
     assert!(
-        has(
-            &painted,
-            "Arrows only: streamlines, particles and click seeding stay off in Materials.",
-        ),
-        "the exact Materials features note is shown"
+        painted.iter().any(|node| {
+            node.label
+                .contains("Total and Response streamlines are unavailable")
+                && node.label.contains("fixed-step tracer")
+        }),
+        "the interface crossing limit is explained for the default Total view"
     );
     assert!(
         !has(&painted, "Coloring"),
