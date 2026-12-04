@@ -842,6 +842,7 @@ fn active_softened_solid_spheres_show_live_volume_integral_and_explain_limit() {
 
     let wheel_position = text_center(&out, "Live committed Sources model").unwrap();
     let mut scrolled = out;
+    let mut enabled_sphere_parameters_seen = false;
     for _ in 0..16 {
         scrolled = app_output(
             &ctx,
@@ -858,10 +859,18 @@ fn active_softened_solid_spheres_show_live_volume_integral_and_explain_limit() {
                 },
             ],
         );
+        enabled_sphere_parameters_seen |= accesskit_has_text(
+            &scrolled,
+            "Sphere 1: Q=4, R=1.5, c=(0.2, -0.1, 0.3)",
+        );
         if accesskit_has_text(&scrolled, "Equation text: E(r)=sum_i rho_i integral") {
             break;
         }
     }
+    assert!(
+        enabled_sphere_parameters_seen,
+        "scrolling the equation panel reveals an enabled sphere's live parameters"
+    );
     assert!(accesskit_has_text(
         &scrolled,
         "Equation text: E(r)=sum_i rho_i integral_(|x|<=R_i) K_i(r,x) d^3x"
