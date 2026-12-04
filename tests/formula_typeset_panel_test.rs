@@ -398,6 +398,33 @@ fn softened_current_loop_scene() -> SourceScene {
     }
 }
 
+fn softened_solid_sphere_scene() -> SourceScene {
+    let sphere = |center, axis, charge, radius, enabled| SourceEntry {
+        source: Source {
+            center,
+            axis,
+            kind: SourceKind::SolidSphere { charge, radius },
+        },
+        enabled,
+    };
+    SourceScene {
+        display: SourceDisplay::Electric,
+        softening: 0.3,
+        entries: vec![
+            sphere(DVec3::new(0.2, -0.1, 0.3), DVec3::Z, 4.0, 1.5, true),
+            sphere(
+                DVec3::new(-0.4, 0.3, -0.2),
+                DVec3::new(1.0, 2.0, -0.5),
+                -0.75,
+                0.8,
+                true,
+            ),
+            sphere(DVec3::ZERO, DVec3::X, 20.0, 3.0, false),
+        ],
+        ..SourceScene::default()
+    }
+}
+
 fn accesskit_has_text(output: &egui::FullOutput, expected: &str) -> bool {
     output
         .platform_output
@@ -770,6 +797,323 @@ fn compact_current_loop_panel_scroll_reaches_accessible_integral() {
         &output,
         "Equation text: B(r)=sum_i I_i integral"
     ));
+}
+
+#[test]
+fn active_softened_solid_spheres_show_live_volume_integral_and_explain_limit() {
+    let ctx = context();
+    let mut app = VfApp::new();
+    app.layout.help_visible = false;
+    app.state.set_field_mode(FieldMode::Sources);
+    let scene = softened_solid_sphere_scene();
+    assert!(app.state.set_source_scene(scene.clone()));
+    let formula = app.state.formula.clone();
+    let size = vec2(1280.0, 1000.0);
+    app_idle(&ctx, &mut app, size, 3);
+    click_app_label(&ctx, &mut app, size, "Sources");
+    click_app_button(&ctx, &mut app, TOGGLE_SHOW);
+    app_idle(&ctx, &mut app, size, 3);
+
+    let out = app_output(&ctx, &mut app, size, Vec::new());
+    let shown = texts(&out).join("\n");
+    assert!(
+        shown.contains("Electric field from softened solid spheres"),
+        "the active uniform-volume model is identified: {shown}"
+    );
+    assert!(shown.contains("2 enabled spheres"), "{shown}");
+    assert!(shown.contains("1/(4πε₀) = 1"), "{shown}");
+    assert!(shown.contains("rho_i = 3 Q_i/(4 pi R_i^3)"), "{shown}");
+    assert!(
+        shown.contains("stored orientation axis is unused"),
+        "{shown}"
+    );
+    assert!(shown.contains("surface integral"), "{shown}");
+    assert!(shown.contains("paired polar cosine"), "{shown}");
+    assert!(shown.contains("bounded adaptive quadrature"), "{shown}");
+    assert!(shown.contains("selected plane"), "{shown}");
+    assert!(shown.contains("Formula transfer unavailable"), "{shown}");
+    assert!(
+        !shown.contains("Sphere 3:"),
+        "disabled sphere omitted: {shown}"
+    );
+    assert!(node_rect(&out, "Open snapshot in Formula").is_none());
+    assert_eq!(app.state.sources, scene);
+    assert_eq!(app.state.formula, formula);
+
+    let wheel_position = text_center(&out, "Live committed Sources model").unwrap();
+    let mut scrolled = out;
+    let mut enabled_sphere_parameters_seen = false;
+    for _ in 0..16 {
+        scrolled = app_output(
+            &ctx,
+            &mut app,
+            size,
+            vec![
+                egui::Event::PointerMoved(wheel_position),
+                egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: vec2(0.0, -240.0),
+                    phase: egui::TouchPhase::Move,
+                    source: egui::MouseWheelSource::Wheel,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        enabled_sphere_parameters_seen |= accesskit_has_text(
+            &scrolled,
+            "Sphere 1: Q=4, R=1.5, c=(0.2, -0.1, 0.3)",
+        );
+        if accesskit_has_text(&scrolled, "Equation text: E(r)=sum_i rho_i integral") {
+            break;
+        }
+    }
+    assert!(
+        enabled_sphere_parameters_seen,
+        "scrolling the equation panel reveals an enabled sphere's live parameters"
+    );
+    assert!(accesskit_has_text(
+        &scrolled,
+        "Equation text: E(r)=sum_i rho_i integral_(|x|<=R_i) K_i(r,x) d^3x"
+    ));
+}
+
+#[test]
+fn solid_sphere_equation_refuses_mixed_empty_and_other_display_scenes() {
+    let ctx = context();
+    let sphere_scene = softened_solid_sphere_scene();
+    let sphere = sphere_scene.entries[0].source;
+    let point = Source {
+        kind: SourceKind::PointCharge { charge: 1.0 },
+        ..sphere
+    };
+    let entry = |source, enabled| SourceEntry { source, enabled };
+    let mut mixed = sphere_scene.clone();
+    mixed.entries = vec![entry(sphere, true), entry(point, true)];
+    let mut reversed = mixed.clone();
+    reversed.entries.reverse();
+    let mut disabled_only = sphere_scene.clone();
+    disabled_only.entries = vec![entry(sphere, false)];
+    let mut magnetic = sphere_scene.clone();
+    magnetic.display = SourceDisplay::Magnetic;
+    let mut both = sphere_scene;
+    both.display = SourceDisplay::Both;
+    let empty = SourceScene {
+        display: SourceDisplay::Electric,
+        ..SourceScene::default()
+    };
+
+    for (scene, expected) in [
+        (mixed, "enabled Sources scene is mixed"),
+        (reversed, "enabled Sources scene is mixed"),
+        (disabled_only, "no enabled sources are displayed"),
+        (empty, "no enabled sources are displayed"),
+        (
+            magnetic,
+            "every enabled Magnetic source must be a softened straight wire",
+        ),
+        (both, "Sources displays Electric and Magnetic separately"),
+    ] {
+        let mut state = State::new(false);
+        state.set_field_mode(FieldMode::Sources);
+        assert!(state.set_source_scene(scene));
+        let mut panel = FormulaTypesetPanelState::default();
+        let (out, action) = equation_output(&ctx, &mut panel, &state, Vec::new());
+        let shown = texts(&out).join("\n");
+        assert!(shown.contains(expected), "expected {expected:?}: {shown}");
+        assert!(
+            action.is_none(),
+            "unavailable model must not trigger transfer"
+        );
+        assert!(node_rect(&out, "Open snapshot in Formula").is_none());
+    }
+}
+
+#[test]
+fn compact_multi_sphere_equation_scroll_reaches_accessible_volume_integral() {
+    let ctx = context();
+    let mut state = State::new(false);
+    state.set_field_mode(FieldMode::Sources);
+    assert!(state.set_source_scene(softened_solid_sphere_scene()));
+    let mut panel = FormulaTypesetPanelState {
+        open: true,
+        ..FormulaTypesetPanelState::default()
+    };
+    let size = vec2(420.0, 260.0);
+    let viewport = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
+    let (initial, _) = equation_output_in(&ctx, &mut panel, &state, size, viewport, Vec::new());
+    let close = text_center(&initial, "Close typeset formula").unwrap();
+    let wheel_position = egui::pos2(close.x, close.y + 80.0);
+    let mut output = initial;
+    for _ in 0..24 {
+        (output, _) = equation_output_in(
+            &ctx,
+            &mut panel,
+            &state,
+            size,
+            viewport,
+            vec![
+                egui::Event::PointerMoved(wheel_position),
+                egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: vec2(0.0, -240.0),
+                    phase: egui::TouchPhase::Move,
+                    source: egui::MouseWheelSource::Wheel,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        if accesskit_has_text(&output, "Equation text: E(r)=sum_i rho_i integral") {
+            break;
+        }
+    }
+    assert!(
+        accesskit_has_text(
+            &output,
+            "Equation text: E(r)=sum_i rho_i integral_(|x|<=R_i) K_i(r,x) d^3x"
+        ),
+        "compact scroll did not reach the full integral: {:?}",
+        texts(&output)
+    );
+}
+
+fn independent_softened_sphere_volume(source: Source, softening: f64, query: DVec3) -> DVec3 {
+    let SourceKind::SolidSphere { charge, radius } = source.kind else {
+        panic!("expected a solid sphere")
+    };
+    let offset = query - source.center;
+    let distance = offset.length();
+    if distance == 0.0 {
+        return DVec3::ZERO;
+    }
+    // Integrate the volume kernel in spherical coordinates around the sphere
+    // centre. Azimuth cancels by symmetry; these midpoint sums are independent
+    // of the evaluator's surface reduction and polar-cosine quadrature.
+    const NR: usize = 192;
+    const NMU: usize = 384;
+    let mut radial = 0.0;
+    for i in 0..NR {
+        let u = (i as f64 + 0.5) / NR as f64;
+        let s = radius * u;
+        let mut polar = 0.0;
+        for j in 0..NMU {
+            let mu = -1.0 + 2.0 * (j as f64 + 0.5) / NMU as f64;
+            let denominator = (distance * distance + s * s + softening * softening
+                - 2.0 * distance * s * mu)
+                .powf(1.5);
+            polar += (distance - s * mu) / denominator;
+        }
+        radial += u * u * polar * (2.0 / NMU as f64) / NR as f64;
+    }
+    offset / distance * (1.5 * charge * radial)
+}
+
+#[test]
+fn solid_sphere_equation_matches_independent_volume_integral_in_any_direction() {
+    let scene = softened_solid_sphere_scene();
+    let source = scene.entries[0].source;
+    let sources = [source];
+    let set = SourceSet::new(&sources, &WorkLimits::default(), &|| false).unwrap();
+    let options = EvalOptions {
+        softening: scene.softening,
+        accuracy: AccuracyRequest {
+            epsilon: 1e-8,
+            ..AccuracyRequest::default()
+        },
+        ..EvalOptions::default()
+    };
+    let mut evaluator = Evaluator::new(&set, options, &|| false).unwrap();
+    for direction in [DVec3::new(1.0, 0.3, -0.2), DVec3::new(-0.2, 0.6, 1.0)] {
+        let query = source.center + direction.normalize() * 2.4;
+        let estimate = match evaluator.evaluate(query, &|| false).electric {
+            FamilyResult::TargetMet(estimate) => estimate,
+            other => panic!("sphere sample should meet requested accuracy: {other:?}"),
+        };
+        let expected = independent_softened_sphere_volume(source, scene.softening, query);
+        assert!(
+            (estimate.value - expected).length() < 2e-5,
+            "{:?} != {:?}",
+            estimate.value,
+            expected
+        );
+    }
+    let opposite = Source {
+        kind: SourceKind::SolidSphere {
+            charge: -4.0,
+            radius: 1.5,
+        },
+        ..source
+    };
+    let opposite_set = SourceSet::new(&[opposite], &WorkLimits::default(), &|| false).unwrap();
+    let mut opposite_eval = Evaluator::new(&opposite_set, options, &|| false).unwrap();
+    let query = source.center + DVec3::new(0.7, -0.4, 1.0).normalize() * 2.4;
+    let FamilyResult::TargetMet(reversed) = opposite_eval.evaluate(query, &|| false).electric
+    else {
+        panic!("opposite charge sample should meet requested accuracy");
+    };
+    let FamilyResult::TargetMet(forward) = evaluator.evaluate(query, &|| false).electric else {
+        panic!("positive charge sample should meet requested accuracy");
+    };
+    assert!((reversed.value + forward.value).length() < 1e-9);
+    let rotated = Source {
+        axis: DVec3::new(0.1, 0.3, -0.8),
+        ..source
+    };
+    let rotated_set = SourceSet::new(&[rotated], &WorkLimits::default(), &|| false).unwrap();
+    let mut rotated_eval = Evaluator::new(&rotated_set, options, &|| false).unwrap();
+    let FamilyResult::TargetMet(rotated_field) = rotated_eval.evaluate(query, &|| false).electric
+    else {
+        panic!("rotated-axis sphere sample should meet requested accuracy");
+    };
+    assert!((rotated_field.value - forward.value).length() < 1e-10);
+    let center = evaluator.evaluate(source.center, &|| false).electric;
+    let FamilyResult::TargetMet(center) = center else {
+        panic!("centre is exactly available")
+    };
+    assert_eq!(center.value, DVec3::ZERO);
+}
+
+#[test]
+fn solid_sphere_evaluator_superposes_and_is_order_independent() {
+    let scene = softened_solid_sphere_scene();
+    let enabled = scene
+        .entries
+        .iter()
+        .filter(|entry| entry.enabled)
+        .map(|entry| entry.source)
+        .collect::<Vec<_>>();
+    let mut reversed = enabled.clone();
+    reversed.reverse();
+    let make_evaluator = |sources: &[Source]| {
+        let set = SourceSet::new(sources, &WorkLimits::default(), &|| false).unwrap();
+        Evaluator::new(
+            &set,
+            EvalOptions {
+                softening: scene.softening,
+                accuracy: AccuracyRequest {
+                    epsilon: 1e-8,
+                    ..AccuracyRequest::default()
+                },
+                ..EvalOptions::default()
+            },
+            &|| false,
+        )
+        .unwrap()
+    };
+    let query = DVec3::new(2.1, -1.7, 0.9);
+    let mut combined = make_evaluator(&enabled);
+    let mut reordered = make_evaluator(&reversed);
+    let value = |evaluator: &mut Evaluator| match evaluator.evaluate(query, &|| false).electric {
+        FamilyResult::TargetMet(estimate) => estimate.value,
+        other => panic!("expected a converged sphere field: {other:?}"),
+    };
+    let total = value(&mut combined);
+    let reordered_total = value(&mut reordered);
+    let mut parts = DVec3::ZERO;
+    for source in &enabled {
+        parts += independent_softened_sphere_volume(*source, scene.softening, query);
+    }
+    assert!((total - reordered_total).length() < 1e-10);
+    assert!((total - parts).length() < 5e-5, "{total:?} != {parts:?}");
 }
 
 #[test]
