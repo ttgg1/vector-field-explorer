@@ -663,7 +663,6 @@ fn compact_charged_disc_panel_scroll_reaches_accessible_integral() {
     let size = vec2(420.0, 260.0);
     let viewport = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
     let (initial, _) = equation_output_in(&ctx, &mut panel, &state, size, viewport, Vec::new());
-    assert!(texts(&initial).join("\n").contains("Softening a = 0.3"));
     let close = text_center(&initial, "Close typeset formula")
         .unwrap_or_else(|| panic!("missing compact panel close button: {:?}", texts(&initial)));
     let wheel_position = egui::pos2(close.x, close.y + 80.0);
@@ -727,6 +726,7 @@ fn compact_current_loop_panel_scroll_reaches_accessible_integral() {
     let size = vec2(420.0, 260.0);
     let viewport = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
     let (initial, _) = equation_output_in(&ctx, &mut panel, &state, size, viewport, Vec::new());
+    assert!(texts(&initial).join("\n").contains("Softening a = 0.3"));
     let close = text_center(&initial, "Close typeset formula")
         .unwrap_or_else(|| panic!("missing compact panel close button: {:?}", texts(&initial)));
     let wheel_position = egui::pos2(close.x, close.y + 80.0);
