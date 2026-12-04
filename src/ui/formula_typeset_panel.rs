@@ -32,6 +32,7 @@ const CHARGED_RING_FORMULA_UNAVAILABLE: &str = "Formula transfer unavailable: th
 const CHARGED_DISC_FORMULA_UNAVAILABLE: &str = "Formula transfer unavailable: the Formula editor cannot represent the full bound integral for this exact charged-disc field; no approximation is offered.";
 const CURRENT_LOOP_FORMULA_UNAVAILABLE: &str = "Formula transfer unavailable: the Formula editor cannot represent the bound integral for this exact softened current-loop field; no approximation is offered.";
 const SOLID_SPHERE_FORMULA_UNAVAILABLE: &str = "Formula transfer unavailable: the Formula editor cannot represent the bound volume integral for this exact softened solid-sphere field; no approximation is offered.";
+const SOLENOID_FORMULA_UNAVAILABLE: &str = "Formula transfer unavailable: the Formula editor cannot represent the bound integral for this exact softened continuous-winding field; no approximation is offered.";
 
 /// Session-only panel state: nothing here enters the scene or settings envelope.
 #[derive(Debug, Clone, Default)]
@@ -573,6 +574,107 @@ fn show_current_loop_equation(ui: &mut Ui, scene: &SourceScene, body_height: f32
         });
 }
 
+fn sources_solenoid_integral(
+    scene: &SourceScene,
+) -> Result<[(&'static str, &'static str); 5], &'static str> {
+    for entry in scene.entries.iter().filter(|entry| entry.enabled) {
+        if !matches!(entry.source.kind, SourceKind::Solenoid { .. }) {
+            return Err(
+                "Formula transfer unavailable: every enabled Magnetic source must be a solenoid for this equation; the enabled Sources scene is mixed.",
+            );
+        }
+    }
+    if scene.enabled_sources().next().is_none() {
+        return Err("Formula transfer unavailable: no enabled solenoids are displayed.");
+    }
+
+    Ok([
+        (
+            r"\mathbf{u}_i(\phi)=\cos\phi\,\mathbf{e}_{i,1}+\sin\phi\,\mathbf{e}_{i,2}",
+            "u_i(phi)=cos(phi)e_i,1+sin(phi)e_i,2",
+        ),
+        (
+            r"\mathbf{x}_i(z,\phi)=\mathbf{c}_i+z\mathbf{n}_i+R_i\mathbf{u}_i(\phi)",
+            "x_i(z,phi)=c_i+z n_i+R_i u_i(phi)",
+        ),
+        (
+            r"\mathbf{t}_i(\phi)=-\sin\phi\,\mathbf{e}_{i,1}+\cos\phi\,\mathbf{e}_{i,2}",
+            "t_i(phi)=-sin(phi)e_i,1+cos(phi)e_i,2",
+        ),
+        (
+            r"K_i(\mathbf{r},z,\phi)=\frac{\mathbf{t}_i(\phi)\times(\mathbf{r}-\mathbf{x}_i(z,\phi))}{\bigl(\lVert\mathbf{r}-\mathbf{x}_i(z,\phi)\rVert^2+a^2\bigr)^{3/2}}",
+            "K_i(r,z,phi)=[t_i(phi) cross (r-x_i(z,phi))]/(|r-x_i(z,phi)|^2+a^2)^(3/2)",
+        ),
+        (
+            r"\mathbf{B}(\mathbf{r})=\sum_{i\in\mathrm{enabled}}\frac{N_i I_i R_i}{L_i}\int_{-L_i/2}^{L_i/2}\int_0^{2\pi}K_i(\mathbf{r},z,\phi)\,d\phi\,dz",
+            "B(r)=sum_i (N_i I_i R_i/L_i) integral_(-L_i/2)^(L_i/2) integral_0^(2*pi) K_i(r,z,phi) dphi dz",
+        ),
+    ])
+}
+
+fn show_solenoid_equation(ui: &mut Ui, scene: &SourceScene, body_height: f32) {
+    let equation = match sources_solenoid_integral(scene) {
+        Ok(equation) => equation,
+        Err(reason) => {
+            ui.label(reason);
+            return;
+        }
+    };
+    let enabled_solenoids = scene.enabled_sources().count();
+    egui::ScrollArea::vertical()
+        .max_height(body_height)
+        .min_scrolled_height(body_height)
+        .show(ui, |ui| {
+            ui.label("Magnetic field from softened finite solenoids");
+            ui.weak(format!(
+                "Live committed Sources model: {enabled_solenoids} enabled solenoids; currents I_i, radii R_i, lengths L_i, turn counts N_i, centres c_i and stored axes a_i follow committed Sources edits. Disabled sources are omitted. Softening a = {}. Normalized magnetic units use μ₀/(4π) = 1.",
+                format_number(scene.softening)
+            ));
+            ui.weak(
+                "This is the thin cylindrical continuous winding approximation: N turns are uniformly distributed over L at turn density N_i/L_i, not resolved as N individual loops. The displayed integral is exact for this softened continuous model.",
+            );
+            ui.weak(
+                "For each solenoid n_i is the unit direction of its stored axis a_i; e_i,1 is a unit vector perpendicular to n_i and e_i,2 = n_i × e_i,1. This right-handed basis sets the positive-current direction. The Sources evaluator uses a direct axial branch and analytically reduces the z integral off axis before bounded adaptive azimuth quadrature. Accuracy and availability follow the Sources evaluator. The displayed world field is projected onto the selected plane in plane views.",
+            );
+            ui.label(SOLENOID_FORMULA_UNAVAILABLE);
+            for (index, entry) in scene
+                .entries
+                .iter()
+                .filter(|entry| entry.enabled)
+                .enumerate()
+            {
+                let SourceKind::Solenoid {
+                    current,
+                    radius,
+                    length,
+                    turns,
+                } = entry.source.kind
+                else {
+                    unreachable!("the displayed solenoid model validated all enabled sources")
+                };
+                let source = entry.source;
+                ui.small(format!(
+                    "Solenoid {}: I={}, R={}, L={}, N={}, c=({}, {}, {}), stored axis a=({}, {}, {})",
+                    index + 1,
+                    format_number(current),
+                    format_number(radius),
+                    format_number(length),
+                    turns,
+                    format_number(source.center.x),
+                    format_number(source.center.y),
+                    format_number(source.center.z),
+                    format_number(source.axis.x),
+                    format_number(source.axis.y),
+                    format_number(source.axis.z),
+                ));
+            }
+            for (equation_line, fallback) in equation {
+                crate::ui::math_view::paint_tex_or_linear(ui, Some(equation_line), fallback);
+                ui.small(format!("Equation text: {fallback}"));
+            }
+        });
+}
+
 fn sources_solid_sphere_integral(
     scene: &SourceScene,
 ) -> Result<[(&'static str, &'static str); 3], &'static str> {
@@ -857,6 +959,21 @@ fn show_sources_equation(ui: &mut Ui, state: &State, body_height: f32) -> Option
     ui.label("Active Sources equation");
     if state.sources.validate().is_err() {
         ui.label("Formula transfer unavailable: the committed source scene is invalid.");
+        return None;
+    }
+    if state.sources.display == SourceDisplay::Magnetic
+        && state.sources.enabled_sources().next().is_none()
+    {
+        ui.label("Formula transfer unavailable: no enabled Magnetic sources are displayed.");
+        return None;
+    }
+    if state.sources.display == SourceDisplay::Magnetic
+        && state
+            .sources
+            .enabled_sources()
+            .any(|source| matches!(source.kind, SourceKind::Solenoid { .. }))
+    {
+        show_solenoid_equation(ui, &state.sources, body_height);
         return None;
     }
     if state.sources.display == SourceDisplay::Magnetic

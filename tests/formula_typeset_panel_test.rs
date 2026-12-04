@@ -398,6 +398,48 @@ fn softened_current_loop_scene() -> SourceScene {
     }
 }
 
+fn softened_solenoid_scene() -> SourceScene {
+    let solenoid = |center, axis, current, radius, length, turns, enabled| SourceEntry {
+        source: Source {
+            center,
+            axis,
+            kind: SourceKind::Solenoid {
+                current,
+                radius,
+                length,
+                turns,
+            },
+        },
+        enabled,
+    };
+    SourceScene {
+        display: SourceDisplay::Magnetic,
+        softening: 0.3,
+        entries: vec![
+            solenoid(
+                DVec3::new(0.2, -0.1, 0.3),
+                DVec3::new(0.0, 0.0, 2.0),
+                2.5,
+                1.5,
+                1.8,
+                4,
+                true,
+            ),
+            solenoid(
+                DVec3::new(-0.4, 0.3, -0.2),
+                DVec3::new(1.0, 2.0, -0.5),
+                -0.75,
+                0.8,
+                1.1,
+                3,
+                true,
+            ),
+            solenoid(DVec3::ZERO, DVec3::X, 20.0, 3.0, 2.0, 5, false),
+        ],
+        ..SourceScene::default()
+    }
+}
+
 fn softened_solid_sphere_scene() -> SourceScene {
     let sphere = |center, axis, charge, radius, enabled| SourceEntry {
         source: Source {
@@ -1185,6 +1227,350 @@ fn active_softened_current_loops_show_live_integral_and_explain_formula_limit() 
 }
 
 #[test]
+fn active_softened_solenoids_show_the_live_continuous_winding_integral() {
+    let ctx = context();
+    let mut app = VfApp::new();
+    app.layout.help_visible = false;
+    app.state.set_field_mode(FieldMode::Sources);
+    let scene = softened_solenoid_scene();
+    assert!(app.state.set_source_scene(scene.clone()));
+    let formula = app.state.formula.clone();
+    let size = vec2(1280.0, 1000.0);
+    app_idle(&ctx, &mut app, size, 3);
+    click_app_label(&ctx, &mut app, size, "Sources");
+    click_app_button(&ctx, &mut app, TOGGLE_SHOW);
+    app_idle(&ctx, &mut app, size, 3);
+
+    let out = app_output(&ctx, &mut app, size, Vec::new());
+    let shown = texts(&out).join("\n");
+    assert!(
+        shown.contains("Magnetic field from softened finite solenoids"),
+        "the active Magnetic winding model is identified: {shown}"
+    );
+    assert!(shown.contains("2 enabled solenoids"), "{shown}");
+    assert!(shown.contains("μ₀/(4π) = 1"), "{shown}");
+    assert!(
+        shown.contains("continuous winding approximation"),
+        "{shown}"
+    );
+    assert!(shown.contains("turn density N_i/L_i"), "{shown}");
+    assert!(
+        shown.contains("exact for this softened continuous model"),
+        "{shown}"
+    );
+    assert!(shown.contains("axial branch"), "{shown}");
+    assert!(
+        shown.contains("bounded adaptive azimuth quadrature"),
+        "{shown}"
+    );
+    assert!(shown.contains("selected plane"), "{shown}");
+    assert!(
+        !shown.contains("Solenoid 3:"),
+        "disabled solenoid omitted: {shown}"
+    );
+    assert!(node_rect(&out, "Open snapshot in Formula").is_none());
+    assert_eq!(app.state.sources, scene);
+    assert_eq!(app.state.formula, formula);
+
+    let wheel_position = text_center(&out, "Live committed Sources model").unwrap();
+    let mut formula_limit_visible = accesskit_has_text(&out, "Formula transfer unavailable");
+    let mut scrolled = out;
+    let mut first_parameters_visible = false;
+    let mut second_parameters_visible = false;
+    let mut disabled_solenoid_visible = false;
+    for _ in 0..16 {
+        scrolled = app_output(
+            &ctx,
+            &mut app,
+            size,
+            vec![
+                egui::Event::PointerMoved(wheel_position),
+                egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: vec2(0.0, -240.0),
+                    phase: egui::TouchPhase::Move,
+                    source: egui::MouseWheelSource::Wheel,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        first_parameters_visible |= accesskit_has_text(
+            &scrolled,
+            "Solenoid 1: I=2.5, R=1.5, L=1.8, N=4, c=(0.2, -0.1, 0.3), stored axis a=(0, 0, 2)",
+        );
+        second_parameters_visible |= accesskit_has_text(
+            &scrolled,
+            "Solenoid 2: I=-0.75, R=0.8, L=1.1, N=3, c=(-0.4, 0.3, -0.2), stored axis a=(1, 2, -0.5)",
+        );
+        disabled_solenoid_visible |= accesskit_has_text(&scrolled, "Solenoid 3:");
+        formula_limit_visible |= accesskit_has_text(&scrolled, "Formula transfer unavailable");
+        if accesskit_has_text(&scrolled, "Equation text: B(r)=sum_i") {
+            break;
+        }
+    }
+    assert!(
+        first_parameters_visible,
+        "scrolling reveals the first winding row"
+    );
+    assert!(
+        second_parameters_visible,
+        "scrolling reveals the second winding row"
+    );
+    assert!(!disabled_solenoid_visible, "disabled winding is omitted");
+    assert!(
+        formula_limit_visible,
+        "the panel explains why Formula transfer is unavailable"
+    );
+    assert!(
+        accesskit_has_text(
+            &scrolled,
+            "Equation text: B(r)=sum_i (N_i I_i R_i/L_i) integral_(-L_i/2)^(L_i/2) integral_0^(2*pi) K_i(r,z,phi) dphi dz",
+        ),
+        "the displayed integral has an accessible equivalent: {:?}",
+        texts(&scrolled)
+    );
+    assert_eq!(app.state.sources, scene);
+    assert_eq!(app.state.formula, formula);
+}
+
+#[test]
+fn compact_solenoid_equation_scroll_reaches_accessible_integral() {
+    let ctx = context();
+    let mut state = State::new(false);
+    state.set_field_mode(FieldMode::Sources);
+    assert!(state.set_source_scene(softened_solenoid_scene()));
+    let mut panel = FormulaTypesetPanelState {
+        open: true,
+        ..FormulaTypesetPanelState::default()
+    };
+    let size = vec2(420.0, 260.0);
+    let viewport = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
+    let (initial, _) = equation_output_in(&ctx, &mut panel, &state, size, viewport, Vec::new());
+    let close = text_center(&initial, "Close typeset formula").unwrap();
+    let wheel_position = egui::pos2(close.x, close.y + 80.0);
+    let mut output = initial;
+    let mut first_parameters_visible = false;
+    let mut second_parameters_visible = false;
+    for _ in 0..24 {
+        (output, _) = equation_output_in(
+            &ctx,
+            &mut panel,
+            &state,
+            size,
+            viewport,
+            vec![
+                egui::Event::PointerMoved(wheel_position),
+                egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: vec2(0.0, -240.0),
+                    phase: egui::TouchPhase::Move,
+                    source: egui::MouseWheelSource::Wheel,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        first_parameters_visible |= accesskit_has_text(
+            &output,
+            "Solenoid 1: I=2.5, R=1.5, L=1.8, N=4, c=(0.2, -0.1, 0.3), stored axis a=(0, 0, 2)",
+        );
+        second_parameters_visible |= accesskit_has_text(
+            &output,
+            "Solenoid 2: I=-0.75, R=0.8, L=1.1, N=3, c=(-0.4, 0.3, -0.2), stored axis a=(1, 2, -0.5)",
+        );
+        if accesskit_has_text(&output, "Equation text: B(r)=sum_i") {
+            break;
+        }
+    }
+    assert!(
+        first_parameters_visible,
+        "compact scroll reveals the first live winding row"
+    );
+    assert!(
+        second_parameters_visible,
+        "compact scroll reveals the second live winding row"
+    );
+    assert!(
+        accesskit_has_text(
+            &output,
+            "Equation text: B(r)=sum_i (N_i I_i R_i/L_i) integral_(-L_i/2)^(L_i/2) integral_0^(2*pi) K_i(r,z,phi) dphi dz",
+        ),
+        "compact scroll did not reach the full integral: {:?}",
+        texts(&output)
+    );
+}
+
+fn independent_softened_solenoid_field(
+    source: Source,
+    softening: f64,
+    point: DVec3,
+    z_samples: usize,
+    phi_samples: usize,
+) -> DVec3 {
+    let SourceKind::Solenoid {
+        current,
+        radius,
+        length,
+        turns,
+    } = source.kind
+    else {
+        panic!("expected a finite solenoid source")
+    };
+    let axis = source.axis.normalize();
+    let basis_1 = axis.any_orthonormal_vector();
+    let basis_2 = axis.cross(basis_1);
+    let dz = length / z_samples as f64;
+    let dphi = std::f64::consts::TAU / phi_samples as f64;
+    let coefficient = f64::from(turns) * current * radius / length * dz * dphi;
+    let mut field = DVec3::ZERO;
+    for z_index in 0..z_samples {
+        let z = -0.5 * length + (z_index as f64 + 0.5) * dz;
+        for phi_index in 0..phi_samples {
+            let phi = (phi_index as f64 + 0.5) * dphi;
+            let (sin, cos) = phi.sin_cos();
+            let position = source.center + z * axis + radius * (cos * basis_1 + sin * basis_2);
+            let tangent = -sin * basis_1 + cos * basis_2;
+            let displacement = point - position;
+            field += coefficient * tangent.cross(displacement)
+                / (displacement.length_squared() + softening * softening).powf(1.5);
+        }
+    }
+    field
+}
+
+fn evaluate_softened_solenoids(sources: &[Source], softening: f64, point: DVec3) -> DVec3 {
+    let set = SourceSet::new(sources, &WorkLimits::default(), &|| false).unwrap();
+    let options = EvalOptions {
+        softening,
+        accuracy: AccuracyRequest {
+            epsilon: 1e-8,
+            ..AccuracyRequest::default()
+        },
+        ..EvalOptions::default()
+    };
+    let mut evaluator = Evaluator::new(&set, options, &|| false).unwrap();
+    match evaluator.evaluate(point, &|| false).magnetic {
+        FamilyResult::TargetMet(estimate) => estimate.value,
+        other => panic!("expected a converged solenoid field: {other:?}"),
+    }
+}
+
+#[test]
+fn softened_solenoid_evaluator_matches_independent_continuous_winding_integral() {
+    let scene = softened_solenoid_scene();
+    let source = scene.entries[0].source;
+    let axis = source.axis.normalize();
+    let basis_1 = axis.any_orthonormal_vector();
+    let axial_point = source.center + 0.9 * axis;
+    let off_axis_point = source.center + 0.36 * basis_1 + 0.7 * axis;
+
+    for point in [axial_point, off_axis_point] {
+        let actual = evaluate_softened_solenoids(&[source], scene.softening, point);
+        let expected =
+            independent_softened_solenoid_field(source, scene.softening, point, 384, 768);
+        assert!(
+            (actual - expected).length() <= 3e-6 * (1.0 + expected.length()),
+            "actual={actual:?}, independent={expected:?} at {point:?}"
+        );
+    }
+
+    let SourceKind::Solenoid {
+        current,
+        radius,
+        length,
+        turns,
+    } = source.kind
+    else {
+        unreachable!()
+    };
+    let reversed = Source {
+        kind: SourceKind::Solenoid {
+            current: -current,
+            radius,
+            length,
+            turns,
+        },
+        ..source
+    };
+    let actual = evaluate_softened_solenoids(&[source], scene.softening, off_axis_point);
+    let reverse_actual = evaluate_softened_solenoids(&[reversed], scene.softening, off_axis_point);
+    assert!((actual + reverse_actual).length() < 1e-8);
+
+    let rotated = Source {
+        axis: DVec3::new(2.0, 0.0, 0.0),
+        ..source
+    };
+    let rotated_axis = rotated.axis.normalize();
+    let rotated_basis_1 = rotated_axis.any_orthonormal_vector();
+    let rotated_point = rotated.center + 0.36 * rotated_basis_1 + 0.7 * rotated_axis;
+    let rotated_actual = evaluate_softened_solenoids(&[rotated], scene.softening, rotated_point);
+    assert!((actual.dot(axis) - rotated_actual.dot(rotated_axis)).abs() < 1e-8);
+    assert!((actual.dot(basis_1) - rotated_actual.dot(rotated_basis_1)).abs() < 1e-8);
+}
+
+#[test]
+fn softened_solenoid_evaluator_superposes_and_is_order_independent() {
+    let scene = softened_solenoid_scene();
+    let sources: Vec<_> = scene.enabled_sources().copied().collect();
+    let reversed = [sources[1], sources[0]];
+    let point = DVec3::new(2.1, -1.7, 0.9);
+    let combined = evaluate_softened_solenoids(&sources, scene.softening, point);
+    let reordered = evaluate_softened_solenoids(&reversed, scene.softening, point);
+    let independent = sources.iter().copied().fold(DVec3::ZERO, |sum, source| {
+        sum + independent_softened_solenoid_field(source, scene.softening, point, 256, 512)
+    });
+    assert!((combined - reordered).length() < 1e-8);
+    assert!(
+        (combined - independent).length() <= 3e-6 * (1.0 + independent.length()),
+        "combined={combined:?}, independent={independent:?}"
+    );
+}
+
+#[test]
+fn solenoid_equation_dispatch_reports_mixed_empty_disabled_and_other_scenes() {
+    let ctx = context();
+    let scene = softened_solenoid_scene();
+    let solenoid = scene.entries[0].source;
+    let current_loop = softened_current_loop_scene().entries[0].source;
+    let entry = |source, enabled| SourceEntry { source, enabled };
+    let mut mixed = scene.clone();
+    mixed.entries = vec![entry(solenoid, true), entry(current_loop, true)];
+    let mut reversed_mixed = mixed.clone();
+    reversed_mixed.entries.reverse();
+    let mut disabled_only = scene.clone();
+    disabled_only.entries = vec![entry(solenoid, false)];
+    let mut electric = scene.clone();
+    electric.display = SourceDisplay::Electric;
+    let mut both = scene.clone();
+    both.display = SourceDisplay::Both;
+    let empty = SourceScene {
+        display: SourceDisplay::Magnetic,
+        ..SourceScene::default()
+    };
+
+    for (scene, expected) in [
+        (mixed, "enabled Sources scene is mixed"),
+        (reversed_mixed, "enabled Sources scene is mixed"),
+        (disabled_only, "no enabled Magnetic sources are displayed"),
+        (
+            electric,
+            "every enabled source must be a softened point charge",
+        ),
+        (both, "Electric and Magnetic separately"),
+        (empty, "no enabled Magnetic sources are displayed"),
+    ] {
+        let mut state = State::new(false);
+        state.set_field_mode(FieldMode::Sources);
+        assert!(state.set_source_scene(scene));
+        let mut panel = FormulaTypesetPanelState::default();
+        let (out, action) = equation_output(&ctx, &mut panel, &state, Vec::new());
+        let shown = texts(&out).join("\n");
+        assert!(shown.contains(expected), "expected {expected:?}: {shown}");
+        assert!(action.is_none());
+        assert!(node_rect(&out, "Open snapshot in Formula").is_none());
+    }
+}
+
+#[test]
 fn current_loop_equation_matches_axial_solution_and_independent_off_axis_integral() {
     let scene = softened_current_loop_scene();
     let source = scene.entries[0].source;
@@ -1266,15 +1652,6 @@ fn current_loop_equation_dispatch_reports_mixed_empty_and_unsupported_scenes() {
         axis: DVec3::Z,
         kind: SourceKind::StraightWire { current: 1.0 },
     };
-    let solenoid = Source {
-        kind: SourceKind::Solenoid {
-            current: 1.0,
-            radius: 1.0,
-            length: 2.0,
-            turns: 4,
-        },
-        ..wire
-    };
     let entry = |source, enabled| SourceEntry { source, enabled };
     let mut reversed_mixed = loop_scene.clone();
     reversed_mixed.entries = vec![entry(wire, true), entry(loop_source, true)];
@@ -1286,25 +1663,15 @@ fn current_loop_equation_dispatch_reports_mixed_empty_and_unsupported_scenes() {
     electric.display = SourceDisplay::Electric;
     let mut both = loop_scene.clone();
     both.display = SourceDisplay::Both;
-    let mut unsupported_magnetic = loop_scene.clone();
-    unsupported_magnetic.entries = vec![entry(solenoid, true)];
-
     for (scene, expected) in [
         (mixed, "enabled Sources scene is mixed"),
         (reversed_mixed, "enabled Sources scene is mixed"),
-        (
-            disabled_only,
-            "no enabled straight wires are displayed in Magnetic",
-        ),
+        (disabled_only, "no enabled Magnetic sources are displayed"),
         (
             electric,
             "every enabled source must be a softened point charge",
         ),
         (both, "Sources displays Electric and Magnetic separately"),
-        (
-            unsupported_magnetic,
-            "every enabled Magnetic source must be a softened straight wire",
-        ),
     ] {
         let mut state = State::new(false);
         state.set_field_mode(FieldMode::Sources);
@@ -2208,7 +2575,7 @@ fn empty_and_invalid_source_scenes_explain_formula_transfer_refusal() {
         (
             SourceDisplay::Magnetic,
             false,
-            "no enabled straight wires are displayed",
+            "no enabled Magnetic sources are displayed",
         ),
         (
             SourceDisplay::Magnetic,
