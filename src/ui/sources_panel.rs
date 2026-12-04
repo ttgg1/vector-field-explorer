@@ -855,6 +855,9 @@ pub(crate) fn show_streamline_status(ui: &mut egui::Ui, state: &State) -> bool {
                     }
                     return true;
                 }
+                crate::viewmodel::SourceTraceKind::SolenoidMagnetic => {
+                    "Magnetic solenoid streamlines treat each source as a continuous winding of N uniform turns over its length, not as discrete loops. The normalized model uses μ₀/(4π) = 1, with direct axial evaluation and bounded adaptive azimuth integration off axis (2,048 work units per query; 2,000,000 work units per snapshot; maximum 65,536 queries). Accuracy-not-met samples require the inaccurate-results option. Unavailable samples stop paths. The conservative peak bound 4π Σ(N|I|R)/(3√3 a²) is used only to refuse fields outside f32 representability, not as a predicted field."
+                }
                 crate::viewmodel::SourceTraceKind::CurrentLoopMagnetic => {
                     "Magnetic current-loop streamlines use a series for δ ≤ 1/8 and bounded adaptive quadrature otherwise. Here δ = 2ρR/(ρ² + R² + z² + a²), with local radial distance ρ, axial distance z, loop radius R, and softening a. The normalized magnetic model uses μ₀/(4π) = 1. Tracing allows up to 2,048 work units per query, 65,536 queries, and 2,000,000 work units per snapshot. Accuracy-not-met samples require the inaccurate-results option. Unavailable samples stop paths"
                 }
