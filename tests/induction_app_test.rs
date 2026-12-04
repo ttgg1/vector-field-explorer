@@ -5,15 +5,15 @@ use std::sync::Arc;
 
 use eframe::egui;
 use glam::DVec3;
-use vector_field_explorer::VfApp;
 use vector_field_explorer::induction::{
-    InductionCase, InductionFamilyResult, InductionScene, evaluate_induction_point,
+    evaluate_induction_point, InductionCase, InductionFamilyResult, InductionScene,
 };
 use vector_field_explorer::plane::PlaneAxis;
 use vector_field_explorer::plot::PlotKind;
 use vector_field_explorer::source_scene::{FieldMode, SourceDisplay, SourceEntry, SourceScene};
 use vector_field_explorer::ui::induction_panel::{self, InductionPanelState};
 use vector_field_explorer::viewmodel::State;
+use vector_field_explorer::VfApp;
 
 fn step(app: &mut VfApp, dt: f32) {
     let mut harness = app.test_harness();
