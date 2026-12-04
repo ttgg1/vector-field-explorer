@@ -85,6 +85,37 @@ fn accessible_rect(output: &egui::FullOutput, text: &str) -> Option<egui::Rect> 
         })
 }
 
+fn draw_compact_induction_panel(
+    ctx: &egui::Context,
+    panel: &mut InductionPanelState,
+    state: &mut State,
+    events: Vec<egui::Event>,
+) -> (egui::FullOutput, egui::Rect) {
+    let mut viewport = egui::Rect::NOTHING;
+    let output = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(390.0, 360.0),
+            )),
+            events,
+            ..Default::default()
+        },
+        |ui| {
+            egui::CentralPanel::default().show(ui, |ui| {
+                ui.label("Induction");
+                let scroll = egui::ScrollArea::vertical().id_salt("compact_induction_sheet");
+                let output = scroll.show(ui, |ui| {
+                    viewport = ui.clip_rect();
+                    let _ = induction_panel::show(ui, panel, state, true);
+                });
+                let _ = output;
+            });
+        },
+    );
+    (output, viewport)
+}
+
 fn pointer(pos: egui::Pos2, pressed: bool) -> Vec<egui::Event> {
     vec![
         egui::Event::PointerMoved(pos),
@@ -166,6 +197,92 @@ fn normal_induction_panel_exposes_the_active_field_equations() {
     assert!(magnetic.contains("Magnetic field"));
     assert!(magnetic.contains("Bunit = (NR/L)"));
     assert!(!magnetic.contains("Electric field"));
+}
+
+#[test]
+fn compact_induction_panel_scroll_reaches_final_magnetic_equation() {
+    const FINAL_EQUATION: &str = "Bunit = (NR/L) ∫_(-L/2)^(L/2) ∫_(0)^(2π) [t(φ) × (r-x(z′,φ))] / (|r-x(z′,φ)|²+a²)^(3/2) dφ dz′";
+    let ctx = crate::support::context();
+    ctx.enable_accesskit();
+    ctx.all_styles_mut(|style| style.animation_time = 0.0);
+    let mut panel = InductionPanelState::default();
+    let mut state = State::new(true);
+    state.set_field_mode(FieldMode::Induction);
+    state.set_mode(false);
+    assert!(state.set_induction_scene(InductionScene {
+        case: InductionCase::Solenoid,
+        display: SourceDisplay::Magnetic,
+        length: 1.5,
+        turns: 12,
+        ..InductionScene::default()
+    }));
+
+    let (mut output, _) = draw_compact_induction_panel(&ctx, &mut panel, &mut state, Vec::new());
+    output.textures_delta.clear();
+    let mut disclosure = None;
+    for _ in 0..10 {
+        let (mut output, current_viewport) = draw_compact_induction_panel(
+            &ctx,
+            &mut panel,
+            &mut state,
+            vec![
+                egui::Event::PointerMoved(egui::pos2(190.0, 250.0)),
+                egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: egui::vec2(0.0, -180.0),
+                    phase: egui::TouchPhase::Move,
+                    source: egui::MouseWheelSource::Wheel,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        disclosure = accessible_rect(&output, "Field equations")
+            .filter(|bounds| bounds.intersects(current_viewport));
+        output.textures_delta.clear();
+        if disclosure.is_some() {
+            break;
+        }
+    }
+    let disclosure = disclosure.expect("Field equations disclosure scrolls into view");
+    for pressed in [true, false] {
+        let (mut output, _) = draw_compact_induction_panel(
+            &ctx,
+            &mut panel,
+            &mut state,
+            pointer(disclosure.center(), pressed),
+        );
+        output.textures_delta.clear();
+    }
+
+    let mut reached = false;
+    for _ in 0..20 {
+        let (mut output, viewport) = draw_compact_induction_panel(
+            &ctx,
+            &mut panel,
+            &mut state,
+            vec![
+                egui::Event::PointerMoved(egui::pos2(190.0, 250.0)),
+                egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: egui::vec2(0.0, -180.0),
+                    phase: egui::TouchPhase::Move,
+                    source: egui::MouseWheelSource::Wheel,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        if let Some(bounds) = accessible_rect(&output, FINAL_EQUATION) {
+            reached = bounds.intersects(viewport);
+        }
+        output.textures_delta.clear();
+        if reached {
+            break;
+        }
+    }
+    assert!(
+        reached,
+        "compact scrolling never exposed final Magnetic equation row"
+    );
 }
 
 #[test]
