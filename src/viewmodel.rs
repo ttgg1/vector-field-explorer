@@ -4393,16 +4393,9 @@ impl State {
         }
         validate_material(&self.material).map_err(|error| material_error_text(&error))?;
         let applied = material_applied(&self.material);
-        let magnitude_squared = applied.length_squared();
-        let magnitude = applied.length();
-        if !applied.is_finite()
-            || !magnitude_squared.is_finite()
-            || magnitude_squared == 0.0
-            || !magnitude.is_finite()
-            || magnitude == 0.0
-        {
+        if !applied.is_finite() || applied == Vec3::ZERO {
             return Err(
-                "Applied field is outside the streamline numeric range after conversion to f32; adjust its magnitude to a finite, nonzero representable value.".into(),
+                "Applied field components must remain finite and nonzero as a vector after conversion to f32 for streamlines; adjust its magnitude to a representable value.".into(),
             );
         }
         Ok(())
