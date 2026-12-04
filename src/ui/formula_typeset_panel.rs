@@ -30,6 +30,7 @@ const SOURCE_FORMULA_RANGE_ERROR: &str =
 const FINITE_LINE_NUMERIC_RANGE_ERROR: &str = "Formula transfer unavailable: finite-line values exceed Formula's safe numeric envelope (maximum centre-to-view displacement per axis 1e24, length 1e-24 to 1e100, softening 1e-12 to 1e24, and absolute charge per length per softening at most 1e35 per enabled line divided by the enabled line count; charge density must be representable).";
 const CHARGED_RING_FORMULA_UNAVAILABLE: &str = "Formula transfer unavailable: the Formula editor cannot represent a bound integral for this exact charged-ring field; no approximation is offered.";
 const CHARGED_DISC_FORMULA_UNAVAILABLE: &str = "Formula transfer unavailable: the Formula editor cannot represent the full bound integral for this exact charged-disc field; no approximation is offered.";
+const CURRENT_LOOP_FORMULA_UNAVAILABLE: &str = "Formula transfer unavailable: the Formula editor cannot represent the bound integral for this exact softened current-loop field; no approximation is offered.";
 
 /// Session-only panel state: nothing here enters the scene or settings envelope.
 #[derive(Debug, Clone, Default)]
@@ -476,6 +477,101 @@ fn show_charged_disc_equation(ui: &mut Ui, scene: &SourceScene, body_height: f32
         });
 }
 
+fn sources_current_loop_integral(
+    scene: &SourceScene,
+) -> Result<[(&'static str, &'static str); 5], &'static str> {
+    let mut enabled_loops = 0;
+    for entry in scene.entries.iter().filter(|entry| entry.enabled) {
+        if !matches!(entry.source.kind, SourceKind::CurrentLoop { .. }) {
+            return Err(
+                "Formula transfer unavailable: every enabled Magnetic source must be a current loop for this equation; the enabled Sources scene is mixed.",
+            );
+        }
+        enabled_loops += 1;
+    }
+    if enabled_loops == 0 {
+        return Err("Formula transfer unavailable: no enabled current loops are displayed.");
+    }
+
+    Ok([
+        (
+            r"\mathbf{u}_i(\phi)=\cos\phi\,\mathbf{e}_{i,1}+\sin\phi\,\mathbf{e}_{i,2}",
+            "u_i(phi)=cos(phi)e_i,1+sin(phi)e_i,2",
+        ),
+        (
+            r"\mathbf{s}_i(\phi)=\mathbf{c}_i+R_i\mathbf{u}_i(\phi)",
+            "s_i(phi)=c_i+R_i u_i(phi)",
+        ),
+        (
+            r"\mathbf{t}_i(\phi)=-\sin\phi\,\mathbf{e}_{i,1}+\cos\phi\,\mathbf{e}_{i,2}",
+            "t_i(phi)=-sin(phi)e_i,1+cos(phi)e_i,2",
+        ),
+        (
+            r"K_i(\mathbf{r},\phi)=\frac{R_i\,\mathbf{t}_i(\phi)\times(\mathbf{r}-\mathbf{s}_i(\phi))}{\bigl(\lVert\mathbf{r}-\mathbf{s}_i(\phi)\rVert^2+a^2\bigr)^{3/2}}",
+            "K_i(r,phi)=R_i[t_i(phi) cross (r-s_i(phi))]/(|r-s_i(phi)|^2+a^2)^(3/2)",
+        ),
+        (
+            r"\mathbf{B}(\mathbf{r})=\sum_{i\in\mathrm{enabled}}I_i\int_0^{2\pi}K_i(\mathbf{r},\phi)\,d\phi",
+            "B(r)=sum_i I_i integral_0^(2*pi) K_i(r,phi) dphi",
+        ),
+    ])
+}
+
+fn show_current_loop_equation(ui: &mut Ui, scene: &SourceScene, body_height: f32) {
+    let equation = match sources_current_loop_integral(scene) {
+        Ok(equation) => equation,
+        Err(reason) => {
+            ui.label(reason);
+            return;
+        }
+    };
+    let enabled_loops = scene.enabled_sources().count();
+    egui::ScrollArea::vertical()
+        .max_height(body_height)
+        .min_scrolled_height(body_height)
+        .show(ui, |ui| {
+            ui.label("Magnetic field from softened current loops");
+            ui.weak(format!(
+                "Live committed Sources model: {enabled_loops} enabled loops; currents I_i, radii R_i, centres c_i and stored axes a_i follow committed Sources edits. Disabled sources are omitted. Softening a = {}. Normalized magnetic units use μ₀/(4π) = 1.",
+                format_number(scene.softening)
+            ));
+            ui.weak(
+                "For each loop, n_i is the unit direction of its stored axis a_i; e_i,1 is a unit vector perpendicular to n_i and e_i,2 = n_i × e_i,1. This right-handed basis sets the positive-current direction.",
+            );
+            ui.weak(
+                "The equation is the exact softened Biot–Savart model. Pointwise Sources evaluation uses a series for delta_i <= 1/8, with delta_i = 2 rho_i R_i/(rho_i^2 + R_i^2 + z_i^2 + a^2) in loop-local radial and axial coordinates, and bounded adaptive quadrature otherwise. Accuracy and availability follow the Sources evaluator. The displayed world field is projected onto the selected plane in plane views.",
+            );
+            ui.label(CURRENT_LOOP_FORMULA_UNAVAILABLE);
+            for (index, entry) in scene
+                .entries
+                .iter()
+                .filter(|entry| entry.enabled)
+                .enumerate()
+            {
+                let SourceKind::CurrentLoop { current, radius } = entry.source.kind else {
+                    unreachable!("the displayed current-loop model validated all enabled sources")
+                };
+                let source = entry.source;
+                ui.small(format!(
+                    "Loop {}: I={}, R={}, c=({}, {}, {}), stored axis a=({}, {}, {})",
+                    index + 1,
+                    format_number(current),
+                    format_number(radius),
+                    format_number(source.center.x),
+                    format_number(source.center.y),
+                    format_number(source.center.z),
+                    format_number(source.axis.x),
+                    format_number(source.axis.y),
+                    format_number(source.axis.z),
+                ));
+            }
+            for (equation_line, fallback) in equation {
+                crate::ui::math_view::paint_tex_or_linear(ui, Some(equation_line), fallback);
+                ui.small(format!("Equation text: {fallback}"));
+            }
+        });
+}
+
 fn sources_straight_wire_formula(scene: &SourceScene) -> Result<String, &'static str> {
     let mut wires = Vec::new();
     for entry in scene.entries.iter().filter(|entry| entry.enabled) {
@@ -676,6 +772,15 @@ fn show_sources_equation(ui: &mut Ui, state: &State, body_height: f32) -> Option
     ui.label("Active Sources equation");
     if state.sources.validate().is_err() {
         ui.label("Formula transfer unavailable: the committed source scene is invalid.");
+        return None;
+    }
+    if state.sources.display == SourceDisplay::Magnetic
+        && state
+            .sources
+            .enabled_sources()
+            .any(|source| matches!(source.kind, SourceKind::CurrentLoop { .. }))
+    {
+        show_current_loop_equation(ui, &state.sources, body_height);
         return None;
     }
     if state.sources.display == SourceDisplay::Electric

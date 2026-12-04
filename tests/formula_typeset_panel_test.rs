@@ -371,6 +371,33 @@ fn softened_charged_disc_scene() -> SourceScene {
     }
 }
 
+fn softened_current_loop_scene() -> SourceScene {
+    let loop_source = |center, axis, current, radius, enabled| SourceEntry {
+        source: Source {
+            center,
+            axis,
+            kind: SourceKind::CurrentLoop { current, radius },
+        },
+        enabled,
+    };
+    SourceScene {
+        display: SourceDisplay::Magnetic,
+        softening: 0.3,
+        entries: vec![
+            loop_source(
+                DVec3::new(0.2, -0.1, 0.3),
+                DVec3::new(0.0, 0.0, 2.0),
+                2.5,
+                1.5,
+                true,
+            ),
+            loop_source(DVec3::new(-0.4, 0.3, -0.2), DVec3::Y, -0.75, 0.8, true),
+            loop_source(DVec3::ZERO, DVec3::X, 20.0, 3.0, false),
+        ],
+        ..SourceScene::default()
+    }
+}
+
 fn accesskit_has_text(output: &egui::FullOutput, expected: &str) -> bool {
     output
         .platform_output
@@ -680,6 +707,211 @@ fn compact_charged_disc_panel_scroll_reaches_accessible_integral() {
         "compact panel scroll did not expose the integral: {:?}",
         texts(&output)
     );
+}
+
+#[test]
+fn active_softened_current_loops_show_live_integral_and_explain_formula_limit() {
+    let ctx = context();
+    let mut app = VfApp::new();
+    app.layout.help_visible = false;
+    app.state.set_field_mode(FieldMode::Sources);
+    let scene = softened_current_loop_scene();
+    assert!(app.state.set_source_scene(scene.clone()));
+    let formula = app.state.formula.clone();
+    let size = vec2(1280.0, 1000.0);
+    app_idle(&ctx, &mut app, size, 3);
+    click_app_label(&ctx, &mut app, size, "Sources");
+    click_app_button(&ctx, &mut app, TOGGLE_SHOW);
+    app_idle(&ctx, &mut app, size, 3);
+
+    let out = app_output(&ctx, &mut app, size, Vec::new());
+    let shown = texts(&out).join("\n");
+    assert!(
+        shown.contains("Magnetic field from softened current loops"),
+        "the active Magnetic model is identified: {shown}"
+    );
+    assert!(shown.contains("2 enabled loops"), "{shown}");
+    assert!(
+        shown.contains("Normalized magnetic units use μ₀/(4π) = 1"),
+        "{shown}"
+    );
+    assert!(shown.contains("e_i,2 = n_i × e_i,1"), "{shown}");
+    assert!(shown.contains("delta_i <= 1/8"), "{shown}");
+    assert!(shown.contains("bounded adaptive quadrature"), "{shown}");
+    assert!(shown.contains("plane"), "{shown}");
+    assert!(shown.contains("Formula transfer unavailable"), "{shown}");
+    assert!(!shown.contains("Loop 3:"), "disabled loop omitted: {shown}");
+    assert!(node_rect(&out, "Open snapshot in Formula").is_none());
+    assert_eq!(app.state.sources, scene);
+    assert_eq!(app.state.formula, formula);
+
+    let visible_equation = text_center(&out, "Live committed Sources model").unwrap();
+    let wheel_position = visible_equation;
+    let mut scrolled = out;
+    for _ in 0..12 {
+        scrolled = app_output(
+            &ctx,
+            &mut app,
+            size,
+            vec![
+                egui::Event::PointerMoved(wheel_position),
+                egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: vec2(0.0, -240.0),
+                    phase: egui::TouchPhase::Move,
+                    source: egui::MouseWheelSource::Wheel,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        if accesskit_has_text(&scrolled, "Equation text: B(r)=sum_i I_i integral") {
+            break;
+        }
+    }
+    assert!(
+        accesskit_has_text(&scrolled, "Equation text: B(r)=sum_i I_i integral"),
+        "the rendered magnetic equation has a screen-reader equivalent: {:?}",
+        texts(&scrolled)
+    );
+    assert_eq!(app.state.sources, scene);
+    assert_eq!(app.state.formula, formula);
+}
+
+#[test]
+fn current_loop_equation_matches_axial_solution_and_independent_off_axis_integral() {
+    let scene = softened_current_loop_scene();
+    let source = scene.entries[0].source;
+    let SourceKind::CurrentLoop { current, radius } = source.kind else {
+        panic!("fixture must be a current loop");
+    };
+    let enabled = [source];
+    let set = SourceSet::new(&enabled, &WorkLimits::default(), &|| false).unwrap();
+    let options = EvalOptions {
+        softening: scene.softening,
+        accuracy: AccuracyRequest {
+            epsilon: 1e-10,
+            ..AccuracyRequest::default()
+        },
+        ..EvalOptions::default()
+    };
+    let mut evaluator = Evaluator::new(&set, options, &|| false).unwrap();
+    let axis = source.axis.normalize();
+
+    let axial_z = 0.9;
+    let axial_point = source.center + axis * axial_z;
+    let FamilyResult::TargetMet(axial) = evaluator.evaluate(axial_point, &|| false).magnetic else {
+        panic!("axial source sample must meet requested accuracy");
+    };
+    let expected_axial = axis
+        * (2.0 * std::f64::consts::PI * current * radius.powi(2)
+            / (radius.powi(2) + axial_z.powi(2) + scene.softening.powi(2)).powf(1.5));
+    assert!((axial.value - expected_axial).length() < 1e-9);
+
+    // At this off-axis point delta > 1/8; compare adaptive Sources evaluation
+    // with an independent midpoint evaluation of the displayed Biot–Savart integral.
+    let basis_1 = axis.any_orthonormal_vector();
+    let basis_2 = axis.cross(basis_1);
+    let off_axis_point = source.center + basis_1 * 0.36 + axis * 0.7;
+    let FamilyResult::TargetMet(off_axis) = evaluator.evaluate(off_axis_point, &|| false).magnetic
+    else {
+        panic!("off-axis source sample must meet requested accuracy");
+    };
+    const N: usize = 65_536;
+    let mut expected = DVec3::ZERO;
+    for k in 0..N {
+        let phi = std::f64::consts::TAU * (k as f64 + 0.5) / N as f64;
+        let (sin, cos) = phi.sin_cos();
+        let tangent = -sin * basis_1 + cos * basis_2;
+        let position = source.center + radius * (cos * basis_1 + sin * basis_2);
+        let displacement = off_axis_point - position;
+        expected += radius * tangent.cross(displacement)
+            / (displacement.length_squared() + scene.softening.powi(2)).powf(1.5);
+    }
+    expected *= current * std::f64::consts::TAU / N as f64;
+    let tolerance = 2e-8 * (1.0 + expected.length());
+    assert!((off_axis.value - expected).length() <= tolerance);
+
+    let reversed = [Source {
+        kind: SourceKind::CurrentLoop {
+            current: -current,
+            radius,
+        },
+        ..source
+    }];
+    let reversed_set = SourceSet::new(&reversed, &WorkLimits::default(), &|| false).unwrap();
+    let mut reversed_evaluator = Evaluator::new(&reversed_set, options, &|| false).unwrap();
+    let FamilyResult::TargetMet(reversed_field) = reversed_evaluator
+        .evaluate(off_axis_point, &|| false)
+        .magnetic
+    else {
+        panic!("reversed source sample must meet requested accuracy");
+    };
+    assert!((reversed_field.value + off_axis.value).length() < 1e-9);
+}
+
+#[test]
+fn current_loop_equation_dispatch_reports_mixed_empty_and_unsupported_scenes() {
+    let ctx = context();
+    let loop_scene = softened_current_loop_scene();
+    let loop_source = loop_scene.entries[0].source;
+    let wire = Source {
+        center: DVec3::ZERO,
+        axis: DVec3::Z,
+        kind: SourceKind::StraightWire { current: 1.0 },
+    };
+    let solenoid = Source {
+        kind: SourceKind::Solenoid {
+            current: 1.0,
+            radius: 1.0,
+            length: 2.0,
+            turns: 4,
+        },
+        ..wire
+    };
+    let entry = |source, enabled| SourceEntry { source, enabled };
+    let mut reversed_mixed = loop_scene.clone();
+    reversed_mixed.entries = vec![entry(wire, true), entry(loop_source, true)];
+    let mut mixed = loop_scene.clone();
+    mixed.entries = vec![entry(loop_source, true), entry(wire, true)];
+    let mut disabled_only = loop_scene.clone();
+    disabled_only.entries = vec![entry(loop_source, false)];
+    let mut electric = loop_scene.clone();
+    electric.display = SourceDisplay::Electric;
+    let mut both = loop_scene.clone();
+    both.display = SourceDisplay::Both;
+    let mut unsupported_magnetic = loop_scene.clone();
+    unsupported_magnetic.entries = vec![entry(solenoid, true)];
+
+    for (scene, expected) in [
+        (mixed, "enabled Sources scene is mixed"),
+        (reversed_mixed, "enabled Sources scene is mixed"),
+        (
+            disabled_only,
+            "no enabled straight wires are displayed in Magnetic",
+        ),
+        (
+            electric,
+            "every enabled source must be a softened point charge",
+        ),
+        (both, "Sources displays Electric and Magnetic separately"),
+        (
+            unsupported_magnetic,
+            "every enabled Magnetic source must be a softened straight wire",
+        ),
+    ] {
+        let mut state = State::new(false);
+        state.set_field_mode(FieldMode::Sources);
+        assert!(state.set_source_scene(scene));
+        let mut panel = FormulaTypesetPanelState::default();
+        let (out, action) = equation_output(&ctx, &mut panel, &state, Vec::new());
+        let shown = texts(&out).join("\n");
+        assert!(shown.contains(expected), "expected {expected:?}: {shown}");
+        assert!(
+            action.is_none(),
+            "unavailable model must not trigger transfer"
+        );
+        assert!(node_rect(&out, "Open snapshot in Formula").is_none());
+    }
 }
 
 #[test]
