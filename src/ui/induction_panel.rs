@@ -225,6 +225,14 @@ pub fn show(
 
     ui.label("Arrows only: streamlines, particles and click seeding stay off in Induction.");
 
+    show_field_equations(
+        ui,
+        &state.induction,
+        state.time,
+        state.sources.softening,
+        state,
+    );
+
     let mut advanced = panel.advanced;
     let response = egui::CollapsingHeader::new("Advanced")
         .open(Some(advanced))
@@ -252,6 +260,104 @@ pub fn show(
         panel.commit(state);
     }
     action
+}
+
+fn show_field_equations(
+    ui: &mut egui::Ui,
+    scene: &InductionScene,
+    time: f32,
+    softening: f64,
+    state: &State,
+) {
+    egui::CollapsingHeader::new("Field equations")
+        .id_salt("induction_field_equations")
+        .default_open(false)
+        .show(ui, |ui| {
+            let case = match scene.case {
+                InductionCase::CurrentLoop => "CurrentLoop",
+                InductionCase::Solenoid => "continuous Solenoid winding",
+            };
+            ui.label(format!(
+                "Committed {case}: centre = ({:.3}, {:.3}, {:.3}), axis = ({:.3}, {:.3}, {:.3}), R = {:.3}.",
+                scene.center.x,
+                scene.center.y,
+                scene.center.z,
+                scene.axis.x,
+                scene.axis.y,
+                scene.axis.z,
+                scene.radius,
+            ));
+            if scene.case == InductionCase::Solenoid {
+                ui.label(format!(
+                    "Uniform winding density N/L = {}/{} turns per length; L = {:.3}.",
+                    scene.turns, scene.length, scene.length,
+                ));
+            }
+            ui.label(format!(
+                "Shared time t = {time:.3}; I(t) = A cos(2π f t) = {:.5}, A = {:.3}, f = {:.3}.",
+                scene.current(time), scene.amplitude, scene.frequency,
+            ));
+            ui.monospace(format!(
+                "dI/dt = -2π f A sin(2π f t) = {:.5}",
+                scene.current_derivative(time),
+            ));
+            ui.label(format!(
+                "Normalized teaching units: μ₀/(4π) = 1; positive current follows the stored right-handed axis. Shared source softening a = {softening:.4}. This quasistatic model omits radiation terms.",
+            ));
+            ui.label(
+                "For r, z = (r-c)·n and ρ = |(r-c)-zn|; eφ = n × ((r-c)-zn)/ρ (zero on axis).",
+            );
+
+            if matches!(scene.display, SourceDisplay::Electric | SourceDisplay::Both) {
+                ui.strong("Electric field");
+                ui.monospace("E(r,t) = -(dI/dt) Aφ,unit(ρ,z) eφ");
+                match scene.case {
+                    InductionCase::CurrentLoop => ui.monospace(
+                        "Aφ,unit = R ∫_(0)^(2π) cosφ / sqrt(ρ² + R² - 2ρR cosφ + z² + a²) dφ",
+                    ),
+                    InductionCase::Solenoid => ui.monospace(
+                        "Aφ,unit = (NR/L) ∫_(0)^(2π) ∫_(-L/2)^(L/2) cosφ / sqrt(ρ² + R² - 2ρR cosφ + (z-z′)² + a²) dz′ dφ",
+                    ),
+                };
+                ui.label(
+                    "The softened vector-potential integral uses 32-point Gauss-Legendre azimuth panels: 8 panels for the result, compared with 4 panels to estimate uncertainty. The Solenoid axial integral is evaluated analytically.",
+                );
+            }
+
+            if matches!(scene.display, SourceDisplay::Magnetic | SourceDisplay::Both) {
+                ui.strong("Magnetic field");
+                ui.monospace("B(r,t) = I(t) Bunit(r; case, geometry, a)");
+                ui.label("Choose unit e₁ perpendicular to n; e₂ = n × e₁.");
+                match scene.case {
+                    InductionCase::CurrentLoop => {
+                        ui.monospace("x(φ) = c + R(cosφ e₁ + sinφ e₂), e₂ = n × e₁");
+                        ui.monospace("t(φ) = -sinφ e₁ + cosφ e₂");
+                        ui.monospace(
+                            "Bunit = R ∫_(0)^(2π) [t(φ) × (r-x(φ))] / (|r-x(φ)|²+a²)^(3/2) dφ",
+                        );
+                    }
+                    InductionCase::Solenoid => {
+                        ui.monospace(
+                            "x(z′,φ) = c + z′n + R(cosφ e₁ + sinφ e₂), e₂ = n × e₁",
+                        );
+                        ui.monospace("t(φ) = -sinφ e₁ + cosφ e₂");
+                        ui.monospace(
+                            "Bunit = (NR/L) ∫_(-L/2)^(L/2) ∫_(0)^(2π) [t(φ) × (r-x(z′,φ))] / (|r-x(z′,φ)|²+a²)^(3/2) dφ dz′",
+                        );
+                    }
+                }
+                ui.label(
+                    "Positive current gives positive axial field on +n. The public Sources evaluator uses a bounded loop series for small angular parameter (including the axis) and a direct Solenoid axial branch; other points use bounded adaptive azimuth quadrature (default ε = 10⁻⁷). Allow inaccurate exposes complete finite estimates that miss the target, but does not bypass hard work limits.",
+                );
+            }
+
+            if state.is_plane_slice() {
+                ui.label("Plane view: the world field is projected onto the selected plane.");
+            }
+            ui.label(
+                "Open in Formula is unavailable because Formula cannot represent these softened spatial integrals.",
+            );
+        });
 }
 
 fn drag_edit(ui: &mut egui::Ui, value: &mut f64, label: &str, minimum: f64, speed: f64) -> bool {
