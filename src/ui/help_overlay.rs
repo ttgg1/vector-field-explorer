@@ -392,7 +392,7 @@ pub static SOURCES_HELP_ROWS: &[HelpRow] = &[
     },
     HelpRow {
         input: "Streamlines / particles / click seeds",
-        action: "Select Electric to trace streamlines from softened electric point charges, adaptive softened finite line charges, or adaptive softened charged rings, or Magnetic to trace softened infinite straight wires. Adaptive ring and line samples use at most 2,048 work units per query, 65,536 queries, and 2,000,000 work units per snapshot; accuracy-not-met samples require the inaccurate-results option and unavailable samples stop paths. Ring fields use the conservative peak bound 2 × total |charge| / (3√3 × softening²). Both displays the families separately and cannot be traced together. In 2D, enable a plane in 3D first. Sources keeps particles and click seeding off.",
+        action: "Select Electric to trace softened point charges, finite line charges, charged rings, charged discs, or solid spheres. Select Magnetic to trace softened straight wires or current loops. The Sources panel shows which scenes can trace and how numerical limits apply. Accuracy-not-met samples require the inaccurate-results option, and unavailable samples stop paths. Both displays the families separately. In 2D, enable a plane in 3D first. Sources keeps particles and click seeding off.",
     },
 ];
 

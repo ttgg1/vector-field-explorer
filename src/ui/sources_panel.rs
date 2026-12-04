@@ -855,6 +855,9 @@ pub(crate) fn show_streamline_status(ui: &mut egui::Ui, state: &State) -> bool {
                     }
                     return true;
                 }
+                crate::viewmodel::SourceTraceKind::CurrentLoopMagnetic => {
+                    "Magnetic current-loop streamlines use a series for δ ≤ 1/8 and bounded adaptive quadrature otherwise. Here δ = 2ρR/(ρ² + R² + z² + a²), with local radial distance ρ, axial distance z, loop radius R, and softening a. The normalized magnetic model uses μ₀/(4π) = 1. Tracing allows up to 2,048 work units per query, 65,536 queries, and 2,000,000 work units per snapshot. Accuracy-not-met samples require the inaccurate-results option. Unavailable samples stop paths"
+                }
                 crate::viewmodel::SourceTraceKind::Magnetic => {
                     "Magnetic streamlines follow the static softened infinite straight-wire field"
                 }

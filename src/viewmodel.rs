@@ -171,6 +171,7 @@ pub(crate) enum SourceTraceKind {
     ChargedRingElectric,
     ChargedDiscElectric,
     SolidSphereElectric,
+    CurrentLoopMagnetic,
     Magnetic,
 }
 
@@ -4167,7 +4168,7 @@ impl State {
         use crate::source_scene::{SourceDisplay, SourceKindTag, scene_error_message};
         if self.sources.display == SourceDisplay::Both {
             return Err(
-                "Both displays two fields. Select Electric to trace softened point or finite line charges, charged rings, charged discs, or solid spheres, or Magnetic to trace straight wires."
+                "Both displays two fields. Select Electric to trace softened point or finite line charges, charged rings, charged discs, or solid spheres, or Magnetic to trace straight wires or current loops."
                     .into(),
             );
         }
@@ -4185,6 +4186,14 @@ impl State {
             return Err(reason.clone());
         }
         let magnetic = self.sources.display == SourceDisplay::Magnetic;
+        if magnetic
+            && self
+                .sources
+                .enabled_sources()
+                .any(|source| matches!(source.kind, crate::sources::SourceKind::CurrentLoop { .. }))
+        {
+            return self.current_loop_streamline_availability();
+        }
         let mut source_count = 0;
         let mut finite_line = false;
         let mut charged_ring = false;
@@ -4202,7 +4211,7 @@ impl State {
                     absolute_strength += current.abs();
                 } else {
                     return Err(format!(
-                        "{} is enabled. Magnetic streamlines require straight wires only.",
+                        "{} is enabled. Magnetic streamlines require straight wires or current loops of one kind at a time.",
                         kind.label()
                     ));
                 }
@@ -4276,7 +4285,7 @@ impl State {
         }
         if source_count == 0 {
             return Err(if magnetic {
-                "Add or enable a straight wire.".into()
+                "Add or enable a straight wire or current loop.".into()
             } else {
                 "Add or enable a point charge, finite line charge, charged ring, charged disc, or solid sphere."
                     .into()
@@ -4364,6 +4373,42 @@ impl State {
         })
     }
 
+    fn current_loop_streamline_availability(&self) -> Result<SourceTraceKind, String> {
+        use crate::source_scene::SourceKindTag;
+        use crate::sources::SourceKind;
+
+        let softening = self.sources.softening;
+        let mut peak = 0.0;
+        for source in self.sources.enabled_sources() {
+            let SourceKind::CurrentLoop { current, radius } = source.kind else {
+                return Err(format!(
+                    "{} is enabled. Trace magnetic straight wires or current loops of one kind at a time.",
+                    SourceKindTag::of(&source.kind).label()
+                ));
+            };
+            if current != 0.0 {
+                // In normalized units, integrate the maximum softened
+                // Biot–Savart kernel over the loop's circumference. Work in
+                // logs to avoid overflow or underflow of intermediate products.
+                let log_strength = current.abs().ln() + radius.ln() - 2.0 * softening.ln();
+                peak += (4.0 * std::f64::consts::PI / (3.0 * 3.0_f64.sqrt())) * log_strength.exp();
+            }
+        }
+        if peak > f64::from(f32::MAX) {
+            return Err(
+                "The conservative field bound exceeds the streamline numeric range for the enabled current loops. Reduce current or radius, or increase softening."
+                    .into(),
+            );
+        }
+        if peak <= 0.5 * f64::from(f32::from_bits(1)) {
+            return Err(
+                "The conservative field bound is below the streamline numeric range for the enabled current loops. Increase current or radius, or decrease softening."
+                    .into(),
+            );
+        }
+        Ok(SourceTraceKind::CurrentLoopMagnetic)
+    }
+
     /// The flow the visible scene traces. A plane slice projects the world
     /// field onto its local frame; every other view traces the world field
     /// over [`scene_domain`](State::scene_domain).
@@ -4399,6 +4444,13 @@ impl State {
                     super::flow::SolidSphereFlow::new(&self.sources)
                         .map(|flow| {
                             SceneFlow::SolidSphereSources(Box::new(flow), self.plane_frame())
+                        })
+                        .unwrap_or(SceneFlow::Unavailable)
+                }
+                Ok(SourceTraceKind::CurrentLoopMagnetic) => {
+                    super::flow::CurrentLoopFlow::new(&self.sources)
+                        .map(|flow| {
+                            SceneFlow::CurrentLoopSources(Box::new(flow), self.plane_frame())
                         })
                         .unwrap_or(SceneFlow::Unavailable)
                 }

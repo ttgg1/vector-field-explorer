@@ -504,25 +504,29 @@ fn help_explains_source_mode_and_accuracy_opt_in() {
     assert!(text.contains("accuracy not met"));
     assert!(text.contains("formula"));
     assert_eq!(SOURCES_HELP_SECTION.rows, sources_help_rows());
-    assert!(
-        sources_help_rows().iter().any(|row| {
-            row.action.contains("streamlines")
-                && row.action.contains("particles")
-                && row.action.contains("electric point charges")
-                && row.action.contains("finite line charges")
-                && row.action.contains("charged rings")
-                && row.action.contains("2,048 work units per query")
-                && row.action.contains("65,536 queries")
-                && row.action.contains("accuracy-not-met samples require")
-                && row
-                    .action
-                    .contains("conservative peak bound 2 × total |charge|")
-                && row.action.contains("Magnetic")
-                && row.action.contains("straight wires")
-                && row.action.contains("cannot be traced together")
-        }),
-        "source help identifies both supported streamline families: {text}"
-    );
+    let streamlines = sources_help_rows()
+        .iter()
+        .find(|row| row.input == "Streamlines / particles / click seeds")
+        .expect("Sources help documents streamlines");
+    for phrase in [
+        "Electric",
+        "point charges",
+        "finite line charges",
+        "charged rings",
+        "charged discs",
+        "solid spheres",
+        "Magnetic",
+        "straight wires",
+        "current loops",
+        "numerical limits",
+        "Accuracy-not-met samples require",
+        "Both displays the families separately",
+    ] {
+        assert!(
+            streamlines.action.contains(phrase),
+            "missing {phrase:?}: {text}"
+        );
+    }
 }
 
 #[test]

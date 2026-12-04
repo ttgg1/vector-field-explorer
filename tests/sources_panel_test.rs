@@ -377,7 +377,7 @@ fn sources_panel_adds_removes_and_resets_through_real_widgets() {
         ));
         assert!(has(
             &painted,
-            "Streamlines unavailable: Both displays two fields. Select Electric to trace softened point or finite line charges, charged rings, charged discs, or solid spheres, or Magnetic to trace straight wires."
+            "Streamlines unavailable: Both displays two fields. Select Electric to trace softened point or finite line charges, charged rings, charged discs, or solid spheres, or Magnetic to trace straight wires or current loops."
         ));
         let add = find(&painted, "Add").unwrap().rect.center();
         click_sources(&ctx, width, add, &mut state, &mut panel, compact);
@@ -1989,6 +1989,81 @@ fn unavailable_source_streamlines_explain_the_selected_scene() {
         );
         assert!(state.snapshot().lines.is_empty(), "{reason}");
         assert!(state.scene_flow().eval(glam::Vec3::ONE, 0.0).is_none());
+    }
+}
+
+#[test]
+fn magnetic_current_loop_streamlines_explain_refusals() {
+    use vector_field_explorer::flow::{Flow, SceneFlow};
+
+    let mut scene = vector_field_explorer::source_scene::SourceScene {
+        display: SourceDisplay::Magnetic,
+        softening: 1.0,
+        ..Default::default()
+    };
+    scene
+        .add(SourceKindTag::CurrentLoop.default_source())
+        .unwrap();
+    let mut mixed = scene.clone();
+    mixed
+        .add(SourceKindTag::StraightWire.default_source())
+        .unwrap();
+    let mut reversed_mixed = mixed.clone();
+    reversed_mixed.entries.swap(0, 1);
+    let mut empty = scene.clone();
+    empty.entries.clear();
+    let mut disabled = scene.clone();
+    disabled.entries[0].enabled = false;
+    let mut both = scene.clone();
+    both.display = SourceDisplay::Both;
+    let mut electric = scene.clone();
+    electric.display = SourceDisplay::Electric;
+    let mut invalid = scene.clone();
+    invalid.softening = 0.0;
+    let mut above = scene.clone();
+    above.entries[0].source.kind = SourceKind::CurrentLoop {
+        current: 2e38,
+        radius: 2.0_f64.sqrt(),
+    };
+    let mut below = scene;
+    below.entries[0].source.kind = SourceKind::CurrentLoop {
+        current: 1e-49,
+        radius: 1.0,
+    };
+    for (scene, reason) in [
+        (mixed, "one kind at a time"),
+        (reversed_mixed, "one kind at a time"),
+        (empty, "Add or enable a straight wire or current loop"),
+        (disabled, "Add or enable a straight wire or current loop"),
+        (both, "Both displays two fields"),
+        (electric, "Add or enable a point charge"),
+        (invalid, "Softening"),
+        (above, "conservative field bound exceeds"),
+        (below, "conservative field bound is below"),
+    ] {
+        let ctx = context();
+        let mut state = State::new(true);
+        state.set_field_mode(FieldMode::Sources);
+        state.set_source_scene(scene);
+        state.set_streamlines(true);
+        let output = paint_panel(
+            &ctx,
+            1200.0,
+            &mut state,
+            &mut SourcesPanelState::default(),
+            false,
+            3,
+        );
+        let labels = nodes(&output);
+        assert!(
+            labels.iter().any(|node| {
+                node.label.contains("Streamlines unavailable") && node.label.contains(reason)
+            }),
+            "expected {reason:?}"
+        );
+        assert!(matches!(state.scene_flow(), SceneFlow::Unavailable));
+        assert_eq!(state.scene_flow().eval(glam::Vec3::ZERO, 0.0), None);
+        assert!(state.snapshot().lines.is_empty());
     }
 }
 
