@@ -710,6 +710,67 @@ fn compact_charged_disc_panel_scroll_reaches_accessible_integral() {
 }
 
 #[test]
+fn compact_current_loop_panel_scroll_reaches_accessible_integral() {
+    let ctx = context();
+    let mut scene = softened_current_loop_scene();
+    scene.entries.truncate(2);
+    scene.entries.push(scene.entries[0].clone());
+    scene.entries.push(scene.entries[1].clone());
+    let mut state = State::new(false);
+    state.set_field_mode(FieldMode::Sources);
+    assert!(state.set_source_scene(scene));
+    let mut panel = FormulaTypesetPanelState {
+        open: true,
+        ..FormulaTypesetPanelState::default()
+    };
+    let size = vec2(420.0, 260.0);
+    let viewport = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
+    let (initial, _) = equation_output_in(&ctx, &mut panel, &state, size, viewport, Vec::new());
+    let close = text_center(&initial, "Close typeset formula")
+        .unwrap_or_else(|| panic!("missing compact panel close button: {:?}", texts(&initial)));
+    let wheel_position = egui::pos2(close.x, close.y + 80.0);
+    let mut output = initial;
+    let mut saw_enabled_loop_parameters = false;
+    for _ in 0..40 {
+        output = equation_output_in(
+            &ctx,
+            &mut panel,
+            &state,
+            size,
+            viewport,
+            vec![
+                egui::Event::PointerMoved(wheel_position),
+                egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: vec2(0.0, -180.0),
+                    phase: egui::TouchPhase::Move,
+                    source: egui::MouseWheelSource::Wheel,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        )
+        .0;
+        let visible = texts(&output).join("\n");
+        saw_enabled_loop_parameters |=
+            visible.contains("Loop 1: I=2.5, R=1.5") && visible.contains("stored axis a=(0, 0, 2)");
+    }
+    assert!(
+        saw_enabled_loop_parameters,
+        "compact scrolling exposes the live current, radius, centre, and stored axis: {:?}",
+        texts(&output)
+    );
+    assert!(
+        text_center(&output, "Equation text: B(r)=sum_i I_i integral").is_some(),
+        "compact multi-loop scrolling reaches the final integral row: {:?}",
+        texts(&output)
+    );
+    assert!(accesskit_has_text(
+        &output,
+        "Equation text: B(r)=sum_i I_i integral"
+    ));
+}
+
+#[test]
 fn active_softened_current_loops_show_live_integral_and_explain_formula_limit() {
     let ctx = context();
     let mut app = VfApp::new();
