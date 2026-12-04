@@ -3,11 +3,17 @@
 
 use std::sync::Arc;
 
-use vector_field_explorer::VfApp;
-use vector_field_explorer::induction::InductionScene;
+use eframe::egui;
+use glam::DVec3;
+use vector_field_explorer::induction::{
+    evaluate_induction_point, InductionCase, InductionFamilyResult, InductionScene,
+};
 use vector_field_explorer::plane::PlaneAxis;
 use vector_field_explorer::plot::PlotKind;
 use vector_field_explorer::source_scene::{FieldMode, SourceDisplay, SourceEntry, SourceScene};
+use vector_field_explorer::ui::induction_panel::{self, InductionPanelState};
+use vector_field_explorer::viewmodel::State;
+use vector_field_explorer::VfApp;
 
 fn step(app: &mut VfApp, dt: f32) {
     let mut harness = app.test_harness();
@@ -20,6 +26,329 @@ fn animated_scene() -> InductionScene {
         amplitude: 1.0,
         frequency: 0.25,
         ..InductionScene::default()
+    }
+}
+
+fn draw_induction_panel(
+    ctx: &egui::Context,
+    panel: &mut InductionPanelState,
+    state: &mut State,
+    events: Vec<egui::Event>,
+) -> egui::FullOutput {
+    ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(800.0, 1200.0),
+            )),
+            events,
+            ..Default::default()
+        },
+        |ui| {
+            egui::CentralPanel::default().show(ui, |ui| {
+                let _ = induction_panel::show(ui, panel, state, false);
+            });
+        },
+    )
+}
+
+fn accessible_text(output: &egui::FullOutput) -> String {
+    output
+        .platform_output
+        .accesskit_update
+        .as_ref()
+        .into_iter()
+        .flat_map(|update| update.nodes.iter())
+        .flat_map(|(_, node)| [node.label(), node.value()])
+        .flatten()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn accessible_rect(output: &egui::FullOutput, text: &str) -> Option<egui::Rect> {
+    output
+        .platform_output
+        .accesskit_update
+        .as_ref()?
+        .nodes
+        .iter()
+        .find_map(|(_, node)| {
+            (node.label() == Some(text) || node.value() == Some(text))
+                .then(|| node.bounds())
+                .flatten()
+        })
+        .map(|bounds| {
+            egui::Rect::from_min_max(
+                egui::pos2(bounds.x0 as f32, bounds.y0 as f32),
+                egui::pos2(bounds.x1 as f32, bounds.y1 as f32),
+            )
+        })
+}
+
+fn draw_compact_induction_panel(
+    ctx: &egui::Context,
+    panel: &mut InductionPanelState,
+    state: &mut State,
+    events: Vec<egui::Event>,
+) -> (egui::FullOutput, egui::Rect) {
+    let mut viewport = egui::Rect::NOTHING;
+    let output = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(390.0, 360.0),
+            )),
+            events,
+            ..Default::default()
+        },
+        |ui| {
+            egui::CentralPanel::default().show(ui, |ui| {
+                ui.label("Induction");
+                let scroll = egui::ScrollArea::vertical().id_salt("compact_induction_sheet");
+                let output = scroll.show(ui, |ui| {
+                    viewport = ui.clip_rect();
+                    let _ = induction_panel::show(ui, panel, state, true);
+                });
+                let _ = output;
+            });
+        },
+    );
+    (output, viewport)
+}
+
+fn pointer(pos: egui::Pos2, pressed: bool) -> Vec<egui::Event> {
+    vec![
+        egui::Event::PointerMoved(pos),
+        egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        },
+    ]
+}
+
+fn field_equation_text(scene: InductionScene) -> String {
+    let ctx = crate::support::context();
+    ctx.enable_accesskit();
+    ctx.all_styles_mut(|style| style.animation_time = 0.0);
+    let mut panel = InductionPanelState::default();
+    let mut state = State::new(true);
+    state.set_field_mode(FieldMode::Induction);
+    state.set_mode(false);
+    let formula = state.formula.clone();
+    let sources = state.sources.clone();
+    assert!(state.set_induction_scene(scene));
+
+    let mut output = draw_induction_panel(&ctx, &mut panel, &mut state, Vec::new());
+    let rect = accessible_rect(&output, "Field equations").expect("accessible disclosure");
+    output.textures_delta.clear();
+    for pressed in [true, false] {
+        let mut output = draw_induction_panel(
+            &ctx,
+            &mut panel,
+            &mut state,
+            pointer(rect.center(), pressed),
+        );
+        output.textures_delta.clear();
+    }
+    let mut output = draw_induction_panel(&ctx, &mut panel, &mut state, Vec::new());
+    let text = accessible_text(&output);
+    output.textures_delta.clear();
+    assert_eq!(state.formula, formula);
+    assert_eq!(state.sources, sources);
+    text
+}
+
+#[test]
+fn normal_induction_panel_exposes_the_active_field_equations() {
+    let both = field_equation_text(InductionScene::default());
+    assert!(both.contains("Electric field") && both.contains("Magnetic field"));
+    assert!(both.contains("CurrentLoop"));
+    assert!(both.contains("Aφ,unit") && both.contains("Bunit"));
+    assert!(both.contains("Shared source softening"), "{both}");
+    assert!(both.contains("Normalized teaching units"), "{both}");
+    assert!(both.contains("shared time") || both.contains("Shared time"));
+    assert!(both.contains("Open in Formula is unavailable"));
+
+    let electric = InductionScene {
+        case: InductionCase::Solenoid,
+        display: SourceDisplay::Electric,
+        length: 1.5,
+        turns: 12,
+        ..InductionScene::default()
+    };
+    let electric = field_equation_text(electric);
+    assert!(electric.contains("Electric field"));
+    assert!(electric.contains("continuous Solenoid winding"));
+    assert!(electric.contains("N/L"));
+    assert!(electric.contains("(z-z′)²"));
+    assert!(!electric.contains("Magnetic field"));
+    assert!(electric.contains("projected onto the selected plane"));
+
+    let magnetic = InductionScene {
+        case: InductionCase::Solenoid,
+        display: SourceDisplay::Magnetic,
+        length: 1.5,
+        turns: 12,
+        ..InductionScene::default()
+    };
+    let magnetic = field_equation_text(magnetic);
+    assert!(magnetic.contains("Magnetic field"));
+    assert!(magnetic.contains("Bunit = (NR/L)"));
+    assert!(!magnetic.contains("Electric field"));
+}
+
+#[test]
+fn compact_induction_panel_scroll_reaches_final_magnetic_equation() {
+    const FINAL_EQUATION: &str = "Bunit = (NR/L) ∫_(-L/2)^(L/2) ∫_(0)^(2π) [t(φ) × (r-x(z′,φ))] / (|r-x(z′,φ)|²+a²)^(3/2) dφ dz′";
+    let ctx = crate::support::context();
+    ctx.enable_accesskit();
+    ctx.all_styles_mut(|style| style.animation_time = 0.0);
+    let mut panel = InductionPanelState::default();
+    let mut state = State::new(true);
+    state.set_field_mode(FieldMode::Induction);
+    state.set_mode(false);
+    assert!(state.set_induction_scene(InductionScene {
+        case: InductionCase::Solenoid,
+        display: SourceDisplay::Magnetic,
+        length: 1.5,
+        turns: 12,
+        ..InductionScene::default()
+    }));
+
+    let (mut output, _) = draw_compact_induction_panel(&ctx, &mut panel, &mut state, Vec::new());
+    output.textures_delta.clear();
+    let mut disclosure = None;
+    for _ in 0..10 {
+        let (mut output, current_viewport) = draw_compact_induction_panel(
+            &ctx,
+            &mut panel,
+            &mut state,
+            vec![
+                egui::Event::PointerMoved(egui::pos2(190.0, 250.0)),
+                egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: egui::vec2(0.0, -180.0),
+                    phase: egui::TouchPhase::Move,
+                    source: egui::MouseWheelSource::Wheel,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        disclosure = accessible_rect(&output, "Field equations")
+            .filter(|bounds| bounds.intersects(current_viewport));
+        output.textures_delta.clear();
+        if disclosure.is_some() {
+            break;
+        }
+    }
+    let disclosure = disclosure.expect("Field equations disclosure scrolls into view");
+    for pressed in [true, false] {
+        let (mut output, _) = draw_compact_induction_panel(
+            &ctx,
+            &mut panel,
+            &mut state,
+            pointer(disclosure.center(), pressed),
+        );
+        output.textures_delta.clear();
+    }
+
+    let mut reached = false;
+    for _ in 0..20 {
+        let (mut output, viewport) = draw_compact_induction_panel(
+            &ctx,
+            &mut panel,
+            &mut state,
+            vec![
+                egui::Event::PointerMoved(egui::pos2(190.0, 250.0)),
+                egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: egui::vec2(0.0, -180.0),
+                    phase: egui::TouchPhase::Move,
+                    source: egui::MouseWheelSource::Wheel,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        if let Some(bounds) = accessible_rect(&output, FINAL_EQUATION) {
+            reached = bounds.intersects(viewport);
+        }
+        output.textures_delta.clear();
+        if reached {
+            break;
+        }
+    }
+    assert!(
+        reached,
+        "compact scrolling never exposed final Magnetic equation row"
+    );
+}
+
+#[test]
+fn induction_equation_time_factors_match_public_point_evaluators() {
+    for case in [InductionCase::CurrentLoop, InductionCase::Solenoid] {
+        let scene = InductionScene {
+            case,
+            center: DVec3::new(0.3, -0.2, 0.1),
+            axis: DVec3::X,
+            radius: 0.8,
+            length: 1.4,
+            turns: 7,
+            amplitude: 1.3,
+            frequency: 0.4,
+            display: SourceDisplay::Both,
+            ..InductionScene::default()
+        };
+        let softening = 0.12;
+        let point = DVec3::new(0.3, 0.8, 0.7);
+        let offset = point - scene.center;
+        let axial = offset.dot(scene.axis);
+        let radial = offset - scene.axis * axial;
+        let basis = scene.axis.cross(radial.normalize());
+
+        for time in [0.2, 0.8] {
+            let sample = evaluate_induction_point(&scene, point, time, softening);
+            let electric = match sample.electric {
+                InductionFamilyResult::TargetMet(estimate) => estimate.value,
+                other => panic!("expected target-met Electric sample, got {other:?}"),
+            };
+            let potential = scene.unit_vector_potential(point, softening).unwrap();
+            let expected_electric = -potential * scene.current_derivative(time) * basis;
+            assert!(electric.abs_diff_eq(expected_electric, 1e-10));
+
+            let magnetic = match sample.magnetic {
+                vector_field_explorer::sources::FamilyResult::TargetMet(estimate) => estimate.value,
+                other => panic!("expected target-met Magnetic sample, got {other:?}"),
+            };
+            let unit_scene = InductionScene {
+                amplitude: 1.0,
+                frequency: 0.0,
+                ..scene.clone()
+            };
+            let unit_magnetic = match evaluate_induction_point(&unit_scene, point, 0.0, softening)
+                .magnetic
+            {
+                vector_field_explorer::sources::FamilyResult::TargetMet(estimate) => estimate.value,
+                other => panic!("expected target-met unit Magnetic sample, got {other:?}"),
+            };
+            assert!(magnetic.abs_diff_eq(unit_magnetic * scene.current(time), 1e-10));
+        }
+
+        let axis_point = scene.center + scene.axis * 0.6;
+        match scene.electric_field(axis_point, 0.3, softening) {
+            InductionFamilyResult::TargetMet(estimate) => assert_eq!(estimate.value, DVec3::ZERO),
+            other => panic!("expected target-met on-axis E sample, got {other:?}"),
+        }
+    }
+
+    let static_scene = InductionScene {
+        frequency: 0.0,
+        ..InductionScene::default()
+    };
+    match static_scene.electric_field(DVec3::new(0.1, 0.6, 0.2), 0.7, 0.1) {
+        InductionFamilyResult::TargetMet(estimate) => assert_eq!(estimate.value, DVec3::ZERO),
+        other => panic!("expected target-met static E sample, got {other:?}"),
     }
 }
 
