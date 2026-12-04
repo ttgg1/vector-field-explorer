@@ -2863,10 +2863,76 @@ fn show_inner(
             ui.label("Particles and click seeding are unavailable in Sources.");
         });
         baked_flow_section(ui, state);
+    } else if state.field_mode == crate::source_scene::FieldMode::Materials {
+        section(ui, Section::Features, controls, None, |ui, controls| {
+            let result = state.material_streamline_availability();
+            let available = result.is_ok();
+            ui.add_enabled(
+                available,
+                egui::Checkbox::new(&mut controls.streamlines, "Streamlines"),
+            );
+            if let Err(reason) = result {
+                ui.label(reason);
+            } else {
+                let family = crate::material::material_family(state.material.case);
+                let (name, units) = match family {
+                    crate::material::MaterialFamily::Electric => ("E", "V/m"),
+                    crate::material::MaterialFamily::Magnetic => ("B", "T"),
+                };
+                ui.label(format!(
+                    "Uniform Applied {name} = ({:.3}, {:.3}, {:.3}) {units}; line geometry does not depend on nonzero magnitude. The material scene and arrows remain unchanged.",
+                    state.material.applied[0], state.material.applied[1], state.material.applied[2]
+                ));
+                if controls.streamlines {
+                    button_row(ui, |ui| {
+                        ui.label("Seed");
+                        ui.selectable_value(
+                            &mut controls.seed_mode,
+                            StreamlineSeedMode::Auto,
+                            "Auto",
+                        );
+                        ui.selectable_value(
+                            &mut controls.seed_mode,
+                            StreamlineSeedMode::Click,
+                            "Click",
+                        )
+                        .on_disabled_hover_text("Click seeding is unavailable in Materials.");
+                    });
+                    if controls.seed_mode == StreamlineSeedMode::Click
+                        && state.seed_layout().is_empty()
+                    {
+                        ui.label("Click seeding is unavailable in Materials. Choose Auto to trace grid seeds.");
+                        if ui.button("Use automatic seeds").clicked() {
+                            controls.seed_mode = StreamlineSeedMode::Auto;
+                        }
+                    }
+                    ui.add_enabled_ui(
+                        controls.seed_mode == StreamlineSeedMode::Auto
+                            && state.seed_layout().is_empty(),
+                        |ui| {
+                            ui.horizontal(|ui| {
+                                ui.label("Streamline count");
+                                ui.add(
+                                    egui::DragValue::new(&mut controls.streamline_count)
+                                        .range(0..=MAX_STREAMLINES)
+                                        .speed(1.0)
+                                        .custom_formatter(|value, _| {
+                                            streamline_count_label(value.max(0.0).round() as u32)
+                                        }),
+                                )
+                                .on_hover_text(
+                                    "0 = Auto (density-derived); a value seeds exactly that many lines.",
+                                );
+                            });
+                        },
+                    );
+                }
+            }
+            ui.label("Particles and click seeding are unavailable in Materials.");
+        });
     } else {
         let induction_mode = state.field_mode == crate::source_scene::FieldMode::Induction;
         let ode_mode = state.field_mode == crate::source_scene::FieldMode::Ode;
-        let materials_mode = state.field_mode == crate::source_scene::FieldMode::Materials;
         let maxwell_mode = state.field_mode == crate::source_scene::FieldMode::Maxwell;
         if induction_mode {
             ui.label(
@@ -2874,13 +2940,11 @@ fn show_inner(
             );
         } else if ode_mode {
             ui.label("Streamlines, particles and click seeding stay off in Ode.");
-        } else if materials_mode {
-            ui.label(crate::ui::material_panel::MATERIALS_ONLY_NOTE);
         } else if maxwell_mode {
             ui.label(crate::ui::maxwell_panel::MAXWELL_ONLY_NOTE);
         }
         ui.add_enabled_ui(
-            !(induction_mode || ode_mode || materials_mode || maxwell_mode),
+            !(induction_mode || ode_mode || maxwell_mode),
             |ui| {
             section(ui, Section::Features, controls, None, |ui, controls| {
                 if !vector_mode {

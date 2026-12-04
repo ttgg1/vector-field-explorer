@@ -44,8 +44,8 @@ use crate::induction::{
 use crate::layer_style::{LayerId, LayerStyles, PhysicsFamily, ResolvedLayerStyle};
 
 use crate::material::{
-    MaterialError, MaterialFamily, MaterialSampling, MaterialScene, material_family,
-    material_field, material_outline, sample_materials, validate_material,
+    MaterialError, MaterialFamily, MaterialSampling, MaterialScene, MaterialView, material_applied,
+    material_family, material_field, material_outline, sample_materials, validate_material,
 };
 use crate::maxwell::{
     BemSolution, MAXWELL_DENSITY_CAP_WARNING, MAXWELL_MAX_DENSITY_2D, MAXWELL_MAX_DENSITY_3D,
@@ -4382,6 +4382,25 @@ impl State {
         })
     }
 
+    /// Applied is uniform throughout a material region. Total and Response
+    /// may jump across an interface, which the fixed-step RK4 tracer cannot clip.
+    pub(crate) fn material_streamline_availability(&self) -> Result<(), String> {
+        if self.material.view != MaterialView::Applied {
+            return Err("Total and Response streamlines are unavailable: the field is discontinuous at the material interface, and the fixed-step tracer cannot safely detect or clip crossings. Select Applied to trace the uniform applied field.".into());
+        }
+        if !self.mode_3d && !self.plane.enabled {
+            return Err("Enable plane-by-plane in 3D before returning to the 2D plane.".into());
+        }
+        validate_material(&self.material).map_err(|error| material_error_text(&error))?;
+        let applied = material_applied(&self.material);
+        if !applied.is_finite() || applied == Vec3::ZERO {
+            return Err(
+                "Applied field components must remain finite and nonzero as a vector after conversion to f32 for streamlines; adjust its magnitude to a representable value.".into(),
+            );
+        }
+        Ok(())
+    }
+
     fn solenoid_streamline_availability(&self) -> Result<SourceTraceKind, String> {
         use crate::source_scene::SourceKindTag;
         use crate::sources::SourceKind;
@@ -4462,6 +4481,13 @@ impl State {
     /// field onto its local frame; every other view traces the world field
     /// over [`scene_domain`](State::scene_domain).
     pub fn scene_flow(self: &State) -> SceneFlow<'_> {
+        if self.field_mode == FieldMode::Materials {
+            return if self.material_streamline_availability().is_ok() {
+                SceneFlow::MaterialApplied(material_applied(&self.material), self.plane_frame())
+            } else {
+                SceneFlow::Unavailable
+            };
+        }
         if self.field_mode == FieldMode::Sources {
             return match self.source_streamline_availability() {
                 Ok(SourceTraceKind::Electric) => SceneFlow::Sources(
@@ -5088,7 +5114,7 @@ impl State {
         // Other adapters own their own snapshot paths.
         if matches!(
             self.field_mode,
-            FieldMode::Induction | FieldMode::Materials | FieldMode::Ode | FieldMode::Maxwell
+            FieldMode::Induction | FieldMode::Ode | FieldMode::Maxwell
         ) {
             return Vec::new();
         }
@@ -5100,6 +5126,11 @@ impl State {
             return Vec::new();
         }
         if self.field_mode == FieldMode::Sources && self.source_streamline_availability().is_err() {
+            return Vec::new();
+        }
+        if self.field_mode == FieldMode::Materials
+            && self.material_streamline_availability().is_err()
+        {
             return Vec::new();
         }
         // An explicit layout replaces both the density-derived grid and the
