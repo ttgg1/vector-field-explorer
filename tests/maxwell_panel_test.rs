@@ -10,9 +10,12 @@ use vector_field_explorer::VfApp;
 use vector_field_explorer::maxwell::{
     ConductorOutline, MAXWELL_SWITCH_2D_WARNING, MaxwellCase, MaxwellScene, MaxwellStop,
 };
+use vector_field_explorer::maxwell_wave::{MAX_AMPLITUDE, WaveSpec};
 use vector_field_explorer::source_scene::FieldMode;
+use vector_field_explorer::sources::FieldFamily;
 use vector_field_explorer::ui::formula_bar::{self, FormulaBarState};
-use vector_field_explorer::ui::layout::SheetState;
+use vector_field_explorer::ui::gauss_shell::{GAUSS_SHELL_INTERFACE_NOTE, GaussShellReadingKind};
+use vector_field_explorer::ui::layout::{SheetSize, SheetState};
 use vector_field_explorer::ui::maxwell_panel::{
     self, MAXWELL_CONDUCTOR_NOTE, MAXWELL_ONLY_NOTE, MaxwellPanelState,
 };
@@ -59,6 +62,14 @@ fn find<'a>(nodes: &'a [WidgetNode], label: &str) -> Option<&'a WidgetNode> {
 
 fn has(nodes: &[WidgetNode], label: &str) -> bool {
     find(nodes, label).is_some()
+}
+
+fn find_containing<'a>(nodes: &'a [WidgetNode], needle: &str) -> Option<&'a WidgetNode> {
+    nodes.iter().find(|node| node.label.contains(needle))
+}
+
+fn has_containing(nodes: &[WidgetNode], needle: &str) -> bool {
+    find_containing(nodes, needle).is_some()
 }
 
 /// Every painted text run, recursively through shape groups.
@@ -138,6 +149,99 @@ fn panel_frame(
     })
 }
 
+fn settled_panel_frame(
+    ctx: &egui::Context,
+    width: f32,
+    height: f32,
+    state: &mut State,
+    panel: &mut MaxwellPanelState,
+    compact: bool,
+) -> egui::FullOutput {
+    for _ in 0..3 {
+        let _ = panel_frame(ctx, width, height, state, panel, compact, Vec::new());
+    }
+    panel_frame(ctx, width, height, state, panel, compact, Vec::new())
+}
+
+fn click_panel_widget(
+    ctx: &egui::Context,
+    width: f32,
+    height: f32,
+    state: &mut State,
+    panel: &mut MaxwellPanelState,
+    compact: bool,
+    label: &str,
+) {
+    let out = panel_frame(ctx, width, height, state, panel, compact, Vec::new());
+    let pos = find_containing(&nodes(&out), label)
+        .unwrap_or_else(|| panic!("no widget labelled {label:?}"))
+        .rect
+        .center();
+    panel_frame(
+        ctx,
+        width,
+        height,
+        state,
+        panel,
+        compact,
+        pointer(pos, true),
+    );
+    panel_frame(
+        ctx,
+        width,
+        height,
+        state,
+        panel,
+        compact,
+        pointer(pos, false),
+    );
+}
+
+fn app_frame(
+    ctx: &egui::Context,
+    app: &mut VfApp,
+    width: f32,
+    height: f32,
+    events: Vec<egui::Event>,
+) -> egui::FullOutput {
+    let mut frame = eframe::Frame::_new_kittest();
+    let mut out = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(width, height),
+            )),
+            events,
+            ..Default::default()
+        },
+        |ui| eframe::App::ui(app, ui, &mut frame),
+    );
+    out.textures_delta.clear();
+    out
+}
+
+fn settled_app_frame(
+    ctx: &egui::Context,
+    app: &mut VfApp,
+    width: f32,
+    height: f32,
+) -> egui::FullOutput {
+    for _ in 0..3 {
+        let _ = app_frame(ctx, app, width, height, Vec::new());
+    }
+    app_frame(ctx, app, width, height, Vec::new())
+}
+
+fn click_app_widget(ctx: &egui::Context, app: &mut VfApp, width: f32, height: f32, label: &str) {
+    let out = app_frame(ctx, app, width, height, Vec::new());
+    let pos = find(&nodes(&out), label)
+        .unwrap_or_else(|| panic!("no app widget labelled {label:?}"))
+        .rect
+        .center();
+    app_frame(ctx, app, width, height, pointer(pos, true));
+    app_frame(ctx, app, width, height, pointer(pos, false));
+}
+
 fn conductor(radius: f64) -> MaxwellScene {
     MaxwellScene {
         case: MaxwellCase::Conductor2D,
@@ -164,6 +268,67 @@ fn maxwell_panel_exposes_case_geometry_and_actions() {
         state.refresh_maxwell_sampling();
         let mut panel = MaxwellPanelState::default();
         panel.sync_from(&state);
+        let out = settled_panel_frame(&ctx, width, height, &mut state, &mut panel, compact);
+        let first = nodes(&out);
+        for label in [
+            "Maxwell",
+            "Check the field",
+            "Investigate",
+            "Free explore",
+            "Maxwell equations",
+            "Plane wave",
+        ] {
+            assert!(
+                has(&first, label) || has_containing(&first, label),
+                "{width} pt is missing {label}"
+            );
+        }
+        let top = |label: &str| {
+            find_containing(&first, label)
+                .unwrap_or_else(|| panic!("{width} pt is missing {label}"))
+                .rect
+                .top()
+        };
+        let edit = find_containing(&first, "Edit field model").expect("Edit field model header");
+        assert!(
+            edit.label.contains("Parallel plates"),
+            "{width} pt: the closed editor summary names the committed case: {}",
+            edit.label
+        );
+        let equations = top("Maxwell equations");
+        assert!(
+            top("Check the field") < top("Investigate"),
+            "{width} pt: Check the field leads the Gauss actions"
+        );
+        assert!(
+            top("Investigate") <= top("Free explore") && top("Free explore") < equations,
+            "{width} pt: both Gauss actions lead the equations"
+        );
+        assert!(
+            equations < edit.rect.top() && edit.rect.top() < top("Plane wave"),
+            "{width} pt: equations, then Edit field model, then Plane wave"
+        );
+        for label in ["Case", "E0 (display)", "B0 (display)", "Fit"] {
+            assert!(
+                !has(&first, label),
+                "{width} pt: {label} must stay inside the closed editor"
+            );
+        }
+        assert!(
+            !has(&first, "Enable plane wave"),
+            "{width} pt: the wave editor starts closed"
+        );
+
+        // Open the real editor header and expose the committed case geometry.
+        click_panel_widget(
+            &ctx,
+            width,
+            height,
+            &mut state,
+            &mut panel,
+            compact,
+            "Edit field model",
+        );
         let out = panel_frame(
             &ctx,
             width,
@@ -173,23 +338,72 @@ fn maxwell_panel_exposes_case_geometry_and_actions() {
             compact,
             Vec::new(),
         );
-        let nodes = nodes(&out);
+        let opened = nodes(&out);
         for label in [
-            "Maxwell",
             "Case",
             "Parallel plates",
             "E0 (display)",
             "B0 (display)",
             "Separation",
             "Fit",
-            "Reset Maxwell section",
         ] {
-            assert!(has(&nodes, label), "{width} pt is missing {label}");
+            assert!(
+                has(&opened, label),
+                "{width} pt: open editor is missing {label}"
+            );
         }
         assert_eq!(
-            find(&nodes, "Fit").expect("Fit button").role,
+            find(&opened, "Fit").expect("Fit button").role,
             egui::Role::Button
         );
+
+        // Close the editor again so the numerical disclosure stays on screen.
+        click_panel_widget(
+            &ctx,
+            width,
+            height,
+            &mut state,
+            &mut panel,
+            compact,
+            "Edit field model",
+        );
+
+        // Open the real numerical disclosure to reach Reset.
+        click_panel_widget(
+            &ctx,
+            width,
+            height,
+            &mut state,
+            &mut panel,
+            compact,
+            "Assumptions, accuracy & reset",
+        );
+        let out = panel_frame(
+            &ctx,
+            width,
+            height,
+            &mut state,
+            &mut panel,
+            compact,
+            Vec::new(),
+        );
+        let numerical = nodes(&out);
+        assert!(
+            has(&numerical, "Assumptions"),
+            "{width} pt: the numerical disclosure exposes assumptions"
+        );
+        assert!(
+            has(&numerical, "Reset Maxwell section"),
+            "{width} pt: the numerical disclosure exposes Reset"
+        );
+        for node in &numerical {
+            assert!(
+                node.rect.min.x >= -1.0 && node.rect.max.x <= width + 1.0,
+                "{width} pt: {:?} {:?} leaves the window",
+                node.label,
+                node.rect
+            );
+        }
     }
 }
 
@@ -236,7 +450,36 @@ fn conductor_controls_only_appear_for_conductor_case() {
         false,
         Vec::new(),
     );
-    let nodes = nodes(&out);
+    let committed = nodes(&out);
+    assert!(
+        has_containing(&committed, "Conductor2D"),
+        "the committed Conductor2D status is visible"
+    );
+    let texts = painted_texts(&out).join("\n");
+    assert!(
+        texts.contains(MAXWELL_CONDUCTOR_NOTE),
+        "the infinite-cylinder applicability note is painted: {texts}"
+    );
+
+    click_panel_widget(
+        &ctx,
+        1200.0,
+        900.0,
+        &mut state,
+        &mut panel,
+        false,
+        "Edit field model",
+    );
+    let out = panel_frame(
+        &ctx,
+        1200.0,
+        900.0,
+        &mut state,
+        &mut panel,
+        false,
+        Vec::new(),
+    );
+    let opened = nodes(&out);
     for label in [
         "Conductor2D",
         "Circle",
@@ -246,13 +489,11 @@ fn conductor_controls_only_appear_for_conductor_case() {
         "Applied y",
         "Radius",
     ] {
-        assert!(has(&nodes, label), "Conductor2D is missing {label}");
+        assert!(
+            has(&opened, label) || has_containing(&opened, label),
+            "Conductor2D is missing {label}"
+        );
     }
-    let texts = painted_texts(&out).join("\n");
-    assert!(
-        texts.contains(MAXWELL_CONDUCTOR_NOTE),
-        "the infinite-cylinder applicability note is painted: {texts}"
-    );
 }
 
 #[test]
@@ -262,7 +503,43 @@ fn maxwell_wide_and_compact_panels_reflow() {
         let mut state = conductor_state(false);
         let mut panel = MaxwellPanelState::default();
         panel.sync_from(&state);
-        panel.advanced = true;
+        let out = settled_panel_frame(&ctx, width, height, &mut state, &mut panel, compact);
+        let first = nodes(&out);
+        for label in [
+            "Maxwell",
+            "Conductor2D",
+            "Edit field model",
+            "Plane wave",
+            "Assumptions, accuracy & reset",
+        ] {
+            assert!(
+                has(&first, label) || has_containing(&first, label),
+                "{width} pt is missing {label}"
+            );
+        }
+        for label in [
+            "Circle",
+            "Square",
+            "Elements",
+            "Applied x",
+            "Applied y",
+            "Fit",
+        ] {
+            assert!(
+                !has(&first, label),
+                "{width} pt: {label} must stay inside the closed editor"
+            );
+        }
+
+        click_panel_widget(
+            &ctx,
+            width,
+            height,
+            &mut state,
+            &mut panel,
+            compact,
+            "Edit field model",
+        );
         let out = panel_frame(
             &ctx,
             width,
@@ -272,23 +549,65 @@ fn maxwell_wide_and_compact_panels_reflow() {
             compact,
             Vec::new(),
         );
-        let nodes = nodes(&out);
+        let opened = nodes(&out);
         for label in [
-            "Maxwell",
-            "Conductor2D",
             "Circle",
             "Square",
             "Elements",
             "Applied x",
             "Applied y",
+            "Radius",
             "Fit",
-            "Reset Maxwell section",
-            "Advanced",
-            "Assumptions",
         ] {
-            assert!(has(&nodes, label), "{width} pt is missing {label}");
+            assert!(
+                has(&opened, label),
+                "{width} pt: open editor is missing {label}"
+            );
         }
-        for node in &nodes {
+        for node in &opened {
+            assert!(
+                node.rect.min.x >= -1.0 && node.rect.max.x <= width + 1.0,
+                "{width} pt: {:?} {:?} leaves the window",
+                node.label,
+                node.rect
+            );
+        }
+        click_panel_widget(
+            &ctx,
+            width,
+            height,
+            &mut state,
+            &mut panel,
+            compact,
+            "Edit field model",
+        );
+
+        click_panel_widget(
+            &ctx,
+            width,
+            height,
+            &mut state,
+            &mut panel,
+            compact,
+            "Assumptions, accuracy & reset",
+        );
+        let out = panel_frame(
+            &ctx,
+            width,
+            height,
+            &mut state,
+            &mut panel,
+            compact,
+            Vec::new(),
+        );
+        let numerical = nodes(&out);
+        for label in ["Assumptions", "Reset Maxwell section"] {
+            assert!(
+                has(&numerical, label),
+                "{width} pt: numerical section is missing {label}"
+            );
+        }
+        for node in &numerical {
             assert!(
                 node.rect.min.x >= -1.0 && node.rect.max.x <= width + 1.0,
                 "{width} pt: {:?} {:?} leaves the window",
@@ -447,6 +766,7 @@ fn switch_to_2d_action_sets_2d_and_preserves_mode() {
         out.textures_delta.clear();
         out
     };
+    let _ = render(&mut app, Vec::new());
     let out = render(&mut app, Vec::new());
     let switch = find(&nodes(&out), "Switch to 2D")
         .expect("Switch to 2D")
@@ -493,7 +813,7 @@ fn maxwell_reset_restores_the_scene_and_camera() {
             egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
                     egui::Pos2::ZERO,
-                    egui::vec2(1200.0, 900.0),
+                    egui::vec2(1200.0, 2000.0),
                 )),
                 events,
                 ..Default::default()
@@ -503,6 +823,16 @@ fn maxwell_reset_restores_the_scene_and_camera() {
         out.textures_delta.clear();
         out
     };
+    let _ = render(&mut app, Vec::new());
+    let out = render(&mut app, Vec::new());
+    let assumptions = find(&nodes(&out), "Assumptions, accuracy & reset")
+        .expect("Assumptions, accuracy & reset")
+        .rect;
+    render(&mut app, pointer(assumptions.center(), true));
+    render(&mut app, pointer(assumptions.center(), false));
+    for _ in 0..5 {
+        let _ = render(&mut app, Vec::new());
+    }
     let out = render(&mut app, Vec::new());
     let reset = find(&nodes(&out), "Reset Maxwell section")
         .expect("Reset Maxwell section")
@@ -556,6 +886,333 @@ fn maxwell_advanced_warning_is_only_current_scene() {
     assert!(
         !stale.contains(MAXWELL_SWITCH_2D_WARNING),
         "a prior scene's warning is never shown as current: {stale}"
+    );
+}
+
+#[test]
+fn maxwell_experiment_first_compares_exterior_flux_in_both_layouts() {
+    for (width, compact) in [(1200.0, false), (390.0, true)] {
+        let ctx = context();
+        let mut app = VfApp::new();
+        app.layout.help_visible = false;
+        app.state.set_field_mode(FieldMode::Maxwell);
+        app.bar.open_maxwell = true;
+        if compact {
+            app.sheet_expanded = SheetSize::Expanded;
+        }
+        let height = 3200.0;
+        let out = settled_app_frame(&ctx, &mut app, width, height);
+        if compact {
+            assert_eq!(
+                app.sheet,
+                SheetState::Maxwell,
+                "the Open Maxwell route opens the compact sheet"
+            );
+        } else {
+            assert!(
+                app.layout.maxwell_expanded,
+                "the Open Maxwell route expands the wide rail"
+            );
+        }
+        let painted = nodes(&out);
+        assert!(
+            has(&painted, "Check the field"),
+            "{width} pt: the experiment leads the panel"
+        );
+        assert!(
+            !has(&painted, "E0 (display)"),
+            "{width} pt: the guided action must be reachable with the editor closed"
+        );
+
+        click_app_widget(&ctx, &mut app, width, height, "Investigate");
+        let _ = settled_app_frame(&ctx, &mut app, width, height);
+        assert_eq!(
+            app.state.maxwell.case,
+            MaxwellCase::HollowSphere,
+            "{width} pt: the guided action loads the shipped Hollow sphere"
+        );
+        assert!(
+            app.maxwell.gauss.active,
+            "{width} pt: the guided investigation is active"
+        );
+        let shell_radius = app.state.maxwell.radius;
+
+        let family = FieldFamily::Electric;
+        let time = f64::from(app.state.time);
+        let report = app
+            .maxwell
+            .gauss
+            .report_for(&app.state.maxwell, family, time)
+            .clone();
+        let (flux_r, uncertainty_r) = report
+            .at_radius
+            .flux_estimate()
+            .unwrap_or_else(|| panic!("{width} pt: the exterior r flux is finite"));
+        let (flux_2r, uncertainty_2r) = report
+            .at_double
+            .flux_estimate()
+            .unwrap_or_else(|| panic!("{width} pt: the exterior 2r flux is finite"));
+        assert!(flux_r.is_finite() && flux_2r.is_finite());
+        assert!(
+            (flux_r - flux_2r).abs() <= uncertainty_r + uncertainty_2r + 1e-9,
+            "{width} pt: exterior flux agrees within the reported uncertainty: \
+             {flux_r} +/- {uncertainty_r} vs {flux_2r} +/- {uncertainty_2r}"
+        );
+        assert_eq!(
+            app.state.maxwell.radius, shell_radius,
+            "{width} pt: comparing r and 2r leaves the shell radius unchanged"
+        );
+
+        // On the ideal interface the reading is explicitly excluded rather than
+        // presented as a numeric exterior estimate.
+        app.maxwell.gauss.probe_radius = shell_radius;
+        let interface = app
+            .maxwell
+            .gauss
+            .report_for(&app.state.maxwell, family, time)
+            .clone();
+        assert!(
+            matches!(
+                interface.at_radius.kind,
+                GaussShellReadingKind::Excluded { .. }
+            ),
+            "{width} pt: the interface sample is excluded"
+        );
+        assert!(
+            interface.at_radius.flux_estimate().is_none(),
+            "{width} pt: an interface sample never presents an exterior flux"
+        );
+        let out = app_frame(&ctx, &mut app, width, height, Vec::new());
+        let texts = painted_texts(&out).join("\n");
+        assert!(
+            texts.contains(GAUSS_SHELL_INTERFACE_NOTE),
+            "{width} pt: the interface reason is visible: {texts}"
+        );
+
+        // A pinned snapshot stays a snapshot: leaving the guided steps resets
+        // the activity instead of keeping a pin as a live reading.
+        app.maxwell.gauss.probe_radius = shell_radius * 1.5;
+        let _ = settled_app_frame(&ctx, &mut app, width, height);
+        click_app_widget(&ctx, &mut app, width, height, "Pin r reading");
+        assert_eq!(
+            app.maxwell.gauss.pinned().len(),
+            1,
+            "{width} pt: the r reading is pinned"
+        );
+        click_app_widget(&ctx, &mut app, width, height, "Free explore");
+        assert!(
+            !app.maxwell.gauss.active,
+            "{width} pt: Free explore leaves the guided steps"
+        );
+        assert_eq!(
+            app.state.maxwell.case,
+            MaxwellCase::HollowSphere,
+            "{width} pt: Free explore keeps the Hollow sphere loaded"
+        );
+        assert!(
+            app.maxwell.gauss.pinned().is_empty(),
+            "{width} pt: the pin is not turned into a live reading"
+        );
+        assert!(
+            app.state.probe_surfaces().is_empty(),
+            "{width} pt: the activity adds no durable probe surface"
+        );
+    }
+}
+
+#[test]
+fn maxwell_status_tracks_committed_arrows_and_recovery() {
+    let ctx = context();
+    let mut state = State::new(true);
+    state.set_field_mode(FieldMode::Maxwell);
+    state.refresh_maxwell_sampling();
+    let mut panel = MaxwellPanelState::default();
+    panel.sync_from(&state);
+
+    let out = settled_panel_frame(&ctx, 1200.0, 900.0, &mut state, &mut panel, false);
+    let texts = painted_texts(&out).join("\n");
+    assert!(
+        texts.contains("Field status: Parallel plates · E display"),
+        "the closed panel names the committed case and family: {texts}"
+    );
+    assert!(
+        texts.contains("Plane wave · Off"),
+        "the closed wave summary says it is off: {texts}"
+    );
+
+    // Enable the wave through the real disclosure control.
+    panel.wave_open = true;
+    let _ = panel_frame(
+        &ctx,
+        1200.0,
+        900.0,
+        &mut state,
+        &mut panel,
+        false,
+        Vec::new(),
+    );
+    click_panel_widget(
+        &ctx,
+        1200.0,
+        900.0,
+        &mut state,
+        &mut panel,
+        false,
+        "Enable plane wave",
+    );
+    state.refresh_maxwell_sampling();
+    assert!(
+        state.maxwell_wave_sampling.is_some(),
+        "the committed wave supplies arrows"
+    );
+    panel.wave_open = false;
+    let out = panel_frame(
+        &ctx,
+        1200.0,
+        900.0,
+        &mut state,
+        &mut panel,
+        false,
+        Vec::new(),
+    );
+    let texts = painted_texts(&out).join("\n");
+    assert!(
+        texts.contains("Field status: Plane wave"),
+        "the closed status identifies the wave field: {texts}"
+    );
+    assert!(
+        texts.contains("outline remains drawn"),
+        "the closed status retains the committed case outline: {texts}"
+    );
+    assert!(
+        texts.contains("Plane wave · On"),
+        "the closed wave summary says it is on: {texts}"
+    );
+
+    // Disable it again through the same control; the case supplies the field.
+    panel.wave_open = true;
+    let _ = panel_frame(
+        &ctx,
+        1200.0,
+        900.0,
+        &mut state,
+        &mut panel,
+        false,
+        Vec::new(),
+    );
+    click_panel_widget(
+        &ctx,
+        1200.0,
+        900.0,
+        &mut state,
+        &mut panel,
+        false,
+        "Enable plane wave",
+    );
+    state.refresh_maxwell_sampling();
+    panel.wave_open = false;
+    assert!(state.maxwell_wave_sampling.is_none());
+    assert!(state.maxwell_sampling.is_some());
+    let out = panel_frame(
+        &ctx,
+        1200.0,
+        900.0,
+        &mut state,
+        &mut panel,
+        false,
+        Vec::new(),
+    );
+    let texts = painted_texts(&out).join("\n");
+    assert!(
+        texts.contains("Field status: Parallel plates · E display"),
+        "disabling restores the committed case/family status: {texts}"
+    );
+    assert!(
+        texts.contains("Plane wave · Off"),
+        "the closed wave summary is off again: {texts}"
+    );
+
+    // A rejected case draft keeps the committed identity and stays visible.
+    let committed = state.maxwell.clone();
+    panel.draft.outer_radius = panel.draft.radius;
+    assert!(!panel.commit(&mut state));
+    let out = panel_frame(
+        &ctx,
+        1200.0,
+        900.0,
+        &mut state,
+        &mut panel,
+        false,
+        Vec::new(),
+    );
+    let texts = painted_texts(&out).join("\n");
+    assert!(
+        texts.contains("outer radius must be greater than the inner radius"),
+        "the rejected case error is visible with the editor closed: {texts}"
+    );
+    assert!(
+        texts.contains("Field status: Parallel plates · E display"),
+        "a rejected draft cannot relabel the committed field: {texts}"
+    );
+    assert_eq!(state.maxwell, committed, "the committed scene is unchanged");
+
+    // A rejected wave draft also stays visible and cannot claim the arrows.
+    panel.wave = Some(WaveSpec {
+        amplitude: MAX_AMPLITUDE * 2.0,
+        wavelength: 2.0,
+        direction: glam::Vec3::X,
+        polarization: glam::Vec3::Y,
+        phase: 0.0,
+    });
+    assert!(!panel.commit_wave(&mut state));
+    let out = panel_frame(
+        &ctx,
+        1200.0,
+        900.0,
+        &mut state,
+        &mut panel,
+        false,
+        Vec::new(),
+    );
+    let texts = painted_texts(&out).join("\n");
+    assert!(
+        texts.contains("amplitude must be finite and within +/-1000000"),
+        "the rejected wave error is visible with the editor closed: {texts}"
+    );
+    assert!(
+        !texts.contains("Field status: Plane wave"),
+        "a rejected wave draft never claims the arrows: {texts}"
+    );
+    assert!(
+        texts.contains("Field status: Parallel plates · E display"),
+        "the committed field identity survives the rejected wave: {texts}"
+    );
+
+    // An unavailable committed result is named as unavailable, never as arrows.
+    let sampling = state.maxwell_sampling.as_mut().expect("case sampling");
+    sampling.accuracy = MaxwellStop::Unavailable;
+    sampling.warning = Some("The BEM solution is unavailable.".to_owned());
+    let out = panel_frame(
+        &ctx,
+        1200.0,
+        900.0,
+        &mut state,
+        &mut panel,
+        false,
+        Vec::new(),
+    );
+    let texts = painted_texts(&out).join("\n");
+    assert!(
+        texts.contains("Field status: Parallel plates · E display · unavailable"),
+        "the unavailable result keeps its committed identity: {texts}"
+    );
+    assert!(
+        texts.contains("no arrows are drawn"),
+        "an unavailable result never claims arrows: {texts}"
+    );
+    assert!(
+        !texts.contains("supplies the arrows"),
+        "an unavailable result is not described as drawn: {texts}"
     );
 }
 
