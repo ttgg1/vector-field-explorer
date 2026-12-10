@@ -7,10 +7,10 @@ use eframe::egui;
 
 use crate::support;
 
-use vector_field_explorer::ode::{OdeChart, OdeSource};
+use vector_field_explorer::ode::{ODE_STEP, OdeChart, OdeScene, OdeSource};
 use vector_field_explorer::source_scene::FieldMode;
 use vector_field_explorer::ui::formula_bar::{self, FormulaBarState};
-use vector_field_explorer::ui::layout::{DEFAULT_ODE_WIDTH, LayoutState, SheetState};
+use vector_field_explorer::ui::layout::{DEFAULT_ODE_WIDTH, LayoutState, SheetSize, SheetState};
 use vector_field_explorer::ui::ode_panel::{self, OdePanelState, ode_help_rows};
 use vector_field_explorer::ui::sidebar::{self, Controls};
 use vector_field_explorer::viewmodel::State;
@@ -18,6 +18,7 @@ use vector_field_explorer::viewmodel::State;
 struct WidgetNode {
     role: egui::Role,
     label: String,
+    value: String,
     rect: egui::Rect,
     disabled: bool,
 }
@@ -39,6 +40,7 @@ fn nodes(output: &egui::FullOutput) -> Vec<WidgetNode> {
             Some(WidgetNode {
                 role: node.role(),
                 label,
+                value: node.value().unwrap_or_default().to_owned(),
                 rect: egui::Rect::from_min_max(
                     egui::pos2(bounds.x0 as f32, bounds.y0 as f32),
                     egui::pos2(bounds.x1 as f32, bounds.y1 as f32),
@@ -61,6 +63,16 @@ fn checkbox<'a>(nodes: &'a [WidgetNode], label: &str) -> Option<&'a WidgetNode> 
     nodes
         .iter()
         .find(|node| node.role == egui::Role::CheckBox && node.label == label)
+}
+
+fn text_input<'a>(nodes: &'a [WidgetNode], value: &str) -> Option<&'a WidgetNode> {
+    nodes
+        .iter()
+        .find(|node| node.role == egui::Role::TextInput && node.value == value)
+}
+
+fn has_containing(nodes: &[WidgetNode], needle: &str) -> bool {
+    nodes.iter().any(|node| node.label.contains(needle))
 }
 
 fn pointer(pos: egui::Pos2, pressed: bool) -> Vec<egui::Event> {
@@ -156,6 +168,111 @@ fn click_panel(
     }
 }
 
+fn app_frame(
+    ctx: &egui::Context,
+    app: &mut vector_field_explorer::VfApp,
+    width: f32,
+    height: f32,
+    events: Vec<egui::Event>,
+) -> egui::FullOutput {
+    let mut frame = eframe::Frame::_new_kittest();
+    let mut out = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(width, height),
+            )),
+            events,
+            ..Default::default()
+        },
+        |ui| eframe::App::ui(app, ui, &mut frame),
+    );
+    out.textures_delta.clear();
+    out
+}
+
+/// Settle the app so the panel publishes accessibility nodes and solves any
+/// pending ODE scene.
+fn app_idle(
+    ctx: &egui::Context,
+    app: &mut vector_field_explorer::VfApp,
+    width: f32,
+    height: f32,
+) -> egui::FullOutput {
+    for _ in 0..3 {
+        let _ = app_frame(ctx, app, width, height, Vec::new());
+    }
+    app_frame(ctx, app, width, height, Vec::new())
+}
+
+fn click_app_pos(
+    ctx: &egui::Context,
+    app: &mut vector_field_explorer::VfApp,
+    width: f32,
+    height: f32,
+    pos: egui::Pos2,
+) {
+    for pressed in [true, false] {
+        let _ = app_frame(ctx, app, width, height, pointer(pos, pressed));
+    }
+}
+
+fn click_app_label(
+    ctx: &egui::Context,
+    app: &mut vector_field_explorer::VfApp,
+    width: f32,
+    height: f32,
+    label: &str,
+) {
+    let out = app_idle(ctx, app, width, height);
+    let painted = nodes(&out);
+    // A button node wins over a plain text node with the same text.
+    let pos = painted
+        .iter()
+        .filter(|node| node.label == label)
+        .max_by_key(|node| node.role == egui::Role::Button)
+        .unwrap_or_else(|| panic!("{label:?} is reachable"))
+        .rect
+        .center();
+    click_app_pos(ctx, app, width, height, pos);
+    let _ = app_idle(ctx, app, width, height);
+}
+
+fn replace_editor_text(
+    ctx: &egui::Context,
+    app: &mut vector_field_explorer::VfApp,
+    width: f32,
+    height: f32,
+    previous: &str,
+    replacement: &str,
+) {
+    let out = app_idle(ctx, app, width, height);
+    let pos = text_input(&nodes(&out), previous)
+        .unwrap_or_else(|| panic!("text field showing {previous:?} is reachable"))
+        .rect
+        .center();
+    click_app_pos(ctx, app, width, height, pos);
+    let key = |key, modifiers| egui::Event::Key {
+        key,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers,
+    };
+    let _ = app_frame(
+        ctx,
+        app,
+        width,
+        height,
+        vec![
+            key(egui::Key::A, egui::Modifiers::COMMAND),
+            egui::Event::Text(replacement.into()),
+            key(egui::Key::Enter, egui::Modifiers::NONE),
+        ],
+    );
+    let _ = app_idle(ctx, app, width, height);
+}
+
 #[test]
 fn ode_panel_exposes_equations_seeds_and_actions() {
     let ctx = context();
@@ -175,19 +292,43 @@ fn ode_panel_exposes_equations_seeds_and_actions() {
     assert!(has(&painted, "ODE"));
     assert!(has(&painted, "Equations"));
     assert!(has(&painted, "Initial conditions"));
+    assert!(has(&painted, "Total time"));
+    assert!(has(&painted, "Trajectory"));
     assert!(has(&painted, "Step"));
     assert!(has(&painted, "Fit"));
-    assert!(has(&painted, "Reset ODE section"));
+    assert!(
+        !has(&painted, "Reset ODE section"),
+        "Reset is behind Solver details & reset"
+    );
     assert!(
         find(&painted, "Step").expect("Step button").disabled,
         "Step is disabled without a solution"
     );
-    assert!(
-        !find(&painted, "Reset ODE section")
-            .expect("Reset button")
-            .disabled,
-        "Reset stays available without a solution"
+
+    let reset_header = find(&painted, "Solver details & reset")
+        .expect("Solver details header")
+        .rect
+        .center();
+    click_panel(
+        &ctx,
+        1200.0,
+        900.0,
+        reset_header,
+        &mut state,
+        &mut panel,
+        false,
     );
+    let painted = nodes(&panel_frame(
+        &ctx,
+        1200.0,
+        900.0,
+        Vec::new(),
+        &mut state,
+        &mut panel,
+        false,
+    ));
+    let reset = find(&painted, "Reset ODE section").expect("Reset button after opening");
+    assert!(!reset.disabled, "Reset stays available without a solution");
 }
 
 #[test]
@@ -265,6 +406,67 @@ fn current_field_switch_adopts_the_durable_field_dimension() {
         "the solved scene is three dimensional"
     );
 
+    let painted = nodes(&panel_frame(
+        &ctx,
+        width,
+        height,
+        Vec::new(),
+        &mut state,
+        &mut panel,
+        false,
+    ));
+    assert!(
+        has(&painted, "Formula: y, -x, 0"),
+        "the durable formula is shown: {:?}",
+        painted.iter().map(|node| &node.label).collect::<Vec<_>>()
+    );
+    assert!(
+        has(&painted, "Dimension: 3D"),
+        "the actual field dimension is shown"
+    );
+    assert!(
+        !has(&painted, "dx/dt ="),
+        "Current field shows no typed derivative editors"
+    );
+    assert!(
+        !has(&painted, "Variables"),
+        "the variable selector appears only for Time series"
+    );
+
+    let time_series = find(&painted, "Time series")
+        .expect("Time series selector")
+        .rect
+        .center();
+    click_panel(
+        &ctx,
+        width,
+        height,
+        time_series,
+        &mut state,
+        &mut panel,
+        false,
+    );
+    let painted = nodes(&panel_frame(
+        &ctx,
+        width,
+        height,
+        Vec::new(),
+        &mut state,
+        &mut panel,
+        false,
+    ));
+    assert_eq!(state.ode_chart, OdeChart::TimeSeries);
+    assert!(
+        has(&painted, "Variables"),
+        "the variable selector appears for Time series"
+    );
+
+    let phase = find(&painted, "Phase portrait")
+        .expect("Phase portrait selector")
+        .rect
+        .center();
+    click_panel(&ctx, width, height, phase, &mut state, &mut panel, false);
+
     let equations = find(
         &nodes(&panel_frame(
             &ctx,
@@ -298,6 +500,26 @@ fn ode_initial_conditions_are_bounded_and_distinct() {
     let mut panel = OdePanelState::default();
     let width = 1200.0;
     let height = 2400.0;
+
+    let out = panel_frame(
+        &ctx,
+        width,
+        height,
+        Vec::new(),
+        &mut state,
+        &mut panel,
+        false,
+    );
+    let painted = nodes(&out);
+    assert!(
+        !has(&painted, "Add initial condition"),
+        "initial conditions start collapsed"
+    );
+    let header = find(&painted, "Initial conditions")
+        .expect("Initial conditions header")
+        .rect
+        .center();
+    click_panel(&ctx, width, height, header, &mut state, &mut panel, false);
 
     for _ in 0..7 {
         let out = panel_frame(
@@ -455,17 +677,55 @@ fn ode_compact_and_wide_panels_reflow() {
         for label in [
             "ODE",
             "Equations",
-            "Initial conditions",
             "Total time",
+            "Initial conditions",
+            "Trajectory",
             "Phase portrait",
             "Time series",
             "Step",
             "Fit",
-            "Reset ODE section",
-            "Advanced",
+            "Frozen line vs trajectory",
+            "Solver details & reset",
         ] {
             assert!(has(&painted, label), "{width} pt is missing {label}");
         }
+        let total = find(&painted, "Total time").expect("Total time").rect;
+        let trajectory = find(&painted, "Trajectory").expect("Trajectory").rect;
+        assert!(
+            total.bottom() <= trajectory.top(),
+            "{width} pt: Total time must sit above Trajectory"
+        );
+        let phase = find(&painted, "Phase portrait")
+            .expect("Phase portrait")
+            .rect;
+        let step = find(&painted, "Step").expect("Step").rect;
+        let fit = find(&painted, "Fit").expect("Fit").rect;
+        assert!(
+            step.top() > phase.top(),
+            "{width} pt: Step must sit with the chart"
+        );
+        assert!(
+            fit.top() > phase.top(),
+            "{width} pt: Fit must sit with the chart"
+        );
+        assert!(
+            step.top() <= fit.bottom() && fit.top() <= step.bottom(),
+            "{width} pt: Step and Fit share a row"
+        );
+
+        for label in [
+            "Add initial condition",
+            "Use v = (1, t) reference",
+            "Use v = (1, 0) reference",
+            "Pick seed in viewport",
+            "Reset ODE section",
+        ] {
+            assert!(
+                !has(&painted, label),
+                "{width} pt: {label} must stay behind its disclosure"
+            );
+        }
+
         for node in &painted {
             assert!(
                 node.rect.max.x <= panel_width + 1.0 && node.rect.min.x >= -1.0,
@@ -478,6 +738,42 @@ fn ode_compact_and_wide_panels_reflow() {
                 "{width} pt: `{}` is wider than the panel: {:?}",
                 node.label,
                 node.rect
+            );
+        }
+
+        for (header, revealed) in [
+            ("Initial conditions", "Add initial condition"),
+            ("Frozen line vs trajectory", "Use v = (1, t) reference"),
+            ("Solver details & reset", "Reset ODE section"),
+        ] {
+            let pos = find(
+                &nodes(&panel_frame(
+                    &ctx,
+                    width,
+                    1400.0,
+                    Vec::new(),
+                    &mut state,
+                    &mut panel,
+                    compact,
+                )),
+                header,
+            )
+            .unwrap_or_else(|| panic!("{width} pt: {header} header"))
+            .rect
+            .center();
+            click_panel(&ctx, width, 1400.0, pos, &mut state, &mut panel, compact);
+            let painted = nodes(&panel_frame(
+                &ctx,
+                width,
+                1400.0,
+                Vec::new(),
+                &mut state,
+                &mut panel,
+                compact,
+            ));
+            assert!(
+                has(&painted, revealed),
+                "{width} pt: opening {header} reveals {revealed}"
             );
         }
     }
@@ -668,6 +964,298 @@ fn open_ode_reaches_the_wide_rail_or_compact_sheet() {
         SheetState::Ode,
         "the compact button opens the ODE sheet"
     );
+}
+
+#[test]
+fn ode_comparison_disclosure_preserves_state() {
+    let ctx = context();
+    let mut state = State::new(true);
+    state.set_field_mode(FieldMode::Ode);
+    let mut panel = OdePanelState::default();
+    let width = 1200.0;
+    let height = 1600.0;
+
+    let painted = nodes(&panel_frame(
+        &ctx,
+        width,
+        height,
+        Vec::new(),
+        &mut state,
+        &mut panel,
+        false,
+    ));
+    for label in [
+        "Use v = (1, t) reference",
+        "Use v = (1, 0) reference",
+        "Pick seed in viewport",
+        "Restore previous formula",
+    ] {
+        assert!(!has(&painted, label), "the closed comparison hides {label}");
+    }
+    let toggle = checkbox(&painted, "Show frozen line vs trajectory")
+        .expect("comparison toggle is always reachable")
+        .rect
+        .center();
+    click_panel(&ctx, width, height, toggle, &mut state, &mut panel, false);
+    assert!(panel.compare.enabled, "the real toggle enables compare");
+
+    let painted = nodes(&panel_frame(
+        &ctx,
+        width,
+        height,
+        Vec::new(),
+        &mut state,
+        &mut panel,
+        false,
+    ));
+    assert!(
+        has(&painted, "Use v = (1, t) reference"),
+        "enabling exposes the reference actions"
+    );
+
+    assert!(
+        panel.use_time_dependent_reference(&mut state),
+        "the reference applies"
+    );
+    let painted = nodes(&panel_frame(
+        &ctx,
+        width,
+        height,
+        Vec::new(),
+        &mut state,
+        &mut panel,
+        false,
+    ));
+    assert!(
+        has(&painted, "Restore previous formula"),
+        "an applied reference exposes Restore"
+    );
+
+    let pick = find(&painted, "Pick seed in viewport")
+        .expect("Pick seed action")
+        .rect
+        .center();
+    click_panel(&ctx, width, height, pick, &mut state, &mut panel, false);
+    assert!(panel.compare.arm_seed, "the real pick action arms the seed");
+
+    let enabled_before = panel.compare.enabled;
+    let armed_before = panel.compare.arm_seed;
+    let header = find(
+        &nodes(&panel_frame(
+            &ctx,
+            width,
+            height,
+            Vec::new(),
+            &mut state,
+            &mut panel,
+            false,
+        )),
+        "Frozen line vs trajectory",
+    )
+    .expect("comparison header")
+    .rect
+    .center();
+    click_panel(&ctx, width, height, header, &mut state, &mut panel, false);
+
+    let painted = nodes(&panel_frame(
+        &ctx,
+        width,
+        height,
+        Vec::new(),
+        &mut state,
+        &mut panel,
+        false,
+    ));
+    assert_eq!(
+        panel.compare.enabled, enabled_before,
+        "closing does not disable the comparison"
+    );
+    assert_eq!(
+        panel.compare.arm_seed, armed_before,
+        "closing does not rearm or cancel the seed pick"
+    );
+    assert!(
+        !has(&painted, "Use v = (1, t) reference"),
+        "closing hides the reference actions"
+    );
+    assert!(
+        has(&painted, "Frozen-line comparison active"),
+        "the closed disclosure shows its active indicator"
+    );
+
+    let header = find(&painted, "Frozen line vs trajectory")
+        .expect("comparison header after closing")
+        .rect
+        .center();
+    click_panel(&ctx, width, height, header, &mut state, &mut panel, false);
+    let painted = nodes(&panel_frame(
+        &ctx,
+        width,
+        height,
+        Vec::new(),
+        &mut state,
+        &mut panel,
+        false,
+    ));
+    assert_eq!(panel.compare.enabled, enabled_before);
+    assert_eq!(panel.compare.arm_seed, armed_before);
+    assert!(
+        has(&painted, "Restore previous formula"),
+        "reopening still exposes Restore"
+    );
+    assert!(has(&painted, "Use v = (1, 0) reference"));
+}
+
+fn marker_y(app: &vector_field_explorer::VfApp) -> f64 {
+    app.state
+        .ode_solution
+        .as_ref()
+        .expect("solved scene")
+        .markers_at(app.state.time as f64)[0][1]
+}
+
+fn step_from_zero(
+    ctx: &egui::Context,
+    app: &mut vector_field_explorer::VfApp,
+    width: f32,
+    height: f32,
+) {
+    app.clock.seek(0.0);
+    app.state.set_time(0.0);
+    click_app_label(ctx, app, width, height, "Step");
+}
+
+fn run_ode_model_edit_case(width: f32, compact: bool) {
+    let ctx = context();
+    let mut app = vector_field_explorer::VfApp::new();
+    app.layout.help_visible = false;
+
+    let scene = OdeScene {
+        equations: ["-y".into(), "x".into(), "0".into()],
+        ..OdeScene::default()
+    };
+    app.state
+        .set_ode_scene(scene)
+        .expect("starter scene solves");
+    app.state.set_field_mode(FieldMode::Ode);
+
+    let _ = app_idle(&ctx, &mut app, width, 1500.0);
+    click_app_label(&ctx, &mut app, width, 1500.0, "Open ODE");
+    if compact {
+        app.sheet_expanded = SheetSize::Expanded;
+        assert_eq!(app.sheet, SheetState::Ode);
+    } else {
+        assert!(app.layout.ode_expanded, "the wide rail opens");
+    }
+    let out = app_idle(&ctx, &mut app, width, 1500.0);
+    assert!(
+        app.state.ode_solution.is_some(),
+        "the starter scene is solved"
+    );
+    assert!(
+        !find(&nodes(&out), "Step").expect("Step control").disabled,
+        "Step is available with a solution"
+    );
+
+    step_from_zero(&ctx, &mut app, width, 1500.0);
+    assert!(
+        marker_y(&app) > 0.0,
+        "{width} pt: dx/dt = -y starts toward positive y: {}",
+        marker_y(&app)
+    );
+    assert!(
+        (app.state.time as f64 - ODE_STEP).abs() < 1e-5,
+        "{width} pt: one Step advances the shared clock"
+    );
+    let out = app_idle(&ctx, &mut app, width, 1500.0);
+    assert!(
+        has(
+            &nodes(&out),
+            &format!("Shared clock t = {:.2} s", app.state.time)
+        ),
+        "the trajectory readout follows the shared clock"
+    );
+
+    replace_editor_text(&ctx, &mut app, width, 1500.0, "-y", "y");
+    assert_eq!(app.state.ode.equations[0], "y", "the dx editor commits");
+    replace_editor_text(&ctx, &mut app, width, 1500.0, "x", "-x");
+    assert_eq!(
+        app.state.ode.equations,
+        ["y".to_owned(), "-x".to_owned(), "0".to_owned()],
+        "the edited model is committed"
+    );
+    let _ = app_idle(&ctx, &mut app, width, 1500.0);
+
+    step_from_zero(&ctx, &mut app, width, 1500.0);
+    assert!(
+        marker_y(&app) < 0.0,
+        "{width} pt: dx/dt = y reverses the motion: {}",
+        marker_y(&app)
+    );
+    assert!(
+        (app.state.time as f64 - ODE_STEP).abs() < 1e-5,
+        "{width} pt: Step still advances the same shared clock"
+    );
+
+    click_app_label(&ctx, &mut app, width, 1500.0, "Trajectory");
+    let original = ["-y".to_owned(), "x".to_owned(), "0".to_owned()];
+    let mut undos = 0;
+    while app.state.ode.equations != original && undos < 4 {
+        assert!(app.undo_document(&ctx), "{width} pt: the edit is undoable");
+        let _ = app_idle(&ctx, &mut app, width, 1500.0);
+        undos += 1;
+    }
+    assert_eq!(
+        app.state.ode.equations, original,
+        "{width} pt: undo restores the original equations"
+    );
+    assert_eq!(
+        app.ode.draft.equations, original,
+        "{width} pt: undo rebinds the panel draft"
+    );
+    let out = app_idle(&ctx, &mut app, width, 1500.0);
+    let painted = nodes(&out);
+    assert!(
+        text_input(&painted, "-y").is_some(),
+        "{width} pt: the original dx text returns"
+    );
+    assert!(
+        text_input(&painted, "x").is_some(),
+        "{width} pt: the original dy text returns"
+    );
+
+    step_from_zero(&ctx, &mut app, width, 1500.0);
+    assert!(
+        marker_y(&app) > 0.0,
+        "{width} pt: undoing restores positive motion: {}",
+        marker_y(&app)
+    );
+
+    replace_editor_text(&ctx, &mut app, width, 1500.0, "-y", "y+");
+    let out = app_idle(&ctx, &mut app, width, 1500.0);
+    let painted = nodes(&out);
+    assert_eq!(
+        app.state.ode.equations, original,
+        "{width} pt: an invalid equation keeps the committed model"
+    );
+    assert!(
+        has_containing(&painted, "equation"),
+        "{width} pt: the validation error is visible: {:?}",
+        painted.iter().map(|node| &node.label).collect::<Vec<_>>()
+    );
+    assert!(
+        has(
+            &painted,
+            "ODE solution unavailable; fix the scene to draw a chart."
+        ),
+        "{width} pt: the chart honestly reports the rejected draft"
+    );
+}
+
+#[test]
+fn ode_model_edit_reverses_motion_and_undo_restores_it() {
+    run_ode_model_edit_case(1200.0, false);
+    run_ode_model_edit_case(390.0, true);
 }
 
 #[test]

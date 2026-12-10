@@ -47,6 +47,12 @@ pub struct OdePanelState {
     /// Session-only frozen-line comparison. Never serialized.
     pub compare: OdeCompareState,
     variables_all_off: bool,
+    /// UI-only disclosures. They never touch the document, history or solver.
+    initial_conditions_open: bool,
+    comparison_open: bool,
+    /// The comparison enabled value seen at the last paint, so a comparison
+    /// enabled before its first frame opens once and a user-close sticks.
+    comparison_enabled_seen: Option<bool>,
 }
 
 impl OdePanelState {
@@ -219,60 +225,22 @@ pub fn show(
         }
     }
 
-    ui.label(egui::RichText::new("Initial conditions").strong());
-    let mut remove_seed = None;
-    let mut seed_released = false;
-    for index in 0..panel.draft.seeds.len() {
-        ui.horizontal_wrapped(|ui| {
-            ui.label(format!("{}.", index + 1));
-            for (axis, label) in ["x", "y", "z"].into_iter().enumerate() {
-                ui.label(label);
-                let response = ui.add(
-                    egui::DragValue::new(&mut panel.draft.seeds[index].position[axis])
-                        .speed(0.1)
-                        .range(-1_000_000.0..=1_000_000.0),
-                );
-                if response.drag_stopped() || (response.changed() && !response.dragged()) {
-                    seed_released = true;
-                }
-            }
-            if ui
-                .add_enabled(panel.draft.seeds.len() > 1, egui::Button::new("Remove"))
-                .on_disabled_hover_text("At least one initial condition is required")
-                .clicked()
-            {
-                remove_seed = Some(index);
-            }
-        });
-    }
-    if let Some(index) = remove_seed {
-        panel.draft.seeds.remove(index);
-        commit = true;
-    } else if seed_released {
-        commit = true;
-    }
-    ui.horizontal_wrapped(|ui| {
-        let can_add = panel.draft.seeds.len() < ODE_MAX_SEEDS;
-        if ui
-            .add_enabled(can_add, egui::Button::new("Add initial condition"))
-            .on_disabled_hover_text("At most eight initial conditions are supported")
-            .clicked()
-        {
-            let index = panel.draft.seeds.len();
-            panel.draft.seeds.push(OdeSeed {
-                position: [0.5 + 0.25 * index as f64, -0.25, 0.0],
-            });
-            commit = true;
+    if panel.draft.source == crate::ode::OdeSource::CurrentField {
+        let dimension = state.field.dimension.max(ODE_MIN_DIMENSION);
+        ui.label(egui::RichText::new("Current field").strong());
+        ui.add(egui::Label::new(format!("Formula: {}", state.formula)).wrap());
+        ui.add(egui::Label::new(format!("Dimension: {dimension}D")).wrap());
+        ui.add(
+            egui::Label::new(format!(
+                "Domain: {}",
+                crate::ui::sidebar::domain_summary(&state.domain, dimension >= 3)
+            ))
+            .wrap(),
+        );
+        if !state.parse_error.is_empty() {
+            ui.colored_label(ui.visuals().error_fg_color, &state.parse_error);
         }
-        if ui
-            .button("Reset initial conditions")
-            .on_hover_text("Restore the default seed")
-            .clicked()
-        {
-            panel.draft.seeds = OdeScene::default().seeds;
-            commit = true;
-        }
-    });
+    }
 
     ui.horizontal(|ui| {
         ui.label("Total time");
@@ -284,12 +252,134 @@ pub fn show(
         if response.drag_stopped() || (response.changed() && !response.dragged()) {
             commit = true;
         }
-    });
+    })
+    .response
+    .on_hover_text("Normalized teaching time; not a physical duration");
 
+    let seed_summary = if panel.draft.seeds.len() == 1 {
+        let [x, y, z] = panel.draft.seeds[0].position;
+        format!("Start: ({x:.2}, {y:.2}, {z:.2})")
+    } else {
+        format!("{} initial conditions", panel.draft.seeds.len())
+    };
+    ui.label(egui::RichText::new(seed_summary).weak());
+    let response = egui::CollapsingHeader::new("Initial conditions")
+        .id_salt("ode_initial_conditions")
+        .open(Some(panel.initial_conditions_open))
+        .show(ui, |ui| {
+            if show_initial_conditions(ui, &mut panel.draft) {
+                commit = true;
+            }
+        });
+    if response.header_response.clicked() {
+        panel.initial_conditions_open = !panel.initial_conditions_open;
+    }
+
+    ui.separator();
+    if let Some(next) = show_trajectory(ui, panel, state) {
+        action = Some(next);
+    }
+
+    ui.separator();
     if let Some(next) = show_compare(ui, panel, state) {
         action = Some(next);
     }
 
+    ui.separator();
+    let mut advanced = panel.advanced;
+    let response = egui::CollapsingHeader::new("Solver details & reset")
+        .id_salt("ode_solver_details")
+        .open(Some(advanced))
+        .show(ui, |ui| {
+            show_advanced(ui, panel, state);
+            ui.separator();
+            if ui
+                .button("Reset ODE section")
+                .on_hover_text("Restore the default ODE scene and camera")
+                .clicked()
+            {
+                action = Some(OdePanelAction::Reset);
+            }
+        });
+    if response.header_response.clicked() {
+        advanced = !advanced;
+    }
+    panel.advanced = advanced;
+
+    if commit {
+        panel.commit(state);
+    }
+    action
+}
+
+fn show_initial_conditions(ui: &mut egui::Ui, draft: &mut OdeScene) -> bool {
+    let mut commit = false;
+    let mut remove_seed = None;
+    let mut seed_released = false;
+    for index in 0..draft.seeds.len() {
+        ui.horizontal_wrapped(|ui| {
+            ui.label(format!("{}.", index + 1));
+            for (axis, label) in ["x", "y", "z"].into_iter().enumerate() {
+                ui.label(label);
+                let response = ui.add(
+                    egui::DragValue::new(&mut draft.seeds[index].position[axis])
+                        .speed(0.1)
+                        .range(-1_000_000.0..=1_000_000.0),
+                );
+                if response.drag_stopped() || (response.changed() && !response.dragged()) {
+                    seed_released = true;
+                }
+            }
+            if ui
+                .add_enabled(draft.seeds.len() > 1, egui::Button::new("Remove"))
+                .on_disabled_hover_text("At least one initial condition is required")
+                .clicked()
+            {
+                remove_seed = Some(index);
+            }
+        });
+    }
+    if let Some(index) = remove_seed {
+        draft.seeds.remove(index);
+        commit = true;
+    } else if seed_released {
+        commit = true;
+    }
+    ui.horizontal_wrapped(|ui| {
+        let can_add = draft.seeds.len() < ODE_MAX_SEEDS;
+        if ui
+            .add_enabled(can_add, egui::Button::new("Add initial condition"))
+            .on_disabled_hover_text("At most eight initial conditions are supported")
+            .clicked()
+        {
+            let index = draft.seeds.len();
+            draft.seeds.push(OdeSeed {
+                position: [0.5 + 0.25 * index as f64, -0.25, 0.0],
+            });
+            commit = true;
+        }
+        if ui
+            .button("Reset initial conditions")
+            .on_hover_text("Restore the default seed")
+            .clicked()
+        {
+            draft.seeds = OdeScene::default().seeds;
+            commit = true;
+        }
+    });
+    commit
+}
+
+/// The visible trajectory group: chart kind, time-series variables, the chart
+/// or its honest unavailable state, the shared-clock readout and the two
+/// playback actions.
+fn show_trajectory(
+    ui: &mut egui::Ui,
+    panel: &mut OdePanelState,
+    state: &mut State,
+) -> Option<OdePanelAction> {
+    let mut action = None;
+    ui.label(egui::RichText::new("Trajectory").strong());
     ui.horizontal_wrapped(|ui| {
         for (chart, label) in [
             (OdeChart::Phase, "Phase portrait"),
@@ -341,6 +431,13 @@ pub fn show(
         }
     }
 
+    ui.add(
+        egui::Label::new(format!("Shared clock t = {:.2} s", state.time))
+            .wrap()
+            .sense(egui::Sense::hover()),
+    )
+    .on_hover_text("The marker sits at this shared playback time");
+
     ui.horizontal_wrapped(|ui| {
         let step_enabled = state.ode_solution.is_some();
         if ui
@@ -358,54 +455,68 @@ pub fn show(
         {
             action = Some(OdePanelAction::Fit);
         }
-        if ui
-            .button("Reset ODE section")
-            .on_hover_text("Restore the default ODE scene and camera")
-            .clicked()
-        {
-            action = Some(OdePanelAction::Reset);
-        }
     });
-
-    let mut advanced = panel.advanced;
-    let response = egui::CollapsingHeader::new("Advanced")
-        .open(Some(advanced))
-        .show(ui, |ui| show_advanced(ui, panel, state));
-    if response.header_response.clicked() {
-        advanced = !advanced;
-    }
-    panel.advanced = advanced;
-
-    if commit {
-        panel.commit(state);
-    }
     action
 }
 
-/// The session-only frozen-line comparison section: enable, seed readout and
-/// armed pick, reference actions, legend and the velocity-field caveat.
+/// The session-only frozen-line comparison: an always-reachable toggle, a
+/// default-closed body, and an active indicator while the body is closed.
 fn show_compare(
     ui: &mut egui::Ui,
     panel: &mut OdePanelState,
     state: &State,
 ) -> Option<OdePanelAction> {
     let mut action = None;
-    let compare = &mut panel.compare;
-    ui.separator();
-    ui.label(egui::RichText::new("Frozen line vs trajectory").strong());
-    let mut enabled = compare.enabled;
+    let mut enabled = panel.compare.enabled;
     if ui
         .checkbox(&mut enabled, "Show frozen line vs trajectory")
         .on_hover_text("Trace the frozen field line of v(x, 0) beside the ODE trajectory")
         .changed()
     {
-        compare.enabled = enabled;
-        if !enabled {
-            compare.arm_seed = false;
-            compare.frozen = None;
+        panel.compare.enabled = enabled;
+        if enabled {
+            panel.comparison_open = true;
+        } else {
+            panel.compare.arm_seed = false;
+            panel.compare.frozen = None;
         }
         action = Some(OdePanelAction::CompareVisibilityChanged { enabled });
     }
+    // A comparison enabled before its first paint (restore or a direct test
+    // setup) opens once; an explicit user close is never overridden.
+    if panel.compare.enabled && panel.comparison_enabled_seen != Some(true) {
+        panel.comparison_open = true;
+    }
+    panel.comparison_enabled_seen = Some(panel.compare.enabled);
+
+    if panel.compare.enabled {
+        ui.colored_label(ui.visuals().warn_fg_color, "Frozen-line comparison active");
+    }
+
+    let response = egui::CollapsingHeader::new("Frozen line vs trajectory")
+        .id_salt("ode_compare_section")
+        .open(Some(panel.comparison_open))
+        .show(ui, |ui| {
+            if let Some(next) = show_compare_body(ui, panel, state) {
+                action = Some(next);
+            }
+        });
+    if response.header_response.clicked() {
+        panel.comparison_open = !panel.comparison_open;
+    }
+    action
+}
+
+/// The comparison body: seed readout and armed pick, reference actions, legend
+/// and the velocity-field caveat. The enable toggle lives outside the
+/// disclosure so it stays reachable while the body is closed.
+fn show_compare_body(
+    ui: &mut egui::Ui,
+    panel: &mut OdePanelState,
+    state: &State,
+) -> Option<OdePanelAction> {
+    let mut action = None;
+    let compare = &mut panel.compare;
     if compare.enabled && state.ode.source != crate::ode::OdeSource::CurrentField {
         ui.colored_label(
             ui.visuals().warn_fg_color,
