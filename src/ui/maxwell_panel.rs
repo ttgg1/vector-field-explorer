@@ -88,6 +88,9 @@ pub struct MaxwellPanelState {
     pub draft: MaxwellScene,
     pub error: Option<String>,
     pub advanced: bool,
+    /// The model editor's disclosure state. It starts closed so the field
+    /// status and experiment lead the panel.
+    edit_open: bool,
     /// The plane-wave draft. It commits through [`State::set_maxwell_wave`];
     /// `None` disables the wave and restores the normal case sampling.
     pub wave: Option<WaveSpec>,
@@ -226,37 +229,16 @@ pub fn show(
 
     ui.heading("Maxwell");
 
-    // A rejected draft error stays actionable until the next successful commit
-    // or Reset; it is never replaced by a warning from another scene.
-    if let Some(error) = panel.error.as_ref() {
-        ui.colored_label(ui.visuals().error_fg_color, error);
-    }
+    // Lead with the committed field, never the form draft: a rejected edit must
+    // not relabel what is on screen.
+    show_committed_field_status(ui, panel, state);
 
-    ui.label("Case");
-    ui.horizontal_wrapped(|ui| {
-        for case in MaxwellCase::ALL {
-            if ui
-                .selectable_label(panel.draft.case == case, case_label(case))
-                .clicked()
-                && panel.draft.case != case
-            {
-                panel.draft.case = case;
-                commit_now = true;
-            }
-        }
-    });
-
-    let family = maxwell_family(panel.draft.case);
-    ui.label(format!("Family: {} (display)", family_label(family)));
-
-    crate::ui::object_style_control::show(ui, state);
-    if state.object_style() == crate::object_scene::ObjectStyle::Solid
-        && let Some(note) =
-            crate::object_scene::maxwell_style_note(&panel.draft, state.plane_frame().as_ref())
-    {
-        ui.label(note);
-    }
-
+    ui.add_space(4.0);
+    ui.strong("Check the field");
+    ui.label(
+        "The guided investigation and Free explore load the shipped Hollow sphere case; \
+         they do not measure a different active field.",
+    );
     let gauss_family = match maxwell_family(state.maxwell.case) {
         MaxwellFamily::Electric => FieldFamily::Electric,
         MaxwellFamily::Magnetic => FieldFamily::Magnetic,
@@ -269,107 +251,6 @@ pub fn show(
         f64::from(state.time),
     );
 
-    ui.label("Geometry");
-    match panel.draft.case {
-        MaxwellCase::ParallelPlates => {
-            let (_, release) = drag_edit(ui, &mut panel.draft.separation, "Separation", 0.0, 0.05);
-            commit_now |= release;
-        }
-        MaxwellCase::CoaxialElectric | MaxwellCase::CoaxialMagnetic => {
-            let (_, release) = drag_edit(ui, &mut panel.draft.radius, "Inner radius", 0.0, 0.05);
-            commit_now |= release;
-            let (_, release) =
-                drag_edit(ui, &mut panel.draft.outer_radius, "Outer radius", 0.0, 0.05);
-            commit_now |= release;
-        }
-        MaxwellCase::HollowSphere
-        | MaxwellCase::InfiniteWire
-        | MaxwellCase::Solenoid
-        | MaxwellCase::ImageSphere => {
-            let (_, release) = drag_edit(ui, &mut panel.draft.radius, "Radius", 0.0, 0.05);
-            commit_now |= release;
-        }
-        MaxwellCase::ImagePlane => {
-            let (_, release) = drag_edit(
-                ui,
-                &mut panel.draft.charge,
-                "Charge q (display)",
-                f64::NEG_INFINITY,
-                0.05,
-            );
-            commit_now |= release;
-            let (_, release) = drag_edit(
-                ui,
-                &mut panel.draft.charge_height,
-                "Charge height",
-                0.0,
-                0.05,
-            );
-            commit_now |= release;
-        }
-        MaxwellCase::Conductor2D => {
-            ui.horizontal_wrapped(|ui| {
-                ui.label("Outline");
-                let circle = matches!(panel.draft.outline, ConductorOutline::Circle { .. });
-                if ui.selectable_label(circle, "Circle").clicked() && !circle {
-                    panel.draft.outline = ConductorOutline::Circle { radius: 1.0 };
-                    commit_now = true;
-                }
-                if ui.selectable_label(!circle, "Square").clicked() && circle {
-                    panel.draft.outline = ConductorOutline::Square { half_extent: 1.0 };
-                    commit_now = true;
-                }
-            });
-            match &mut panel.draft.outline {
-                ConductorOutline::Circle { radius } => {
-                    let (_, release) = drag_edit(ui, radius, "Radius", 0.0, 0.05);
-                    commit_now |= release;
-                }
-                ConductorOutline::Square { half_extent } => {
-                    let (_, release) = drag_edit(ui, half_extent, "Half-extent", 0.0, 0.05);
-                    commit_now |= release;
-                }
-            }
-            commit_now |= elements_edit(ui, &mut panel.draft.elements);
-            let (_, release) = drag_edit(
-                ui,
-                &mut panel.draft.applied[0],
-                "Applied x",
-                f64::NEG_INFINITY,
-                0.05,
-            );
-            commit_now |= release;
-            let (_, release) = drag_edit(
-                ui,
-                &mut panel.draft.applied[1],
-                "Applied y",
-                f64::NEG_INFINITY,
-                0.05,
-            );
-            commit_now |= release;
-        }
-    }
-
-    ui.label("Display amplitudes (normalized teaching values, not SI)");
-    let (_, release) = drag_edit(
-        ui,
-        &mut panel.draft.e0,
-        "E0 (display)",
-        f64::NEG_INFINITY,
-        0.05,
-    );
-    commit_now |= release;
-    let (_, release) = drag_edit(
-        ui,
-        &mut panel.draft.b0,
-        "B0 (display)",
-        f64::NEG_INFINITY,
-        0.05,
-    );
-    commit_now |= release;
-
-    show_wave_section(ui, panel, state, &mut wave_commit_now);
-
     // Collapsed by default: the teaching/residual section is one bounded press
     // away and never samples the field on its own. It reads the committed
     // scene, not the draft, so a rejected edit cannot relabel the report.
@@ -378,59 +259,76 @@ pub fn show(
     let bem = state.maxwell_bem_solution();
     let mut measurement = None;
     egui::CollapsingHeader::new("Maxwell equations")
+        .id_salt("maxwell_equations")
         .default_open(false)
         .show(ui, |ui| {
             measurement =
                 learning.show_with_wave(ui, committed, state.maxwell_wave().as_ref(), bem);
         });
 
-    ui.label("View: Field");
-
-    ui.horizontal_wrapped(|ui| {
-        if ui
-            .button("Fit")
-            .on_hover_text("Frame the durable domain or the selected plane (F)")
-            .clicked()
-        {
-            action = Some(MaxwellPanelAction::Fit);
-        }
-        if ui
-            .button("Reset Maxwell section")
-            .on_hover_text("Restore the default Maxwell scene")
-            .clicked()
-        {
-            panel.draft = MaxwellScene::default();
-            panel.error = None;
-            panel.wave = None;
-            panel.last_wave = None;
-            panel.wave_error = None;
-            panel.gauss.reset();
-            action = Some(MaxwellPanelAction::Reset);
-        }
+    // The model editor starts closed so the experiment and status lead.
+    let mut edit_open = panel.edit_open;
+    let response = egui::CollapsingHeader::new(format!(
+        "Edit field model · {}",
+        case_label(state.maxwell.case)
+    ))
+    .id_salt("maxwell_edit_field_model")
+    .open(Some(edit_open))
+    .show(ui, |ui| {
+        show_editor(ui, panel, &mut commit_now, &mut action);
     });
+    if response.header_response.clicked() {
+        edit_open = !edit_open;
+    }
+    panel.edit_open = edit_open;
 
-    if state.mode_3d && panel.draft.case == MaxwellCase::Conductor2D {
+    show_wave_section(ui, panel, state, &mut wave_commit_now);
+
+    // The Conductor2D recovery action stays outside the model editor so it is
+    // reachable while the editor is closed.
+    if state.maxwell.case == MaxwellCase::Conductor2D {
         ui.label(MAXWELL_CONDUCTOR_NOTE);
-        if ui
-            .button("Switch to 2D")
-            .on_hover_text("Move to the 2D plane where the conductor cross-section is defined")
-            .clicked()
+        if state.mode_3d
+            && ui
+                .button("Switch to 2D")
+                .on_hover_text("Move to the 2D plane where the conductor cross-section is defined")
+                .clicked()
         {
             state.set_mode(false);
             state.refresh_maxwell_sampling();
             action = Some(MaxwellPanelAction::SwitchTo2d);
         }
-    } else if panel.draft.case == MaxwellCase::Conductor2D {
-        ui.label(MAXWELL_CONDUCTOR_NOTE);
     }
 
+    crate::ui::object_style_control::show(ui, state);
+    if state.object_style() == crate::object_scene::ObjectStyle::Solid
+        && let Some(note) =
+            crate::object_scene::maxwell_style_note(&state.maxwell, state.plane_frame().as_ref())
+    {
+        ui.label(note);
+    }
     ui.label(MAXWELL_ONLY_NOTE);
 
     let mut advanced = panel.advanced;
-    let response = egui::CollapsingHeader::new("Advanced")
+    let response = egui::CollapsingHeader::new("Assumptions, accuracy & reset")
+        .id_salt("maxwell_assumptions")
         .open(Some(advanced))
         .show(ui, |ui| {
             show_advanced(ui, panel, state, &mut commit_now);
+            ui.separator();
+            if ui
+                .button("Reset Maxwell section")
+                .on_hover_text("Restore the default Maxwell scene")
+                .clicked()
+            {
+                panel.draft = MaxwellScene::default();
+                panel.error = None;
+                panel.wave = None;
+                panel.last_wave = None;
+                panel.wave_error = None;
+                panel.gauss.reset();
+                action = Some(MaxwellPanelAction::Reset);
+            }
         });
     if response.header_response.clicked() {
         advanced = !advanced;
@@ -470,6 +368,265 @@ pub fn show(
     action
 }
 
+/// The committed field status: which field supplies the arrows, whether it is
+/// available, and any rejected draft error. Every value comes from `State`, so
+/// a rejected draft can never become the displayed identity.
+fn show_committed_field_status(ui: &mut egui::Ui, panel: &MaxwellPanelState, state: &State) {
+    let case = state.maxwell.case;
+    let family = maxwell_family(case);
+    if let Some(wave) = state.maxwell_wave_sampling.as_ref() {
+        let arrows = wave.electric.len() + wave.magnetic.len();
+        if arrows > 0 {
+            ui.strong(format!(
+                "Field status: Plane wave · committed {} outline",
+                case_label(case)
+            ));
+            ui.label("The plane wave draws the arrows; the committed case outline remains drawn.");
+        } else {
+            ui.strong(format!(
+                "Field status: Plane wave · committed {} outline · no arrows",
+                case_label(case)
+            ));
+            ui.colored_label(
+                ui.visuals().warn_fg_color,
+                "The committed plane wave draws no arrows for the current plane, clock or amplitude; the case outline remains drawn.",
+            );
+        }
+    } else if state.maxwell_wave().is_some() {
+        ui.strong(format!(
+            "Field status: Plane wave · committed {} outline",
+            case_label(case)
+        ));
+        ui.label("The plane wave is committed; its arrows are not sampled yet.");
+    } else {
+        let sampling = state.maxwell_sampling.as_ref();
+        match sampling.map(|sampling| sampling.accuracy) {
+            Some(MaxwellStop::Unavailable) => {
+                ui.strong(format!(
+                    "Field status: {} · {} display · unavailable",
+                    case_label(case),
+                    family_label(family)
+                ));
+                ui.colored_label(
+                    ui.visuals().warn_fg_color,
+                    "The committed field is unavailable, so no arrows are drawn.",
+                );
+            }
+            Some(MaxwellStop::AccuracyNotMet) => {
+                ui.strong(format!(
+                    "Field status: {} · {} display · accuracy not met",
+                    case_label(case),
+                    family_label(family)
+                ));
+                ui.colored_label(
+                    ui.visuals().warn_fg_color,
+                    "The committed field is finite but labelled accuracy not met.",
+                );
+            }
+            Some(MaxwellStop::TargetMet) => {
+                ui.strong(format!(
+                    "Field status: {} · {} display · target met",
+                    case_label(case),
+                    family_label(family)
+                ));
+            }
+            None => {
+                ui.strong(format!(
+                    "Field status: {} · {} display · not sampled yet",
+                    case_label(case),
+                    family_label(family)
+                ));
+            }
+        }
+        // Availability/accuracy warnings belong beside the status; ordinary
+        // sampling notes for a target-met field stay in Assumptions so the
+        // first sampled frame cannot move the experiment actions under the
+        // student's pointer.
+        if let Some(sampling) = sampling
+            && sampling.accuracy != MaxwellStop::TargetMet
+            && let Some(warning) = sampling.warning.as_ref()
+        {
+            ui.colored_label(ui.visuals().warn_fg_color, warning);
+        }
+    }
+
+    // Rejected draft errors stay visible even when their editors are closed.
+    if let Some(error) = panel.error.as_ref() {
+        ui.colored_label(ui.visuals().error_fg_color, error);
+    }
+    if let Some(error) = panel.wave_error.as_ref() {
+        ui.colored_label(ui.visuals().error_fg_color, error);
+    }
+}
+
+/// The model editor body: case choice, family, applicable geometry, display
+/// amplitudes and Fit. It edits the draft; the caller commits on release.
+fn show_editor(
+    ui: &mut egui::Ui,
+    panel: &mut MaxwellPanelState,
+    commit_now: &mut bool,
+    action: &mut Option<MaxwellPanelAction>,
+) {
+    if let Some(error) = panel.error.as_ref() {
+        ui.colored_label(ui.visuals().error_fg_color, error);
+    }
+
+    ui.label("Case");
+    ui.horizontal_wrapped(|ui| {
+        for case in MaxwellCase::ALL {
+            if ui
+                .selectable_label(panel.draft.case == case, case_label(case))
+                .clicked()
+                && panel.draft.case != case
+            {
+                panel.draft.case = case;
+                *commit_now = true;
+            }
+        }
+    });
+
+    let family = maxwell_family(panel.draft.case);
+    ui.label(format!("Family: {} (display)", family_label(family)));
+
+    ui.label("Geometry");
+    match panel.draft.case {
+        MaxwellCase::ParallelPlates => {
+            let (_, release) = drag_edit(ui, &mut panel.draft.separation, "Separation", 0.0, 0.05);
+            *commit_now |= release;
+        }
+        MaxwellCase::CoaxialElectric | MaxwellCase::CoaxialMagnetic => {
+            let (_, release) = drag_edit(ui, &mut panel.draft.radius, "Inner radius", 0.0, 0.05);
+            *commit_now |= release;
+            let (_, release) =
+                drag_edit(ui, &mut panel.draft.outer_radius, "Outer radius", 0.0, 0.05);
+            *commit_now |= release;
+        }
+        MaxwellCase::HollowSphere
+        | MaxwellCase::InfiniteWire
+        | MaxwellCase::Solenoid
+        | MaxwellCase::ImageSphere => {
+            let (_, release) = drag_edit(ui, &mut panel.draft.radius, "Radius", 0.0, 0.05);
+            *commit_now |= release;
+        }
+        MaxwellCase::ImagePlane => {
+            let (_, release) = drag_edit(
+                ui,
+                &mut panel.draft.charge,
+                "Charge q (display)",
+                f64::NEG_INFINITY,
+                0.05,
+            );
+            *commit_now |= release;
+            let (_, release) = drag_edit(
+                ui,
+                &mut panel.draft.charge_height,
+                "Charge height",
+                0.0,
+                0.05,
+            );
+            *commit_now |= release;
+        }
+        MaxwellCase::Conductor2D => {
+            ui.horizontal_wrapped(|ui| {
+                ui.label("Outline");
+                let circle = matches!(panel.draft.outline, ConductorOutline::Circle { .. });
+                if ui.selectable_label(circle, "Circle").clicked() && !circle {
+                    panel.draft.outline = ConductorOutline::Circle { radius: 1.0 };
+                    *commit_now = true;
+                }
+                if ui.selectable_label(!circle, "Square").clicked() && circle {
+                    panel.draft.outline = ConductorOutline::Square { half_extent: 1.0 };
+                    *commit_now = true;
+                }
+            });
+            match &mut panel.draft.outline {
+                ConductorOutline::Circle { radius } => {
+                    let (_, release) = drag_edit(ui, radius, "Radius", 0.0, 0.05);
+                    *commit_now |= release;
+                }
+                ConductorOutline::Square { half_extent } => {
+                    let (_, release) = drag_edit(ui, half_extent, "Half-extent", 0.0, 0.05);
+                    *commit_now |= release;
+                }
+            }
+            *commit_now |= elements_edit(ui, &mut panel.draft.elements);
+            let (_, release) = drag_edit(
+                ui,
+                &mut panel.draft.applied[0],
+                "Applied x",
+                f64::NEG_INFINITY,
+                0.05,
+            );
+            *commit_now |= release;
+            let (_, release) = drag_edit(
+                ui,
+                &mut panel.draft.applied[1],
+                "Applied y",
+                f64::NEG_INFINITY,
+                0.05,
+            );
+            *commit_now |= release;
+        }
+    }
+
+    ui.label("Display amplitudes (normalized teaching values, not SI)");
+    let (_, release) = drag_edit(
+        ui,
+        &mut panel.draft.e0,
+        "E0 (display)",
+        f64::NEG_INFINITY,
+        0.05,
+    );
+    *commit_now |= release;
+    let (_, release) = drag_edit(
+        ui,
+        &mut panel.draft.b0,
+        "B0 (display)",
+        f64::NEG_INFINITY,
+        0.05,
+    );
+    *commit_now |= release;
+
+    if ui
+        .button("Fit")
+        .on_hover_text("Frame the durable domain or the selected plane (F)")
+        .clicked()
+    {
+        *action = Some(MaxwellPanelAction::Fit);
+    }
+}
+
+/// The closed-plane-wave summary. It is derived from committed state so it is
+/// visible before the disclosure opens and never claims an uncommitted draft.
+fn wave_section_title(state: &State) -> String {
+    if let Some(wave) = state.maxwell_wave_sampling.as_ref() {
+        if wave.electric.len() + wave.magnetic.len() > 0 {
+            "Plane wave · On — wave arrows drawn".to_owned()
+        } else {
+            "Plane wave · On — no arrows for the current plane/clock".to_owned()
+        }
+    } else if state.maxwell_wave().is_some() {
+        "Plane wave · On — arrows not sampled yet".to_owned()
+    } else {
+        "Plane wave · Off — the case draws the field".to_owned()
+    }
+}
+
+/// A one-line status inside the open wave disclosure.
+fn wave_status_detail(state: &State) -> &'static str {
+    if let Some(wave) = state.maxwell_wave_sampling.as_ref() {
+        if wave.electric.len() + wave.magnetic.len() > 0 {
+            "Status: the committed wave draws the arrows; the case outline remains drawn."
+        } else {
+            "Status: the committed wave draws no arrows for the current plane, clock or amplitude; the case outline remains drawn."
+        }
+    } else if state.maxwell_wave().is_some() {
+        "Status: the wave is committed but its arrows are not sampled yet."
+    } else {
+        "Status: off; the committed static case draws the field."
+    }
+}
+
 /// The collapsed plane-wave controls and the analytic equation statuses. The
 /// statuses describe the committed wave; a draft that has not committed yet
 /// never claims to be the drawn field.
@@ -486,9 +643,11 @@ fn show_wave_section(
     let error = panel.wave_error.clone();
     let mut open = panel.wave_open;
 
-    let response = egui::CollapsingHeader::new("Plane wave")
+    let response = egui::CollapsingHeader::new(wave_section_title(state))
+        .id_salt("maxwell_plane_wave")
         .open(Some(open))
         .show(ui, |ui| {
+            ui.strong(wave_status_detail(state));
             ui.label(WAVE_SCOPE_NOTE);
             if let Some(error) = error.as_ref() {
                 ui.colored_label(ui.visuals().error_fg_color, error);
@@ -754,8 +913,8 @@ fn show_advanced(
     commit_now: &mut bool,
 ) {
     ui.label("Assumptions");
-    ui.label(maxwell_assumptions(&panel.draft));
-    if let Some(warning) = maxwell_warning(&panel.draft) {
+    ui.label(maxwell_assumptions(&state.maxwell));
+    if let Some(warning) = maxwell_warning(&state.maxwell) {
         ui.label(warning);
     }
 
