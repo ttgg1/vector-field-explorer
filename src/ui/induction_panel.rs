@@ -34,7 +34,7 @@ pub enum InductionPanelAction {
 /// Advanced disclosure state. These are the entire public interface; a draft
 /// with an error is never overwritten by the committed scene, which is what
 /// keeps invalid text visible without a hidden dirty flag.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct InductionPanelState {
     pub scene: InductionScene,
     pub error: Option<String>,
@@ -47,7 +47,8 @@ pub struct InductionPanelState {
     pub faraday_reverse: bool,
     /// UI-only disclosure state. It never touches the document or history.
     geometry_open: bool,
-    /// The method and one-period table inside the open Faraday check.
+    /// The method and one-period table inside the open Faraday check; it
+    /// starts closed so the readings lead.
     faraday_sampling_open: bool,
     faraday: FaradayCache,
 }
@@ -77,36 +78,6 @@ struct FaradayCurrent {
     key: FaradayKey,
     quantized: i64,
     comparison: InductionFluxComparison,
-}
-
-impl Default for InductionPanelState {
-    fn default() -> Self {
-        Self {
-            scene: InductionScene::default(),
-            error: None,
-            advanced: false,
-            faraday_open: false,
-            faraday_loop: 0,
-            faraday_reverse: false,
-            // Opening the check through its header collapses this inner
-            // disclosure; a caller that pre-opens the check keeps it available.
-            geometry_open: false,
-            faraday_sampling_open: true,
-            faraday: FaradayCache::default(),
-        }
-    }
-}
-
-#[doc(hidden)]
-impl InductionPanelState {
-    /// Test seam: the time of the cached Faraday comparison. The cache is
-    /// private so no document or scene key leaks into the public panel state.
-    pub fn faraday_cached_time(&self) -> Option<f32> {
-        self.faraday
-            .current
-            .as_ref()
-            .map(|current| current.comparison.time)
-    }
 }
 
 impl InductionPanelState {
@@ -279,13 +250,18 @@ pub fn show(
 
 fn show_geometry(ui: &mut egui::Ui, panel: &mut InductionPanelState, edited: &mut bool) {
     // A rejected draft keeps its invalid text visible instead of being silently
-    // clamped into a different valid scene by the widget range.
-    let clamp = panel.error.is_none();
+    // clamped into a different valid scene by the widget range. Only the field
+    // named by the error gives up its range, so an unrelated rejected drive
+    // edit leaves every geometry range intact.
+    let error = panel.error.as_deref().unwrap_or_default();
+    let radius_clamp = !error.contains("radius");
+    let length_clamp = !error.contains("length");
+    let turns_clamp = !error.contains("turns");
     *edited |= drag_edit_maybe_ranged(
         ui,
         &mut panel.scene.radius,
         "Radius",
-        clamp.then_some(0.01),
+        radius_clamp.then_some(0.01),
         0.05,
     );
     if panel.scene.case != InductionCase::Solenoid {
@@ -295,14 +271,14 @@ fn show_geometry(ui: &mut egui::Ui, panel: &mut InductionPanelState, edited: &mu
         ui,
         &mut panel.scene.length,
         "Length",
-        clamp.then_some(0.01),
+        length_clamp.then_some(0.01),
         0.05,
     );
     let mut turns = panel.scene.turns;
     ui.horizontal(|ui| {
         ui.label("Turns");
         let mut value = egui::DragValue::new(&mut turns).speed(1.0);
-        if clamp {
+        if turns_clamp {
             value = value.range(1..=u32::MAX);
         }
         if ui.add(value).changed() {
@@ -532,9 +508,9 @@ fn family_text(family: &InductionFamilyStatus) -> String {
     format!("[{}]", parts.join(", "))
 }
 
-/// The Faraday disclosure. Sampling is gated on the committed session state:
-/// the frame that closes the check paints the cached comparison without
-/// refreshing it, and a collapsed check never samples.
+/// The Faraday disclosure. Sampling lives inside the body, so a collapsed or
+/// closing check never samples and paints no readings; the open body refreshes
+/// only after its loop and orientation controls have been processed.
 fn show_faraday_section(ui: &mut egui::Ui, panel: &mut InductionPanelState, state: &State) {
     let id = ui.make_persistent_id("induction_faraday_check");
     let mut collapsing =
@@ -562,12 +538,6 @@ fn show_faraday_section(ui: &mut egui::Ui, panel: &mut InductionPanelState, stat
         }
     }
     collapsing.set_open(panel.faraday_open);
-
-    if panel.faraday_open
-        && let Some(loop_) = selected_faraday_loop(panel, state)
-    {
-        refresh_faraday(panel, state, &loop_);
-    }
     collapsing.show_body_indented(&header.response, ui, |ui| show_faraday(ui, panel, state));
 }
 
@@ -630,6 +600,10 @@ fn show_faraday(ui: &mut egui::Ui, panel: &mut InductionPanelState, state: &Stat
     );
 
     let loop_ = selected_faraday_loop(panel, state).expect("a committed loop exists");
+    // Refresh after the loop selector and reversal checkbox have updated the
+    // panel, so the click frame paints the newly selected/oriented loop instead
+    // of the previous loop's estimates beside the new orientation label.
+    refresh_faraday(panel, state, &loop_);
     ui.label(loop_orientation_label(&loop_));
 
     if let Some(current) = &panel.faraday.current {
