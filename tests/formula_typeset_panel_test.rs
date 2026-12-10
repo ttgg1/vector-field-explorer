@@ -851,7 +851,7 @@ fn materials_panel_tracks_live_applied_and_coefficient_edits() {
 
     scene.applied = [0.5, -1.25, 2.0];
     scene.background_epsilon_r = 2.0;
-    scene.material_epsilon_r = 8.0;
+    scene.material_epsilon_r = 6.0;
     scene.radius = 2.0;
     state.set_material_scene(scene).unwrap();
     let (out, _) = materials_labels(&state);
@@ -860,9 +860,16 @@ fn materials_panel_tracks_live_applied_and_coefficient_edits() {
         labels.contains("Applied E0 = (0.5, -1.25, 2) V/m"),
         "{labels}"
     );
-    assert!(labels.contains("Background εr = 2, material εr = 8"));
+    assert!(labels.contains("Background εr = 2, material εr = 6"));
     assert!(labels.contains("R = 2, r = |r|, r-hat = r/r"));
-    assert!(labels.contains("Numeric coefficient 3 ε_b/(ε_m + 2 ε_b) = 0.5"));
+    assert!(
+        labels.contains("Numeric coefficient 3 ε_b/(ε_m + 2 ε_b) = 0.6"),
+        "updated live coefficient: {labels}"
+    );
+    assert!(
+        !labels.contains("Numeric coefficient 3 ε_b/(ε_m + 2 ε_b) = 0.5"),
+        "old coefficient is gone: {labels}"
+    );
     assert!(
         !labels.contains("Applied E0 = (1, 0, 0) V/m"),
         "old applied vector is gone: {labels}"
