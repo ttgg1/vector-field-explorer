@@ -599,7 +599,9 @@ fn right_rail_stacks_presets_appearance_and_interaction() {
 
 #[test]
 fn right_rail_entry_opens_its_panel() {
-    let bodies = ["Save current view", "Save current appearance", "Rebind"];
+    // The Appearance body now leads with its inspector; profile actions sit one
+    // disclosure down, so the visible group selector identifies the body.
+    let bodies = ["Save current view", "Physics families", "Rebind"];
     for (index, label) in ["Presets", "Appearance", "Interaction"].iter().enumerate() {
         let mut h = RightRailHarness::new();
         h.idle();
