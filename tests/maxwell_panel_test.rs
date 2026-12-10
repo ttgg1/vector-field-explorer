@@ -1217,6 +1217,86 @@ fn maxwell_status_tracks_committed_arrows_and_recovery() {
 }
 
 #[test]
+fn maxwell_zero_arrow_wave_status_agrees_with_field_status() {
+    let ctx = context();
+    let mut state = State::new(true);
+    state.set_field_mode(FieldMode::Maxwell);
+    state.refresh_maxwell_sampling();
+    let mut panel = MaxwellPanelState::default();
+    panel.sync_from(&state);
+
+    // A committed zero-amplitude wave samples no vectors, so both E and B are
+    // empty even though the wave itself is valid and committed.
+    panel.wave = Some(WaveSpec {
+        amplitude: 0.0,
+        wavelength: 2.0,
+        direction: glam::Vec3::X,
+        polarization: glam::Vec3::Y,
+        phase: 0.0,
+    });
+    assert!(panel.commit_wave(&mut state), "the zero wave commits");
+    state.refresh_maxwell_sampling();
+    let wave = state
+        .maxwell_wave_sampling
+        .as_ref()
+        .expect("the committed wave is sampled");
+    assert_eq!(
+        wave.electric.len() + wave.magnetic.len(),
+        0,
+        "a zero-amplitude wave draws no arrows"
+    );
+
+    // The closed summary and field status must agree that no arrows are drawn.
+    panel.wave_open = false;
+    let out = panel_frame(
+        &ctx,
+        1200.0,
+        900.0,
+        &mut state,
+        &mut panel,
+        false,
+        Vec::new(),
+    );
+    let texts = painted_texts(&out).join("\n");
+    assert!(
+        texts.contains("Field status: Plane wave") && texts.contains("no arrows"),
+        "the field status names the committed wave with no arrows: {texts}"
+    );
+    assert!(
+        texts.contains("Plane wave · On — no arrows for the current plane/clock"),
+        "the closed wave summary does not claim drawn arrows: {texts}"
+    );
+    assert!(
+        !texts.contains("wave arrows drawn"),
+        "the closed wave summary never claims arrows it does not draw: {texts}"
+    );
+
+    // Opening the disclosure repeats the same no-arrows claim.
+    panel.wave_open = true;
+    let out = panel_frame(
+        &ctx,
+        1200.0,
+        900.0,
+        &mut state,
+        &mut panel,
+        false,
+        Vec::new(),
+    );
+    let texts = painted_texts(&out).join("\n");
+    assert!(
+        texts.contains(
+            "Status: the committed wave draws no arrows for the current plane, clock or amplitude; \
+             the case outline remains drawn."
+        ),
+        "the open wave status agrees with the field status: {texts}"
+    );
+    assert!(
+        !texts.contains("Status: the committed wave draws the arrows"),
+        "the open status does not claim drawn arrows: {texts}"
+    );
+}
+
+#[test]
 fn maxwell_mode_disables_features_and_cas() {
     let ctx = context();
     let mut state = State::new(true);

@@ -414,7 +414,7 @@ fn show_committed_field_status(ui: &mut egui::Ui, panel: &MaxwellPanelState, sta
             }
             Some(MaxwellStop::AccuracyNotMet) => {
                 ui.strong(format!(
-                    "Field status: {} · {} display",
+                    "Field status: {} · {} display · accuracy not met",
                     case_label(case),
                     family_label(family)
                 ));
@@ -599,8 +599,12 @@ fn show_editor(
 /// The closed-plane-wave summary. It is derived from committed state so it is
 /// visible before the disclosure opens and never claims an uncommitted draft.
 fn wave_section_title(state: &State) -> String {
-    if state.maxwell_wave_sampling.is_some() {
-        "Plane wave · On — wave arrows drawn".to_owned()
+    if let Some(wave) = state.maxwell_wave_sampling.as_ref() {
+        if wave.electric.len() + wave.magnetic.len() > 0 {
+            "Plane wave · On — wave arrows drawn".to_owned()
+        } else {
+            "Plane wave · On — no arrows for the current plane/clock".to_owned()
+        }
     } else if state.maxwell_wave().is_some() {
         "Plane wave · On — arrows not sampled yet".to_owned()
     } else {
@@ -610,8 +614,12 @@ fn wave_section_title(state: &State) -> String {
 
 /// A one-line status inside the open wave disclosure.
 fn wave_status_detail(state: &State) -> &'static str {
-    if state.maxwell_wave_sampling.is_some() {
-        "Status: the committed wave draws the arrows; the case outline remains drawn."
+    if let Some(wave) = state.maxwell_wave_sampling.as_ref() {
+        if wave.electric.len() + wave.magnetic.len() > 0 {
+            "Status: the committed wave draws the arrows; the case outline remains drawn."
+        } else {
+            "Status: the committed wave draws no arrows for the current plane, clock or amplitude; the case outline remains drawn."
+        }
     } else if state.maxwell_wave().is_some() {
         "Status: the wave is committed but its arrows are not sampled yet."
     } else {
