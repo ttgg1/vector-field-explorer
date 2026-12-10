@@ -11,12 +11,11 @@ use glam::DVec3;
 
 use crate::support;
 
-use vector_field_explorer::VfApp;
 use vector_field_explorer::maxwell::{
-    MAXWELL_BEM_PENDING_WARNING, MaxwellCase, MaxwellError, MaxwellScene, maxwell_assumptions,
-    maxwell_field,
+    maxwell_assumptions, maxwell_field, MaxwellCase, MaxwellError, MaxwellScene,
+    MAXWELL_BEM_PENDING_WARNING,
 };
-use vector_field_explorer::maxwell_wave::{WaveFamily, WaveSpec, plane_wave_formula};
+use vector_field_explorer::maxwell_wave::{plane_wave_formula, WaveFamily, WaveSpec};
 use vector_field_explorer::parameters::{Parameter, ParameterSet};
 use vector_field_explorer::source_scene::{FieldMode, SourceDisplay, SourceEntry, SourceScene};
 use vector_field_explorer::sources::{
@@ -24,9 +23,11 @@ use vector_field_explorer::sources::{
     WorkLimits,
 };
 use vector_field_explorer::ui::formula_typeset_panel::{
-    FormulaTypesetPanelState, TOGGLE_HIDE, TOGGLE_SHOW, composed_formula, toggle_button,
+    composed_formula, toggle_button, FormulaTypesetPanelState, TOGGLE_HIDE, TOGGLE_SHOW,
 };
+use vector_field_explorer::ui::sidebar::domain_summary;
 use vector_field_explorer::viewmodel::State;
+use vector_field_explorer::VfApp;
 
 const VIEWPORT: egui::Rect =
     egui::Rect::from_min_max(egui::pos2(12.0, 72.0), egui::pos2(1252.0, 932.0));
@@ -1301,10 +1302,8 @@ fn active_softened_solid_spheres_show_live_volume_integral_and_explain_limit() {
                 },
             ],
         );
-        enabled_sphere_parameters_seen |= accesskit_has_text(
-            &scrolled,
-            "Sphere 1: Q=4, R=1.5, c=(0.2, -0.1, 0.3)",
-        );
+        enabled_sphere_parameters_seen |=
+            accesskit_has_text(&scrolled, "Sphere 1: Q=4, R=1.5, c=(0.2, -0.1, 0.3)");
         if accesskit_has_text(&scrolled, "Equation text: E(r)=sum_i rho_i integral") {
             break;
         }
@@ -3973,11 +3972,11 @@ fn compact_equation_panel_opens_from_controls_in_ode_mode() {
 }
 
 #[test]
-fn current_field_ode_reports_an_unavailable_equation_and_the_last_valid_trajectory() {
+fn current_field_ode_reports_the_live_formula_rhs_and_the_last_valid_trajectory() {
     let ctx = context();
     let mut app = VfApp::new();
     app.layout.help_visible = false;
-    let source = "(t, -3*x, 0)";
+    let source = "(t, -3*x)";
     app.state.set_formula(source.into());
     let wide = vec2(1280.0, 1000.0);
     app_idle(&ctx, &mut app, wide, 3);
@@ -4006,7 +4005,37 @@ fn current_field_ode_reports_an_unavailable_equation_and_the_last_valid_trajecto
     click_app_button(&ctx, &mut app, TOGGLE_SHOW);
     app_idle(&ctx, &mut app, wide, 3);
     assert_eq!(app.state.time, 7.25);
-    let valid = texts(&app_output(&ctx, &mut app, wide, Vec::new()));
+    let valid_output = app_output(&ctx, &mut app, wide, Vec::new());
+    let valid = texts(&valid_output);
+
+    let summary = domain_summary(&app.state.domain, app.state.field.dimension >= 3);
+    let rhs = format!(
+        "Right-hand side: the live Formula field, {}D over its durable domain {summary}.",
+        app.state.field.dimension
+    );
+    assert_eq!(app.state.field.dimension, 2, "the fixture is a 2D field");
+    assert!(rhs.contains("2D over its durable domain"), "{rhs}");
+    let time_explanation = "ODE integrates this field at solver-local time. Formula uses shared playback time, so no equation or Open in Formula transfer is offered.";
+
+    assert!(
+        valid.iter().any(|text| text == &rhs),
+        "the panel identifies the live Formula RHS and domain; painted={valid:?}"
+    );
+    assert!(
+        valid.iter().any(|text| text == time_explanation),
+        "the panel explains solver-local versus shared playback time; painted={valid:?}"
+    );
+    assert!(
+        !valid.iter().any(|text| text.contains("last valid solve")
+            || text.contains("current Formula text is invalid")),
+        "a valid solve has no last-valid notice: {valid:?}"
+    );
+    assert!(
+        !nodes(&valid_output)
+            .iter()
+            .any(|(role, text)| *role == egui::Role::Button && text == "Open in Formula"),
+        "Current field must not offer an Open in Formula action"
+    );
 
     click_app_label(&ctx, &mut app, wide, "Formula");
     replace_editor_text(&ctx, &mut app, wide, source, "invalid_formula_marker(");
@@ -4022,35 +4051,171 @@ fn current_field_ode_reports_an_unavailable_equation_and_the_last_valid_trajecto
         app.state.ode_solution.as_ref().unwrap(),
         &solution
     ));
-    let rejected = texts(&app_output(&ctx, &mut app, wide, Vec::new()));
+    let rejected_output = app_output(&ctx, &mut app, wide, Vec::new());
+    let rejected = texts(&rejected_output);
+    let invalid_notice = "The current Formula text is invalid; the trajectory comes from the last valid solve. The rejected text is not shown and no linear fallback is used.";
 
-    for output in [&valid, &rejected] {
-        assert!(
-            output
-                .iter()
-                .any(|text| text.contains("Equation unavailable for ODE using Current field")),
-            "exact RHS unavailable; valid paint={valid:?}, after rejected edit={rejected:?}"
-        );
-        assert!(
-            !output
-                .iter()
-                .any(|text| text.contains("Committed vector formula")
-                    || text.contains("linear fallback")),
-            "the Equation panel must not show a substituted or rejected Formula: {output:?}"
-        );
-    }
-    assert!(!valid.iter().any(|text| text == "7.25"), "{valid:?}");
+    assert!(
+        rejected.iter().any(|text| text == &rhs),
+        "the retained field still shows the durable RHS identity; painted={rejected:?}"
+    );
+    assert!(
+        rejected.iter().any(|text| text == time_explanation),
+        "the time explanation stays visible; painted={rejected:?}"
+    );
+    assert!(
+        accesskit_has_text(&rejected_output, invalid_notice),
+        "the rejected edit keeps the last-valid notice; painted={rejected:?}"
+    );
+    assert!(
+        !accesskit_has_text(&valid_output, invalid_notice),
+        "no invalid notice before the rejected edit: {valid:?}"
+    );
     assert!(
         !rejected
             .iter()
             .any(|text| text == "invalid_formula_marker("),
-        "{rejected:?}"
+        "the rejected Formula text is never painted: {rejected:?}"
     );
-    let last_solve = "The trajectory comes from the last valid solve.";
-    assert!(!valid.iter().any(|text| text == last_solve), "{valid:?}");
     assert!(
-        rejected.iter().any(|text| text == last_solve),
-        "{rejected:?}"
+        !rejected
+            .iter()
+            .any(|text| text.contains("Committed vector formula")
+                || text.contains("linear fallback")),
+        "the panel must not show a substituted formula or linear fallback: {rejected:?}"
+    );
+    assert!(!valid.iter().any(|text| text == "7.25"), "{valid:?}");
+    assert!(
+        !nodes(&rejected_output)
+            .iter()
+            .any(|(role, text)| *role == egui::Role::Button && text == "Open in Formula"),
+        "a rejected Current field edit must not offer an Open in Formula action"
+    );
+}
+
+#[test]
+fn current_field_ode_keeps_the_last_valid_notice_after_a_valid_formula_solve_failure() {
+    let ctx = context();
+    let mut app = VfApp::new();
+    app.layout.help_visible = false;
+    let source = "(t, -3*x)";
+    app.state.set_formula(source.into());
+    let wide = vec2(1280.0, 1000.0);
+    app_idle(&ctx, &mut app, wide, 3);
+    click_app_label(&ctx, &mut app, wide, "ODE");
+    click_app_button(&ctx, &mut app, "Open ODE");
+    app_idle(&ctx, &mut app, wide, 3);
+    click_app_label(&ctx, &mut app, wide, "Current field");
+    assert_eq!(app.state.field_mode, FieldMode::Ode);
+    assert_eq!(
+        app.state.ode.source,
+        vector_field_explorer::ode::OdeSource::CurrentField
+    );
+    let solution = app
+        .state
+        .ode_solution
+        .clone()
+        .expect("valid Current field solve");
+    assert!(app.state.parse_error.is_empty());
+    click_app_button(&ctx, &mut app, TOGGLE_SHOW);
+    app_idle(&ctx, &mut app, wide, 3);
+
+    // Edit the live Formula text to a valid 3D field while the ODE scene is
+    // still 2D. The text parses, but the solver rejects the dimension mismatch
+    // and retains the previous trajectory.
+    click_app_label(&ctx, &mut app, wide, "Formula");
+    replace_editor_text(&ctx, &mut app, wide, source, "(t, -3*x, 0)");
+    click_app_label(&ctx, &mut app, wide, "ODE");
+    app_idle(&ctx, &mut app, wide, 3);
+    assert!(app.formula_typeset.open);
+    assert_eq!(
+        app.state.ode.source,
+        vector_field_explorer::ode::OdeSource::CurrentField
+    );
+
+    assert!(
+        app.state.parse_error.is_empty(),
+        "the 3D Formula text parses: {}",
+        app.state.parse_error
+    );
+    assert!(
+        app.state.ode_error.is_some(),
+        "the 2D Current-field scene cannot integrate the 3D field"
+    );
+    assert!(
+        std::sync::Arc::ptr_eq(app.state.ode_solution.as_ref().unwrap(), &solution),
+        "the last valid trajectory is retained"
+    );
+
+    let output = app_output(&ctx, &mut app, wide, Vec::new());
+    let painted = texts(&output);
+    let generic_notice = "The trajectory comes from the last valid solve.";
+    let invalid_notice = "The current Formula text is invalid; the trajectory comes from the last valid solve. The rejected text is not shown and no linear fallback is used.";
+    let summary = domain_summary(&app.state.domain, app.state.field.dimension >= 3);
+    let rhs = format!(
+        "Right-hand side: the live Formula field, {}D over its durable domain {summary}.",
+        app.state.field.dimension
+    );
+    let time_explanation = "ODE integrates this field at solver-local time. Formula uses shared playback time, so no equation or Open in Formula transfer is offered.";
+
+    assert!(
+        accesskit_has_text(&output, generic_notice),
+        "a valid text with a failed solve keeps the generic last-valid notice; painted={painted:?}"
+    );
+    assert!(
+        !accesskit_has_text(&output, invalid_notice),
+        "a valid text must not claim the Formula text is invalid; painted={painted:?}"
+    );
+    assert!(
+        painted.iter().any(|text| text == &rhs),
+        "the retained field still shows the durable RHS identity; painted={painted:?}"
+    );
+    assert!(
+        painted.iter().any(|text| text == time_explanation),
+        "the time explanation stays visible; painted={painted:?}"
+    );
+    assert!(
+        !nodes(&output)
+            .iter()
+            .any(|(role, text)| *role == egui::Role::Button && text == "Open in Formula"),
+        "Current field must not offer an Open in Formula action"
+    );
+}
+
+#[test]
+fn compact_current_field_equation_opens_and_explains_the_live_formula_field() {
+    let ctx = context();
+    let mut app = VfApp::new();
+    app.layout.help_visible = false;
+    let source = "(t, -3*x)";
+    app.state.set_formula(source.into());
+    let compact = vec2(640.0, 900.0);
+    app_idle(&ctx, &mut app, compact, 3);
+    click_app_label(&ctx, &mut app, compact, "ODE");
+    click_app_label(&ctx, &mut app, compact, "Open ODE");
+    app.sheet_expanded = vector_field_explorer::ui::layout::SheetSize::Expanded;
+    app_idle(&ctx, &mut app, compact, 3);
+    click_app_label(&ctx, &mut app, compact, "Current field");
+    assert_eq!(
+        app.state.ode.source,
+        vector_field_explorer::ode::OdeSource::CurrentField
+    );
+    click_app_label(&ctx, &mut app, compact, TOGGLE_SHOW);
+    app.sheet_expanded = vector_field_explorer::ui::layout::SheetSize::Collapsed;
+    app_idle(&ctx, &mut app, compact, 3);
+    assert!(app.formula_typeset.open);
+
+    let shown = texts(&app_output(&ctx, &mut app, compact, Vec::new())).join("\n");
+    assert!(shown.contains("Typeset formula"), "{shown}");
+    let summary = domain_summary(&app.state.domain, app.state.field.dimension >= 3);
+    let rhs = format!(
+        "Right-hand side: the live Formula field, {}D over its durable domain {summary}.",
+        app.state.field.dimension
+    );
+    assert!(shown.contains(&rhs), "compact panel missing RHS: {shown}");
+    assert!(
+        shown.contains("ODE integrates this field at solver-local time."),
+        "compact panel missing the time explanation: {shown}"
     );
 }
 

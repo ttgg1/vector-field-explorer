@@ -8,8 +8,8 @@
 use eframe::egui::{self, Context, InnerResponse, Pos2, Rect, Ui};
 
 use crate::maxwell::{
-    MAXWELL_BEM_PENDING_WARNING, MaxwellCase, MaxwellFamily, MaxwellScene, maxwell_assumptions,
-    maxwell_family,
+    maxwell_assumptions, maxwell_family, MaxwellCase, MaxwellFamily, MaxwellScene,
+    MAXWELL_BEM_PENDING_WARNING,
 };
 use crate::source_scene::{FieldMode, SourceDisplay, SourceScene};
 use crate::sources::SourceKind;
@@ -198,12 +198,30 @@ fn format_number(value: f64) -> String {
 fn show_ode_equation(ui: &mut Ui, state: &State, body_height: f32) -> Option<String> {
     let scene = &state.ode;
     if scene.source == crate::ode::OdeSource::CurrentField {
-        // The Formula preview substitutes playback time; the solver integrates
-        // the field over its own time variable.
-        ui.label("Equation unavailable for ODE using Current field.");
-        if state.ode_error.is_some() && state.ode_solution.is_some() {
-            ui.weak("The trajectory comes from the last valid solve.");
-        }
+        // A displayed equation or Formula transfer would imply a time
+        // correspondence the solver does not have: ODE integrates the live
+        // field over solver-local time, while Formula uses shared playback time.
+        let dimension = state.field.dimension;
+        let summary = crate::ui::sidebar::domain_summary(&state.domain, dimension >= 3);
+        egui::ScrollArea::vertical()
+            .max_height(body_height)
+            .show(ui, |ui| {
+                ui.label(format!(
+                    "Right-hand side: the live Formula field, {dimension}D over its durable domain {summary}."
+                ));
+                ui.weak(
+                    "ODE integrates this field at solver-local time. Formula uses shared playback time, so no equation or Open in Formula transfer is offered.",
+                );
+                if !state.parse_error.is_empty() && state.ode_solution.is_some() {
+                    ui.label(
+                        "The current Formula text is invalid; the trajectory comes from the last valid solve. The rejected text is not shown and no linear fallback is used.",
+                    );
+                } else if state.ode_error.is_some() && state.ode_solution.is_some() {
+                    // The text parses, but the live field cannot be integrated
+                    // (for example, a 3D Formula with a 2D Current-field scene).
+                    ui.label("The trajectory comes from the last valid solve.");
+                }
+            });
         return None;
     }
     let (title, trajectory_status) = match (state.ode_solution.is_some(), state.ode_error.is_some())
