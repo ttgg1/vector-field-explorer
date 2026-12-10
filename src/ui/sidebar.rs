@@ -3428,150 +3428,197 @@ fn probe_section(ui: &mut egui::Ui, state: &mut State, controls: &mut Controls) 
             }
 
             let domain = state.scene_domain();
-            for kind in [SurfaceKind::Sphere, SurfaceKind::Box, SurfaceKind::Cylinder] {
-                let response = ui
-                    .button(format!("Add {}", surface_kind_label(kind).to_lowercase()))
-                    .on_hover_text("Add one bounded Gaussian surface at the domain centre");
-                if kind == SurfaceKind::Sphere {
-                    controls.probe_controls.add_surface_rect = Some(response.rect);
-                }
-                if response.clicked() {
-                    match state.add_probe_surface(default_probe_surface(kind, &domain)) {
-                        Ok(_) => {
-                            controls.probe_controls.message.clear();
-                            controls.probe_controls.resync(state);
-                        }
-                        Err(error) => controls.probe_controls.message = error,
+
+            // Add sphere stays first and directly visible: the tour anchors to
+            // this real response rect.
+            let add_sphere = ui
+                .button("Add sphere")
+                .on_hover_text("Add one bounded Gaussian surface at the domain centre");
+            controls.probe_controls.add_surface_rect = Some(add_sphere.rect);
+            if add_sphere.clicked() {
+                match state.add_probe_surface(default_probe_surface(SurfaceKind::Sphere, &domain)) {
+                    Ok(_) => {
+                        controls.probe_controls.message.clear();
+                        controls.probe_controls.resync(state);
                     }
+                    Err(error) => controls.probe_controls.message = error,
                 }
             }
-            for kind in [LoopKind::Circle, LoopKind::Rectangle] {
-                if ui
-                    .button(format!("Add {}", loop_kind_label(kind).to_lowercase()))
-                    .on_hover_text("Add one bounded circulation loop at the domain centre")
-                    .clicked()
-                {
-                    match state.add_probe_loop(default_probe_loop(kind, &domain)) {
-                        Ok(_) => {
-                            controls.probe_controls.message.clear();
-                            controls.probe_controls.resync(state);
+            egui::CollapsingHeader::new("Other shapes")
+                .id_salt("probe_other_shapes")
+                .default_open(false)
+                .show(ui, |ui| {
+                    for kind in [SurfaceKind::Box, SurfaceKind::Cylinder] {
+                        if ui
+                            .button(format!("Add {}", surface_kind_label(kind).to_lowercase()))
+                            .on_hover_text("Add one bounded Gaussian surface at the domain centre")
+                            .clicked()
+                        {
+                            match state.add_probe_surface(default_probe_surface(kind, &domain)) {
+                                Ok(_) => {
+                                    controls.probe_controls.message.clear();
+                                    controls.probe_controls.resync(state);
+                                }
+                                Err(error) => controls.probe_controls.message = error,
+                            }
                         }
-                        Err(error) => controls.probe_controls.message = error,
                     }
-                }
-            }
+                    for kind in [LoopKind::Circle, LoopKind::Rectangle] {
+                        if ui
+                            .button(format!("Add {}", loop_kind_label(kind).to_lowercase()))
+                            .on_hover_text("Add one bounded circulation loop at the domain centre")
+                            .clicked()
+                        {
+                            match state.add_probe_loop(default_probe_loop(kind, &domain)) {
+                                Ok(_) => {
+                                    controls.probe_controls.message.clear();
+                                    controls.probe_controls.resync(state);
+                                }
+                                Err(error) => controls.probe_controls.message = error,
+                            }
+                        }
+                    }
+                });
 
             let mut remove_surface = None;
             let surfaces = state.probe_surfaces().to_vec();
-            for (index, _) in surfaces.iter().enumerate() {
-                let Some(draft) = controls.probe_controls.surface_drafts.get_mut(index) else {
-                    continue;
-                };
-                let mut changed = false;
-                ui.horizontal(|ui| {
-                    ui.label(surface_kind_label(draft.kind));
-                    ui.label("centre");
-                    changed |= probe_drag(ui, &mut draft.center.x, "Centre x");
-                    changed |= probe_drag(ui, &mut draft.center.y, "Centre y");
-                    changed |= probe_drag(ui, &mut draft.center.z, "Centre z");
-                });
-                ui.horizontal(|ui| {
-                    ui.label("axis");
-                    changed |= probe_drag(ui, &mut draft.axis.x, "Axis x");
-                    changed |= probe_drag(ui, &mut draft.axis.y, "Axis y");
-                    changed |= probe_drag(ui, &mut draft.axis.z, "Axis z");
-                    ui.label("size");
-                    changed |= probe_positive_drag(ui, &mut draft.size.x, "Size x");
-                    changed |= probe_positive_drag(ui, &mut draft.size.y, "Size y");
-                    changed |= probe_positive_drag(ui, &mut draft.size.z, "Size z");
-                    ui.label("segments");
-                    changed |= ui
-                        .add(
-                            egui::DragValue::new(&mut draft.segments)
-                                .range(MIN_SEGMENTS..=MAX_SEGMENTS),
-                        )
-                        .changed();
-                });
-                let candidate = *draft;
-                if changed {
-                    match state.update_probe_surface(index, candidate) {
-                        Ok(()) => controls.probe_controls.message.clear(),
-                        Err(error) => {
-                            controls.probe_controls.message = error;
-                            controls.probe_controls.resync(state);
-                        }
-                    }
-                }
+            for (index, surface) in surfaces.iter().enumerate() {
                 let report = state.probe_surface_report(index);
-                ui.horizontal(|ui| {
-                    if ui
-                        .button("Remove")
-                        .on_hover_text("Remove this surface")
-                        .clicked()
-                    {
-                        remove_surface = Some(index);
-                    }
-                    ui.label(probe_readout(
-                        report.map(|report| &report.status),
-                        report.map_or(0, |report| report.samples),
-                    ));
+                let family = report.map_or_else(|| state.probe_family(), |report| report.family);
+                let readout = probe_readout(
+                    report.map(|report| &report.status),
+                    report.map_or(0, |report| report.samples),
+                );
+                ui.push_id(("probe_surface_card", index), |ui| {
+                    // Family and fixed quantity come from the report, never
+                    // from the Sources add-kind or display setting.
+                    ui.horizontal(|ui| {
+                        ui.label(surface_kind_label(surface.kind));
+                        ui.label(probe_family_label(family));
+                        ui.label("Flux");
+                    });
+                    // The measured status is visible before any geometry
+                    // disclosure is opened.
+                    ui.label(readout);
+                    egui::CollapsingHeader::new("Geometry & sampling")
+                        .id_salt("probe_surface_geometry")
+                        .default_open(false)
+                        .show(ui, |ui| {
+                            let Some(draft) = controls.probe_controls.surface_drafts.get_mut(index)
+                            else {
+                                return;
+                            };
+                            let mut changed = false;
+                            button_row(ui, |ui| {
+                                ui.label("centre");
+                                changed |= probe_drag(ui, &mut draft.center.x, "Centre x");
+                                changed |= probe_drag(ui, &mut draft.center.y, "Centre y");
+                                changed |= probe_drag(ui, &mut draft.center.z, "Centre z");
+                            });
+                            button_row(ui, |ui| {
+                                ui.label("axis");
+                                changed |= probe_drag(ui, &mut draft.axis.x, "Axis x");
+                                changed |= probe_drag(ui, &mut draft.axis.y, "Axis y");
+                                changed |= probe_drag(ui, &mut draft.axis.z, "Axis z");
+                                ui.label("size");
+                                changed |= probe_positive_drag(ui, &mut draft.size.x, "Size x");
+                                changed |= probe_positive_drag(ui, &mut draft.size.y, "Size y");
+                                changed |= probe_positive_drag(ui, &mut draft.size.z, "Size z");
+                                ui.label("segments");
+                                changed |= ui
+                                    .add(
+                                        egui::DragValue::new(&mut draft.segments)
+                                            .range(MIN_SEGMENTS..=MAX_SEGMENTS),
+                                    )
+                                    .changed();
+                            });
+                            let candidate = *draft;
+                            if changed {
+                                match state.update_probe_surface(index, candidate) {
+                                    Ok(()) => controls.probe_controls.message.clear(),
+                                    Err(error) => {
+                                        controls.probe_controls.message = error;
+                                        controls.probe_controls.resync(state);
+                                    }
+                                }
+                            }
+                            if ui
+                                .button("Remove")
+                                .on_hover_text("Remove this surface")
+                                .clicked()
+                            {
+                                remove_surface = Some(index);
+                            }
+                        });
                 });
             }
 
             let mut remove_loop = None;
             let loops = state.probe_loops().to_vec();
-            for (index, _) in loops.iter().enumerate() {
-                let Some(draft) = controls.probe_controls.loop_drafts.get_mut(index) else {
-                    continue;
-                };
-                let mut changed = false;
-                ui.horizontal(|ui| {
-                    ui.label(loop_kind_label(draft.kind));
-                    ui.label("centre");
-                    changed |= probe_drag(ui, &mut draft.center.x, "Centre x");
-                    changed |= probe_drag(ui, &mut draft.center.y, "Centre y");
-                    changed |= probe_drag(ui, &mut draft.center.z, "Centre z");
-                });
-                ui.horizontal(|ui| {
-                    ui.label("axis");
-                    changed |= probe_drag(ui, &mut draft.axis.x, "Axis x");
-                    changed |= probe_drag(ui, &mut draft.axis.y, "Axis y");
-                    changed |= probe_drag(ui, &mut draft.axis.z, "Axis z");
-                    ui.label("size");
-                    changed |= probe_positive_drag(ui, &mut draft.size.x, "Size x");
-                    changed |= probe_positive_drag(ui, &mut draft.size.y, "Size y");
-                    changed |= probe_positive_drag(ui, &mut draft.size.z, "Size z");
-                    ui.label("segments");
-                    changed |= ui
-                        .add(
-                            egui::DragValue::new(&mut draft.segments)
-                                .range(MIN_SEGMENTS..=MAX_SEGMENTS),
-                        )
-                        .changed();
-                });
-                let candidate = *draft;
-                if changed {
-                    match state.update_probe_loop(index, candidate) {
-                        Ok(()) => controls.probe_controls.message.clear(),
-                        Err(error) => {
-                            controls.probe_controls.message = error;
-                            controls.probe_controls.resync(state);
-                        }
-                    }
-                }
+            for (index, loop_) in loops.iter().enumerate() {
                 let report = state.probe_loop_report(index);
-                ui.horizontal(|ui| {
-                    if ui
-                        .button("Remove")
-                        .on_hover_text("Remove this loop")
-                        .clicked()
-                    {
-                        remove_loop = Some(index);
-                    }
-                    ui.label(probe_readout(
-                        report.map(|report| &report.status),
-                        report.map_or(0, |report| report.samples),
-                    ));
+                let family = report.map_or_else(|| state.probe_family(), |report| report.family);
+                let readout = probe_readout(
+                    report.map(|report| &report.status),
+                    report.map_or(0, |report| report.samples),
+                );
+                ui.push_id(("probe_loop_card", index), |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(loop_kind_label(loop_.kind));
+                        ui.label(probe_family_label(family));
+                        ui.label("Circulation");
+                    });
+                    ui.label(readout);
+                    egui::CollapsingHeader::new("Geometry & sampling")
+                        .id_salt("probe_loop_geometry")
+                        .default_open(false)
+                        .show(ui, |ui| {
+                            let Some(draft) = controls.probe_controls.loop_drafts.get_mut(index)
+                            else {
+                                return;
+                            };
+                            let mut changed = false;
+                            button_row(ui, |ui| {
+                                ui.label("centre");
+                                changed |= probe_drag(ui, &mut draft.center.x, "Centre x");
+                                changed |= probe_drag(ui, &mut draft.center.y, "Centre y");
+                                changed |= probe_drag(ui, &mut draft.center.z, "Centre z");
+                            });
+                            button_row(ui, |ui| {
+                                ui.label("axis");
+                                changed |= probe_drag(ui, &mut draft.axis.x, "Axis x");
+                                changed |= probe_drag(ui, &mut draft.axis.y, "Axis y");
+                                changed |= probe_drag(ui, &mut draft.axis.z, "Axis z");
+                                ui.label("size");
+                                changed |= probe_positive_drag(ui, &mut draft.size.x, "Size x");
+                                changed |= probe_positive_drag(ui, &mut draft.size.y, "Size y");
+                                changed |= probe_positive_drag(ui, &mut draft.size.z, "Size z");
+                                ui.label("segments");
+                                changed |= ui
+                                    .add(
+                                        egui::DragValue::new(&mut draft.segments)
+                                            .range(MIN_SEGMENTS..=MAX_SEGMENTS),
+                                    )
+                                    .changed();
+                            });
+                            let candidate = *draft;
+                            if changed {
+                                match state.update_probe_loop(index, candidate) {
+                                    Ok(()) => controls.probe_controls.message.clear(),
+                                    Err(error) => {
+                                        controls.probe_controls.message = error;
+                                        controls.probe_controls.resync(state);
+                                    }
+                                }
+                            }
+                            if ui
+                                .button("Remove")
+                                .on_hover_text("Remove this loop")
+                                .clicked()
+                            {
+                                remove_loop = Some(index);
+                            }
+                        });
                 });
             }
 
@@ -3593,9 +3640,14 @@ fn probe_section(ui: &mut egui::Ui, state: &mut State, controls: &mut Controls) 
             }
         });
     if open_requested {
-        // The tour asks for this control; bring it into the visible scroll
-        // area without changing the section's own collapsed state rules.
-        ui.scroll_to_rect(response.header_response.rect, Some(egui::Align::Center));
+        // The tour asks for this control; bring the real Add sphere into the
+        // visible scroll area without changing the section's own collapsed
+        // state rules. Fall back to the header when the body is unavailable.
+        let target = controls
+            .probe_controls
+            .add_surface_rect
+            .unwrap_or(response.header_response.rect);
+        ui.scroll_to_rect(target, Some(egui::Align::Center));
     }
 }
 
@@ -3644,6 +3696,13 @@ fn probe_positive_drag(ui: &mut egui::Ui, value: &mut f32, hover: &str) -> bool 
     ui.add(egui::DragValue::new(value).speed(0.01).range(0.01..=100.0))
         .on_hover_text(hover)
         .changed()
+}
+
+fn probe_family_label(family: FieldFamily) -> &'static str {
+    match family {
+        FieldFamily::Electric => "Electric",
+        FieldFamily::Magnetic => "Magnetic",
+    }
 }
 
 fn probe_readout(status: Option<&IntegralStatus>, samples: u32) -> String {

@@ -206,6 +206,50 @@ fn combo_for_label(out: &egui::FullOutput, label: &str) -> Option<egui::Rect> {
         .map(|(_, _, rect)| rect)
 }
 
+/// Scroll the Controls body until `label` is inside the screen. The guided tour
+/// anchors to real controls but does not guarantee that a tall Controls panel
+/// has already scrolled them into the viewport.
+fn scroll_controls(h: &mut Harness, delta: f32) {
+    let scroll_pos = if h.width > 700.0 {
+        egui::pos2(80.0, h.height * 0.25)
+    } else {
+        egui::pos2(8.0, h.height * 0.5)
+    };
+    h.frame(vec![
+        egui::Event::PointerMoved(scroll_pos),
+        egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, delta),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Wheel,
+            modifiers: egui::Modifiers::NONE,
+        },
+    ]);
+}
+
+fn scroll_until_visible(h: &mut Harness, label: &str) {
+    for _ in 0..20 {
+        let out = h.idle();
+        let rect = node_rect(&out, label)
+            .unwrap_or_else(|| panic!("{label:?} is painted while scrolling"));
+        // Keep a clear margin above the compact tab/status bars so a control
+        // clipped by the bottom sheet is actually clickable.
+        if h.ctx.content_rect().contains_rect(rect)
+            && rect.top() > 40.0
+            && rect.bottom() < h.height - 40.0
+        {
+            return;
+        }
+        let delta = if rect.center().y > h.height * 0.5 {
+            -280.0
+        } else {
+            280.0
+        };
+        scroll_controls(h, delta);
+    }
+    panic!("{label:?} never scrolled into the viewport");
+}
+
 fn click_at(h: &mut Harness, pos: egui::Pos2) {
     let pointer = |pressed| egui::Event::PointerButton {
         pos,
@@ -247,7 +291,7 @@ fn edit_spin(h: &mut Harness, label: &str, text: &str) {
         .min_by(|a, b| a.2.left().total_cmp(&b.2.left()))
         .unwrap_or_else(|| panic!("{label} has a spin button"))
         .2;
-    h.click(spin.center());
+    h.click(egui::pos2(spin.center().x, spin.top() + 4.0));
     // The focus frame selects the current text; type on the next frame.
     h.idle();
     h.frame(vec![egui::Event::Text(text.to_owned())]);
@@ -263,6 +307,24 @@ fn edit_spin(h: &mut Harness, label: &str, text: &str) {
 
 fn painted_text(out: &egui::FullOutput) -> String {
     texts(out).join("\n")
+}
+
+fn expected_probe_readout(
+    status: &vector_field_explorer::field_probe::IntegralStatus,
+    samples: u32,
+) -> String {
+    use vector_field_explorer::field_probe::IntegralStatus;
+    match status {
+        IntegralStatus::Estimate { value, error } => {
+            format!("{value:.4} ± {error:.4} ({samples} samples)")
+        }
+        IntegralStatus::Unresolved { reason } => {
+            format!("unresolved: {reason} ({samples} samples)")
+        }
+        IntegralStatus::Singular { reason } => {
+            format!("singular: {reason} ({samples} samples)")
+        }
+    }
 }
 
 #[test]
@@ -307,6 +369,171 @@ fn flux_stop_anchors_to_the_real_integral_surface_control_in_wide_and_compact_la
         assert!(
             (rect.center() - add.center()).length() < 2.0,
             "{width} pt: the highlight {rect:?} covers the Add sphere control {add:?}"
+        );
+    }
+}
+
+#[test]
+fn probe_size_changes_the_committed_measurement_with_undo() {
+    use vector_field_explorer::source_scene::{FieldMode, SourceDisplay, SourceKindTag};
+    use vector_field_explorer::sources::SourceKind;
+
+    // 360 pt still selects the Compact layout; the taller viewport lets the
+    // expanded Controls sheet show the whole measurement card.
+    for (width, height) in [(1200.0, 800.0), (360.0, 1000.0)] {
+        let mut h = Harness::new(width, height);
+        // An enclosed charge supplies a sampleable electric flux in both
+        // layouts, reached through the real tour entry point.
+        let mut charge = SourceKindTag::PointCharge.default_source();
+        charge.kind = SourceKind::PointCharge { charge: 1.0 };
+        let mut scene = h.app.state.sources.clone();
+        scene.entries.clear();
+        scene.display = SourceDisplay::Electric;
+        scene.add(charge).unwrap();
+        h.app.state.set_source_scene(scene);
+
+        h.start();
+        h.idle();
+        go_to(&mut h, "probes");
+        for _ in 0..8 {
+            h.frame(Vec::new());
+        }
+        let out = h.frame(Vec::new());
+        if width <= 700.0 {
+            // The compact Controls sheet opens at its default height; expand it
+            // as a user would so the whole card is reachable.
+            h.app.sheet_expanded = vector_field_explorer::ui::layout::SheetSize::Expanded;
+            h.idle();
+        }
+        assert_eq!(
+            h.app.state.field_mode,
+            FieldMode::Sources,
+            "{width} pt: the probes stop reaches a sampleable adapter"
+        );
+        assert!(
+            node_rect(&out, "Add sphere").is_some(),
+            "{width} pt: the tour reveals the real Add sphere"
+        );
+        // The compact tour card can sit over the bottom sheet's real control.
+        // Dismiss the overlay after reaching the stop, then use the same real
+        // Add sphere control directly.
+        h.key(egui::Key::Escape);
+        h.idle();
+        assert!(
+            h.app.tour.as_ref().is_some_and(|tour| tour.is_finished()),
+            "{width} pt: Escape dismisses the tour card"
+        );
+        scroll_until_visible(&mut h, "Add sphere");
+        let out = h.idle();
+        let add = node_rect(&out, "Add sphere")
+            .unwrap_or_else(|| panic!("{width} pt: the real Add sphere is painted"));
+        // Click near the top of the row; the compact sheet clips the bottom of
+        // the last visible row just above the tab/status bars.
+        h.click(egui::pos2(add.center().x, add.top() + 5.0));
+        h.idle();
+        assert_eq!(
+            h.app.state.probe_surfaces().len(),
+            1,
+            "{width} pt: the real Add sphere control adds a surface"
+        );
+
+        // Read the measurement from the card before opening any geometry. The
+        // compact sheet clips the rows below Add sphere, so scroll the sheet
+        // until the card's readout and geometry header are visible.
+        if width <= 700.0 {
+            for _ in 0..4 {
+                scroll_controls(&mut h, -280.0);
+                h.idle();
+            }
+        }
+        scroll_until_visible(&mut h, "Geometry & sampling");
+        let out = h.idle();
+        let before = h
+            .app
+            .state
+            .probe_surface_report(0)
+            .expect("the open section builds a report")
+            .clone();
+        let before_geometry = h.app.state.probe_surfaces()[0];
+        let before_text = painted_text(&out);
+        assert!(
+            before_text.contains("Flux"),
+            "{width} pt: the card names Flux before geometry: {before_text}"
+        );
+        assert!(
+            before_text.contains(&expected_probe_readout(&before.status, before.samples)),
+            "{width} pt: the card paints the public reading before geometry: {before_text}"
+        );
+
+        // Change the size under Geometry & sampling and let the committed
+        // report refresh.
+        scroll_until_visible(&mut h, "Geometry & sampling");
+        let out = h.idle();
+        let geometry = find_widget(&out, "Geometry & sampling")
+            .unwrap_or_else(|| panic!("{width} pt: the card exposes Geometry & sampling"))
+            .2
+            .center();
+        h.click(geometry);
+        h.idle();
+        scroll_until_visible(&mut h, "size");
+        edit_spin(&mut h, "size", "2");
+        for _ in 0..3 {
+            h.idle();
+        }
+        let after_geometry = h.app.state.probe_surfaces()[0];
+        assert_ne!(
+            after_geometry, before_geometry,
+            "{width} pt: the size edit reaches the committed surface"
+        );
+        let after = h
+            .app
+            .state
+            .probe_surface_report(0)
+            .expect("the committed size refreshes the report")
+            .clone();
+
+        // Collapse geometry: the refreshed reading stays painted from the card.
+        scroll_until_visible(&mut h, "Geometry & sampling");
+        let out = h.idle();
+        let geometry = find_widget(&out, "Geometry & sampling")
+            .unwrap_or_else(|| panic!("{width} pt: the geometry header stays exposed"))
+            .2
+            .center();
+        h.click(geometry);
+        h.idle();
+        let out = h.idle();
+        let after_text = painted_text(&out);
+        assert!(
+            after_text.contains(&expected_probe_readout(&after.status, after.samples)),
+            "{width} pt: the painted reading matches the refreshed public report: {after_text}"
+        );
+
+        // Undo restores the prior geometry and its reading.
+        assert!(
+            h.app.undo_document(&h.ctx),
+            "{width} pt: the size edit is undoable"
+        );
+        h.idle();
+        assert_eq!(
+            h.app.state.probe_surfaces()[0],
+            before_geometry,
+            "{width} pt: Undo restores the prior sphere size"
+        );
+        let restored = h
+            .app
+            .state
+            .probe_surface_report(0)
+            .expect("the restored geometry refreshes the report")
+            .clone();
+        assert_eq!(
+            restored.status, before.status,
+            "{width} pt: Undo restores the prior reading"
+        );
+        scroll_until_visible(&mut h, "Flux");
+        let out = h.idle();
+        assert!(
+            painted_text(&out).contains(&expected_probe_readout(&before.status, before.samples)),
+            "{width} pt: the restored reading is painted"
         );
     }
 }
