@@ -11,7 +11,12 @@ use glam::DVec3;
 
 use crate::support;
 
-use vector_field_explorer::maxwell_wave::{plane_wave_formula, WaveFamily, WaveSpec};
+use vector_field_explorer::VfApp;
+use vector_field_explorer::maxwell::{
+    MAXWELL_BEM_PENDING_WARNING, MaxwellCase, MaxwellError, MaxwellScene, maxwell_assumptions,
+    maxwell_field,
+};
+use vector_field_explorer::maxwell_wave::{WaveFamily, WaveSpec, plane_wave_formula};
 use vector_field_explorer::parameters::{Parameter, ParameterSet};
 use vector_field_explorer::source_scene::{FieldMode, SourceDisplay, SourceEntry, SourceScene};
 use vector_field_explorer::sources::{
@@ -19,10 +24,9 @@ use vector_field_explorer::sources::{
     WorkLimits,
 };
 use vector_field_explorer::ui::formula_typeset_panel::{
-    composed_formula, toggle_button, FormulaTypesetPanelState, TOGGLE_HIDE, TOGGLE_SHOW,
+    FormulaTypesetPanelState, TOGGLE_HIDE, TOGGLE_SHOW, composed_formula, toggle_button,
 };
 use vector_field_explorer::viewmodel::State;
-use vector_field_explorer::VfApp;
 
 const VIEWPORT: egui::Rect =
     egui::Rect::from_min_max(egui::pos2(12.0, 72.0), egui::pos2(1252.0, 932.0));
@@ -188,18 +192,414 @@ fn committed_maxwell_wave_offers_separate_live_e_and_b_formula_actions() {
     assert_ne!(electric, magnetic, "families remain separate");
 }
 
-#[test]
-fn static_maxwell_equation_panel_reports_formula_transfer_unavailable() {
+fn static_maxwell_state(scene: MaxwellScene, mode_3d: bool) -> State {
+    let mut state = State::new(mode_3d);
+    state.set_field_mode(FieldMode::Maxwell);
+    state.set_maxwell_scene(scene);
+    state
+}
+
+fn static_maxwell_labels(state: &State) -> (egui::FullOutput, Option<String>) {
     let ctx = context();
     let mut panel = FormulaTypesetPanelState::default();
-    let mut state = State::new(false);
-    state.set_field_mode(FieldMode::Maxwell);
-    let (out, action) = equation_output(&ctx, &mut panel, &state, Vec::new());
+    equation_output(&ctx, &mut panel, state, Vec::new())
+}
+
+struct StaticMaxwellCase {
+    scene: MaxwellScene,
+    family: &'static str,
+    fragments: Vec<String>,
+}
+
+#[test]
+fn static_maxwell_panel_shows_live_equation_family_parameters_and_regions() {
+    let cases = vec![
+        StaticMaxwellCase {
+            scene: MaxwellScene {
+                case: MaxwellCase::ParallelPlates,
+                e0: 2.5,
+                separation: 0.8,
+                ..MaxwellScene::default()
+            },
+            family: "E",
+            fragments: vec![
+                "Live parameters: E0 = 2.5, d = 0.8".into(),
+                "E = 2.5 z-hat for |z| < d/2 = 0.4".into(),
+                "E = 0 for |z| > d/2".into(),
+            ],
+        },
+        StaticMaxwellCase {
+            scene: MaxwellScene {
+                case: MaxwellCase::CoaxialElectric,
+                e0: 3.0,
+                radius: 0.5,
+                outer_radius: 1.75,
+                ..MaxwellScene::default()
+            },
+            family: "E",
+            fragments: vec![
+                "Live parameters: E0 = 3, a = 0.5, b = 1.75".into(),
+                "E = 3 (0.5/rho) rho-hat for 0.5 < rho < 1.75".into(),
+                "E = 0 elsewhere".into(),
+            ],
+        },
+        StaticMaxwellCase {
+            scene: MaxwellScene {
+                case: MaxwellCase::CoaxialMagnetic,
+                b0: 4.0,
+                radius: 0.75,
+                outer_radius: 2.25,
+                ..MaxwellScene::default()
+            },
+            family: "B",
+            fragments: vec![
+                "Live parameters: B0 = 4, a = 0.75, b = 2.25".into(),
+                "B = 4 (0.75/rho) phi-hat for 0.75 < rho < 2.25".into(),
+                "B = 0 elsewhere".into(),
+            ],
+        },
+        StaticMaxwellCase {
+            scene: MaxwellScene {
+                case: MaxwellCase::HollowSphere,
+                e0: 1.5,
+                radius: 1.2,
+                ..MaxwellScene::default()
+            },
+            family: "E",
+            fragments: vec![
+                "Live parameters: E0 = 1.5, R = 1.2".into(),
+                "E = 1.5 (1.2/r)^2 r-hat for r > 1.2".into(),
+                "E = 0 for r < 1.2".into(),
+            ],
+        },
+        StaticMaxwellCase {
+            scene: MaxwellScene {
+                case: MaxwellCase::InfiniteWire,
+                b0: 2.0,
+                radius: 0.4,
+                ..MaxwellScene::default()
+            },
+            family: "B",
+            fragments: vec![
+                "Live parameters: B0 = 2, a = 0.4".into(),
+                "B = 2 (0.4/rho) phi-hat for rho > 0.4".into(),
+                "B = 0 for rho < 0.4".into(),
+            ],
+        },
+        StaticMaxwellCase {
+            scene: MaxwellScene {
+                case: MaxwellCase::Solenoid,
+                b0: 5.0,
+                radius: 0.6,
+                ..MaxwellScene::default()
+            },
+            family: "B",
+            fragments: vec![
+                "Live parameters: B0 = 5, R = 0.6".into(),
+                "B = 5 z-hat for rho < 0.6".into(),
+                "B = 0 for rho > 0.6".into(),
+            ],
+        },
+        StaticMaxwellCase {
+            scene: MaxwellScene {
+                case: MaxwellCase::ImageSphere,
+                e0: 1.75,
+                radius: 0.9,
+                ..MaxwellScene::default()
+            },
+            family: "E",
+            fragments: vec![
+                "Live parameters: E0 = 1.75, R = 0.9".into(),
+                "E_r = 1.75 (1 + 2(0.9/r)^3) cos(theta) for r > 0.9".into(),
+                "E_theta = 1.75 ((0.9/r)^3 - 1) sin(theta) for r > 0.9".into(),
+                "E = 0 for r < 0.9".into(),
+            ],
+        },
+        StaticMaxwellCase {
+            scene: MaxwellScene {
+                case: MaxwellCase::ImagePlane,
+                charge: 2.0,
+                charge_height: 0.7,
+                ..MaxwellScene::default()
+            },
+            family: "E",
+            fragments: vec![
+                "Live parameters: q = 2, h = 0.7".into(),
+                "E(r) = 2[(r - 0.7 z-hat)/|r - 0.7 z-hat|^3 - (r + 0.7 z-hat)/|r + 0.7 z-hat|^3] for z > 0".into(),
+                "E = 0 for z <= 0".into(),
+                "Grounded infinite plane with image charge -2; normalized Coulomb units 1/(4*pi*epsilon0) = 1.".into(),
+                "The real charge at (0, 0, 0.7) is a singularity: the evaluator reports it as unavailable.".into(),
+            ],
+        },
+    ];
+
+    for case in cases {
+        let state = static_maxwell_state(case.scene.clone(), false);
+        let (out, action) = static_maxwell_labels(&state);
+        let labels = texts(&out).join(" ");
+        assert!(
+            labels.contains(&format!("Active family: {}", case.family)),
+            "{} names its active family: {labels}",
+            case.scene.case as u8
+        );
+        assert!(
+            labels.contains("Normalized teaching units"),
+            "normalized units are stated: {labels}"
+        );
+        assert!(
+            labels.contains(maxwell_assumptions(&case.scene)),
+            "public assumptions are shown: {labels}"
+        );
+        for fragment in &case.fragments {
+            assert!(
+                labels.contains(fragment),
+                "missing {fragment:?} for {:?}: {labels}",
+                case.scene.case
+            );
+        }
+        assert!(
+            labels.contains("Formula transfer unavailable"),
+            "static transfer refusal is explained: {labels}"
+        );
+        assert!(
+            labels.contains("3D parent field"),
+            "the 2D view discloses projection: {labels}"
+        );
+        assert!(
+            node_rect(&out, "Use E as Formula").is_none(),
+            "static cases offer no E transfer"
+        );
+        assert!(
+            node_rect(&out, "Use B as Formula").is_none(),
+            "static cases offer no B transfer"
+        );
+        assert!(action.is_none());
+    }
+}
+
+#[test]
+fn static_maxwell_panel_tracks_live_parameter_edits() {
+    let mut scene = MaxwellScene {
+        case: MaxwellCase::ParallelPlates,
+        e0: 1.0,
+        separation: 1.0,
+        ..MaxwellScene::default()
+    };
+    let mut state = static_maxwell_state(scene.clone(), false);
+    let (out, _) = static_maxwell_labels(&state);
+    let labels = texts(&out).join(" ");
+    assert!(labels.contains("Live parameters: E0 = 1, d = 1"));
+    assert!(labels.contains("E = 1 z-hat for |z| < d/2 = 0.5"));
+
+    scene.e0 = 3.25;
+    scene.separation = 1.4;
+    assert!(state.set_maxwell_scene(scene.clone()));
+    let (out, _) = static_maxwell_labels(&state);
+    let labels = texts(&out).join(" ");
+    assert!(labels.contains("Live parameters: E0 = 3.25, d = 1.4"));
+    assert!(labels.contains("E = 3.25 z-hat for |z| < d/2 = 0.7"));
+    assert!(!labels.contains("E = 1 z-hat for |z| < d/2 = 0.5"));
+}
+
+#[test]
+fn static_maxwell_panel_omits_projection_note_in_a_3d_view() {
+    let scene = MaxwellScene {
+        case: MaxwellCase::ParallelPlates,
+        ..MaxwellScene::default()
+    };
+    let state = static_maxwell_state(scene, true);
+    assert!(state.is_3d());
+    let (out, _) = static_maxwell_labels(&state);
     let labels = texts(&out).join(" ");
     assert!(
-        labels.contains("unavailable"),
-        "static case explains availability: {labels}"
+        !labels.contains("3D parent field"),
+        "no 2D projection: {labels}"
     );
+}
+
+#[test]
+fn static_maxwell_boundaries_match_the_public_analytic_field() {
+    let plates = MaxwellScene {
+        case: MaxwellCase::ParallelPlates,
+        e0: 2.5,
+        separation: 1.0,
+        ..MaxwellScene::default()
+    };
+    assert_eq!(
+        maxwell_field(&plates, glam::Vec3::new(0.0, 0.0, 0.2)).unwrap(),
+        glam::Vec3::new(0.0, 0.0, 2.5)
+    );
+    assert_eq!(
+        maxwell_field(&plates, glam::Vec3::new(0.0, 0.0, 0.75)).unwrap(),
+        glam::Vec3::ZERO
+    );
+    assert!(matches!(
+        maxwell_field(&plates, glam::Vec3::new(0.0, 0.0, 0.5)),
+        Err(MaxwellError::Unsupported(_))
+    ));
+
+    let coaxial_e = MaxwellScene {
+        case: MaxwellCase::CoaxialElectric,
+        e0: 3.0,
+        radius: 0.5,
+        outer_radius: 1.5,
+        ..MaxwellScene::default()
+    };
+    assert!(
+        (maxwell_field(&coaxial_e, glam::Vec3::new(0.75, 0.0, 0.0)).unwrap()
+            - glam::Vec3::new(2.0, 0.0, 0.0))
+        .length()
+            < 1e-6
+    );
+    assert_eq!(
+        maxwell_field(&coaxial_e, glam::Vec3::new(2.0, 0.0, 0.0)).unwrap(),
+        glam::Vec3::ZERO
+    );
+    assert!(matches!(
+        maxwell_field(&coaxial_e, glam::Vec3::new(0.5, 0.0, 0.0)),
+        Err(MaxwellError::Unsupported(_))
+    ));
+
+    let coaxial_b = MaxwellScene {
+        case: MaxwellCase::CoaxialMagnetic,
+        b0: 4.0,
+        radius: 0.75,
+        outer_radius: 1.75,
+        ..MaxwellScene::default()
+    };
+    assert!(
+        (maxwell_field(&coaxial_b, glam::Vec3::new(1.0, 0.0, 0.0)).unwrap()
+            - glam::Vec3::new(0.0, 3.0, 0.0))
+        .length()
+            < 1e-6
+    );
+    assert_eq!(
+        maxwell_field(&coaxial_b, glam::Vec3::new(2.0, 0.0, 0.0)).unwrap(),
+        glam::Vec3::ZERO
+    );
+    assert!(matches!(
+        maxwell_field(&coaxial_b, glam::Vec3::new(1.75, 0.0, 0.0)),
+        Err(MaxwellError::Unsupported(_))
+    ));
+
+    let sphere = MaxwellScene {
+        case: MaxwellCase::HollowSphere,
+        e0: 1.5,
+        radius: 1.0,
+        ..MaxwellScene::default()
+    };
+    assert!(
+        (maxwell_field(&sphere, glam::Vec3::new(2.0, 0.0, 0.0)).unwrap()
+            - glam::Vec3::new(0.375, 0.0, 0.0))
+        .length()
+            < 1e-6
+    );
+    assert_eq!(
+        maxwell_field(&sphere, glam::Vec3::new(0.5, 0.0, 0.0)).unwrap(),
+        glam::Vec3::ZERO
+    );
+    assert!(matches!(
+        maxwell_field(&sphere, glam::Vec3::new(1.0, 0.0, 0.0)),
+        Err(MaxwellError::Unsupported(_))
+    ));
+
+    let wire = MaxwellScene {
+        case: MaxwellCase::InfiniteWire,
+        b0: 2.0,
+        radius: 0.5,
+        ..MaxwellScene::default()
+    };
+    assert!(
+        (maxwell_field(&wire, glam::Vec3::new(2.0, 0.0, 0.0)).unwrap()
+            - glam::Vec3::new(0.0, 0.5, 0.0))
+        .length()
+            < 1e-6
+    );
+    assert_eq!(
+        maxwell_field(&wire, glam::Vec3::new(0.2, 0.0, 0.0)).unwrap(),
+        glam::Vec3::ZERO
+    );
+    assert!(matches!(
+        maxwell_field(&wire, glam::Vec3::new(0.5, 0.0, 0.0)),
+        Err(MaxwellError::Unsupported(_))
+    ));
+
+    let solenoid = MaxwellScene {
+        case: MaxwellCase::Solenoid,
+        b0: 5.0,
+        radius: 0.5,
+        ..MaxwellScene::default()
+    };
+    assert_eq!(
+        maxwell_field(&solenoid, glam::Vec3::new(0.3, 0.0, 0.0)).unwrap(),
+        glam::Vec3::new(0.0, 0.0, 5.0)
+    );
+    assert_eq!(
+        maxwell_field(&solenoid, glam::Vec3::new(1.0, 0.0, 0.0)).unwrap(),
+        glam::Vec3::ZERO
+    );
+    assert!(matches!(
+        maxwell_field(&solenoid, glam::Vec3::new(0.5, 0.0, 0.0)),
+        Err(MaxwellError::Unsupported(_))
+    ));
+
+    let image_sphere = MaxwellScene {
+        case: MaxwellCase::ImageSphere,
+        e0: 1.75,
+        radius: 1.0,
+        ..MaxwellScene::default()
+    };
+    let outside = maxwell_field(&image_sphere, glam::Vec3::new(0.0, 0.0, 2.0)).unwrap();
+    let expected = 1.75 * (1.0 + 2.0 * 1.0_f32.powi(3) / 8.0);
+    assert!((outside - glam::Vec3::new(0.0, 0.0, expected)).length() < 1e-6);
+    assert_eq!(
+        maxwell_field(&image_sphere, glam::Vec3::new(0.5, 0.0, 0.0)).unwrap(),
+        glam::Vec3::ZERO
+    );
+    assert!(matches!(
+        maxwell_field(&image_sphere, glam::Vec3::new(1.0, 0.0, 0.0)),
+        Err(MaxwellError::Unsupported(_))
+    ));
+
+    let image_plane = MaxwellScene {
+        case: MaxwellCase::ImagePlane,
+        charge: 2.0,
+        charge_height: 1.0,
+        ..MaxwellScene::default()
+    };
+    assert_eq!(
+        maxwell_field(&image_plane, glam::Vec3::new(0.0, 0.0, -0.1)).unwrap(),
+        glam::Vec3::ZERO
+    );
+    assert_eq!(
+        maxwell_field(&image_plane, glam::Vec3::new(0.0, 0.0, 0.0)).unwrap(),
+        glam::Vec3::ZERO
+    );
+    let above = maxwell_field(&image_plane, glam::Vec3::new(0.0, 0.0, 0.5)).unwrap();
+    assert!(above.x.abs() < 1e-6 && above.y.abs() < 1e-6);
+    assert!(above.z < -1.0);
+    assert!(matches!(
+        maxwell_field(&image_plane, glam::Vec3::new(0.0, 0.0, 1.0)),
+        Err(MaxwellError::Unsupported(_))
+    ));
+}
+
+#[test]
+fn conductor_2d_retains_its_bem_pending_refusal() {
+    let scene = MaxwellScene {
+        case: MaxwellCase::Conductor2D,
+        ..MaxwellScene::default()
+    };
+    assert!(matches!(
+        maxwell_field(&scene, glam::Vec3::new(2.0, 0.0, 0.0)),
+        Err(MaxwellError::Unavailable(message)) if message == MAXWELL_BEM_PENDING_WARNING
+    ));
+    let state = static_maxwell_state(scene, false);
+    let (out, action) = static_maxwell_labels(&state);
+    let labels = texts(&out).join(" ");
+    assert!(labels.contains(MAXWELL_BEM_PENDING_WARNING), "{labels}");
+    assert!(labels.contains("Active family: E"), "{labels}");
+    assert!(labels.contains("Formula transfer unavailable"), "{labels}");
     assert!(node_rect(&out, "Use E as Formula").is_none());
     assert!(node_rect(&out, "Use B as Formula").is_none());
     assert!(action.is_none());

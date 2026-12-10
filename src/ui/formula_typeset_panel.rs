@@ -7,6 +7,10 @@
 
 use eframe::egui::{self, Context, InnerResponse, Pos2, Rect, Ui};
 
+use crate::maxwell::{
+    MAXWELL_BEM_PENDING_WARNING, MaxwellCase, MaxwellFamily, MaxwellScene, maxwell_assumptions,
+    maxwell_family,
+};
 use crate::source_scene::{FieldMode, SourceDisplay, SourceScene};
 use crate::sources::SourceKind;
 use crate::ui::viewport_panel::ViewportPanelState;
@@ -33,6 +37,8 @@ const CHARGED_DISC_FORMULA_UNAVAILABLE: &str = "Formula transfer unavailable: th
 const CURRENT_LOOP_FORMULA_UNAVAILABLE: &str = "Formula transfer unavailable: the Formula editor cannot represent the bound integral for this exact softened current-loop field; no approximation is offered.";
 const SOLID_SPHERE_FORMULA_UNAVAILABLE: &str = "Formula transfer unavailable: the Formula editor cannot represent the bound volume integral for this exact softened solid-sphere field; no approximation is offered.";
 const SOLENOID_FORMULA_UNAVAILABLE: &str = "Formula transfer unavailable: the Formula editor cannot represent the bound integral for this exact softened continuous-winding field; no approximation is offered.";
+const STATIC_MAXWELL_FORMULA_UNAVAILABLE: &str = "Formula transfer unavailable: Formula evaluation cannot preserve the Maxwell evaluator's scale-aware unavailable results at ideal interfaces and singularities; a Formula may produce a numeric or non-finite result there instead. No approximation is offered.";
+const CONDUCTOR_2D_FORMULA_UNAVAILABLE: &str = "Formula transfer unavailable: Conductor2D is a numerical boundary-element field with no closed-form equation in this slice.";
 
 /// Session-only panel state: nothing here enters the scene or settings envelope.
 #[derive(Debug, Clone, Default)]
@@ -1086,6 +1092,186 @@ fn show_sources_equation(ui: &mut Ui, state: &State, body_height: f32) -> Option
     }
 }
 
+fn maxwell_family_label(family: MaxwellFamily) -> &'static str {
+    match family {
+        MaxwellFamily::Electric => "E",
+        MaxwellFamily::Magnetic => "B",
+    }
+}
+
+/// The exact committed static equation with live values substituted into the
+/// displayed parameters. The symbolic names stay visible so the normalized
+/// amplitude is not mistaken for an SI quantity.
+fn static_maxwell_equation_lines(scene: &MaxwellScene) -> Vec<String> {
+    let n = format_number;
+    match scene.case {
+        MaxwellCase::ParallelPlates => vec![
+            format!(
+                "Live parameters: E0 = {}, d = {}",
+                n(scene.e0),
+                n(scene.separation)
+            ),
+            format!(
+                "E = {} z-hat for |z| < d/2 = {}",
+                n(scene.e0),
+                n(0.5 * scene.separation)
+            ),
+            "E = 0 for |z| > d/2".into(),
+        ],
+        MaxwellCase::CoaxialElectric => vec![
+            format!(
+                "Live parameters: E0 = {}, a = {}, b = {}",
+                n(scene.e0),
+                n(scene.radius),
+                n(scene.outer_radius)
+            ),
+            format!(
+                "E = {} ({}/rho) rho-hat for {} < rho < {}",
+                n(scene.e0),
+                n(scene.radius),
+                n(scene.radius),
+                n(scene.outer_radius)
+            ),
+            "E = 0 elsewhere".into(),
+        ],
+        MaxwellCase::CoaxialMagnetic => vec![
+            format!(
+                "Live parameters: B0 = {}, a = {}, b = {}",
+                n(scene.b0),
+                n(scene.radius),
+                n(scene.outer_radius)
+            ),
+            format!(
+                "B = {} ({}/rho) phi-hat for {} < rho < {}",
+                n(scene.b0),
+                n(scene.radius),
+                n(scene.radius),
+                n(scene.outer_radius)
+            ),
+            "B = 0 elsewhere".into(),
+        ],
+        MaxwellCase::HollowSphere => vec![
+            format!(
+                "Live parameters: E0 = {}, R = {}",
+                n(scene.e0),
+                n(scene.radius)
+            ),
+            format!(
+                "E = {} ({}/r)^2 r-hat for r > {}",
+                n(scene.e0),
+                n(scene.radius),
+                n(scene.radius)
+            ),
+            format!("E = 0 for r < {}", n(scene.radius)),
+        ],
+        MaxwellCase::InfiniteWire => vec![
+            format!(
+                "Live parameters: B0 = {}, a = {}",
+                n(scene.b0),
+                n(scene.radius)
+            ),
+            format!(
+                "B = {} ({}/rho) phi-hat for rho > {}",
+                n(scene.b0),
+                n(scene.radius),
+                n(scene.radius)
+            ),
+            format!("B = 0 for rho < {}", n(scene.radius)),
+        ],
+        MaxwellCase::Solenoid => vec![
+            format!(
+                "Live parameters: B0 = {}, R = {}",
+                n(scene.b0),
+                n(scene.radius)
+            ),
+            format!("B = {} z-hat for rho < {}", n(scene.b0), n(scene.radius)),
+            format!("B = 0 for rho > {}", n(scene.radius)),
+        ],
+        MaxwellCase::ImageSphere => vec![
+            format!(
+                "Live parameters: E0 = {}, R = {}",
+                n(scene.e0),
+                n(scene.radius)
+            ),
+            format!(
+                "E_r = {} (1 + 2({}/r)^3) cos(theta) for r > {}",
+                n(scene.e0),
+                n(scene.radius),
+                n(scene.radius)
+            ),
+            format!(
+                "E_theta = {} (({}/r)^3 - 1) sin(theta) for r > {}",
+                n(scene.e0),
+                n(scene.radius),
+                n(scene.radius)
+            ),
+            format!("E = 0 for r < {}", n(scene.radius)),
+        ],
+        MaxwellCase::ImagePlane => vec![
+            format!(
+                "Live parameters: q = {}, h = {}",
+                n(scene.charge),
+                n(scene.charge_height)
+            ),
+            format!(
+                "E(r) = {}[(r - {} z-hat)/|r - {} z-hat|^3 - (r + {} z-hat)/|r + {} z-hat|^3] for z > 0",
+                n(scene.charge),
+                n(scene.charge_height),
+                n(scene.charge_height),
+                n(scene.charge_height),
+                n(scene.charge_height)
+            ),
+            "E = 0 for z <= 0".into(),
+            format!(
+                "Grounded infinite plane with image charge -{}; normalized Coulomb units 1/(4*pi*epsilon0) = 1.",
+                n(scene.charge)
+            ),
+            format!(
+                "The real charge at (0, 0, {}) is a singularity: the evaluator reports it as unavailable.",
+                n(scene.charge_height)
+            ),
+        ],
+        MaxwellCase::Conductor2D => Vec::new(),
+    }
+}
+
+fn show_static_maxwell_equation(ui: &mut Ui, state: &State, body_height: f32) -> Option<String> {
+    let scene = state.maxwell_scene();
+    let case = scene.case;
+    let family = maxwell_family(case);
+    ui.label(format!(
+        "Maxwell static case: {}",
+        crate::ui::maxwell_panel::case_label(case)
+    ));
+    ui.label(format!("Active family: {}", maxwell_family_label(family)));
+    if case == MaxwellCase::Conductor2D {
+        ui.label(MAXWELL_BEM_PENDING_WARNING);
+        ui.weak(maxwell_assumptions(scene));
+        ui.label(CONDUCTOR_2D_FORMULA_UNAVAILABLE);
+        return None;
+    }
+    ui.weak("Normalized teaching units, not SI.");
+    egui::ScrollArea::vertical()
+        .max_height(body_height)
+        .min_scrolled_height(body_height)
+        .show(ui, |ui| {
+            for line in static_maxwell_equation_lines(scene) {
+                ui.add(egui::Label::new(line).wrap());
+            }
+            ui.weak(maxwell_assumptions(scene));
+            ui.weak(
+                "At discontinuous interfaces and singularities the evaluator reports the field as unavailable instead of averaging or interpolating it.",
+            );
+            if !state.is_3d() {
+                ui.weak(
+                    "This equation describes the 3D parent field; the displayed arrows are its projection onto the selected plane.",
+                );
+            }
+        });
+    ui.label(STATIC_MAXWELL_FORMULA_UNAVAILABLE);
+    None
+}
+
 /// Draw the panel. Callers do the `open` check; the viewport rect is the one
 /// measured by the frame's central panel. Returns the Formula source when the
 /// user opens a typed ODE RHS in Formula.
@@ -1138,11 +1324,10 @@ pub fn show_slide(
                 }
                 if state.field_mode == FieldMode::Maxwell {
                     use crate::maxwell_wave::{WaveFamily, plane_wave_formula};
-                    ui.label("Maxwell plane-wave equations");
                     let Some(wave) = state.maxwell_wave() else {
-                        ui.label("Formula transfer unavailable for static Maxwell cases and Conductor2D BEM.");
-                        return None;
+                        return show_static_maxwell_equation(ui, state, body_height);
                     };
+                    ui.label("Maxwell plane-wave equations");
                     ui.label("Normalized teaching units with c = 1 (not SI); t follows the shared playback clock.");
                     let electric = plane_wave_formula(&wave, WaveFamily::Electric)
                         .expect("committed Maxwell wave is valid");
