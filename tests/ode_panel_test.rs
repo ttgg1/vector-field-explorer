@@ -75,6 +75,24 @@ fn has_containing(nodes: &[WidgetNode], needle: &str) -> bool {
     nodes.iter().any(|node| node.label.contains(needle))
 }
 
+/// Assert every painted node stays horizontally inside the panel body.
+fn assert_within_panel(painted: &[WidgetNode], width: f32, panel_width: f32) {
+    for node in painted {
+        assert!(
+            node.rect.max.x <= panel_width + 1.0 && node.rect.min.x >= -1.0,
+            "{width} pt: `{}` leaves the {panel_width} pt panel: {:?}",
+            node.label,
+            node.rect
+        );
+        assert!(
+            node.rect.width() <= panel_width + 1.0,
+            "{width} pt: `{}` is wider than the panel: {:?}",
+            node.label,
+            node.rect
+        );
+    }
+}
+
 fn pointer(pos: egui::Pos2, pressed: bool) -> Vec<egui::Event> {
     vec![
         egui::Event::PointerMoved(pos),
@@ -726,20 +744,7 @@ fn ode_compact_and_wide_panels_reflow() {
             );
         }
 
-        for node in &painted {
-            assert!(
-                node.rect.max.x <= panel_width + 1.0 && node.rect.min.x >= -1.0,
-                "{width} pt: `{}` leaves the {panel_width} pt panel: {:?}",
-                node.label,
-                node.rect
-            );
-            assert!(
-                node.rect.width() <= panel_width + 1.0,
-                "{width} pt: `{}` is wider than the panel: {:?}",
-                node.label,
-                node.rect
-            );
-        }
+        assert_within_panel(&painted, width, panel_width);
 
         for (header, revealed) in [
             ("Initial conditions", "Add initial condition"),
@@ -775,6 +780,7 @@ fn ode_compact_and_wide_panels_reflow() {
                 has(&painted, revealed),
                 "{width} pt: opening {header} reveals {revealed}"
             );
+            assert_within_panel(&painted, width, panel_width);
         }
     }
 }
@@ -1040,6 +1046,8 @@ fn ode_comparison_disclosure_preserves_state() {
 
     let enabled_before = panel.compare.enabled;
     let armed_before = panel.compare.arm_seed;
+    let seed_before = panel.compare.seed;
+    let reference_time_before = panel.compare.reference_time;
     let header = find(
         &nodes(&panel_frame(
             &ctx,
@@ -1074,6 +1082,14 @@ fn ode_comparison_disclosure_preserves_state() {
         panel.compare.arm_seed, armed_before,
         "closing does not rearm or cancel the seed pick"
     );
+    assert_eq!(
+        panel.compare.seed, seed_before,
+        "closing keeps the comparison seed"
+    );
+    assert_eq!(
+        panel.compare.reference_time, reference_time_before,
+        "closing keeps the frozen reference time"
+    );
     assert!(
         !has(&painted, "Use v = (1, t) reference"),
         "closing hides the reference actions"
@@ -1099,11 +1115,84 @@ fn ode_comparison_disclosure_preserves_state() {
     ));
     assert_eq!(panel.compare.enabled, enabled_before);
     assert_eq!(panel.compare.arm_seed, armed_before);
+    assert_eq!(
+        panel.compare.seed, seed_before,
+        "reopening keeps the comparison seed"
+    );
+    assert_eq!(
+        panel.compare.reference_time, reference_time_before,
+        "reopening keeps the frozen reference time"
+    );
     assert!(
         has(&painted, "Restore previous formula"),
         "reopening still exposes Restore"
     );
     assert!(has(&painted, "Use v = (1, 0) reference"));
+}
+
+/// Disabling the comparison returns its disclosure to the default-closed body
+/// even when it was open while enabled.
+#[test]
+fn ode_disabling_comparison_closes_the_body() {
+    let ctx = context();
+    let mut state = State::new(true);
+    state.set_field_mode(FieldMode::Ode);
+    let mut panel = OdePanelState::default();
+    let width = 1200.0;
+    let height = 1600.0;
+
+    let painted = nodes(&panel_frame(
+        &ctx,
+        width,
+        height,
+        Vec::new(),
+        &mut state,
+        &mut panel,
+        false,
+    ));
+    let toggle = checkbox(&painted, "Show frozen line vs trajectory")
+        .expect("comparison toggle")
+        .rect
+        .center();
+    click_panel(&ctx, width, height, toggle, &mut state, &mut panel, false);
+    let painted = nodes(&panel_frame(
+        &ctx,
+        width,
+        height,
+        Vec::new(),
+        &mut state,
+        &mut panel,
+        false,
+    ));
+    assert!(panel.compare.enabled);
+    assert!(
+        has(&painted, "Use v = (1, t) reference"),
+        "enabling opens the comparison body"
+    );
+
+    let toggle = checkbox(&painted, "Show frozen line vs trajectory")
+        .expect("comparison toggle while enabled")
+        .rect
+        .center();
+    click_panel(&ctx, width, height, toggle, &mut state, &mut panel, false);
+    let painted = nodes(&panel_frame(
+        &ctx,
+        width,
+        height,
+        Vec::new(),
+        &mut state,
+        &mut panel,
+        false,
+    ));
+    assert!(!panel.compare.enabled, "the toggle disables compare");
+    assert!(
+        !has(&painted, "Use v = (1, t) reference"),
+        "disabling returns the body to its default-closed state"
+    );
+    assert!(
+        !has(&painted, "Frozen-line comparison active"),
+        "the active indicator clears with the comparison"
+    );
 }
 
 fn marker_y(app: &vector_field_explorer::VfApp) -> f64 {
@@ -1197,7 +1286,6 @@ fn run_ode_model_edit_case(width: f32, compact: bool) {
         "{width} pt: Step still advances the same shared clock"
     );
 
-    click_app_label(&ctx, &mut app, width, 1500.0, "Trajectory");
     let original = ["-y".to_owned(), "x".to_owned(), "0".to_owned()];
     let mut undos = 0;
     while app.state.ode.equations != original && undos < 4 {

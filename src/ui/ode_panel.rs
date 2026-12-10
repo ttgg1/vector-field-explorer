@@ -477,6 +477,7 @@ fn show_compare(
         if enabled {
             panel.comparison_open = true;
         } else {
+            panel.comparison_open = false;
             panel.compare.arm_seed = false;
             panel.compare.frozen = None;
         }
