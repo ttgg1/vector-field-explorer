@@ -4722,12 +4722,19 @@ impl State {
     /// that world bake later). A failed build leaves no stale bake behind and
     /// records the refusal verbatim.
     pub fn rebuild_field_bake(self: &mut State, resolution: u32) -> Result<(), BakeError> {
+        // A refusal that drops an installed lattice changes the traced
+        // evaluator, so cached flow geometry must be rebuilt. A refusal with
+        // no lattice installed (startup/apply) stays non-dirtying.
+        let dropped_installed_lattice = self.field_bake.is_some();
         self.field_bake = None;
         if self.field_mode != FieldMode::Formula {
             let error = BakeError::UnsupportedMode {
                 mode: self.field_mode,
             };
             self.field_bake_error = Some(error.to_string());
+            if dropped_installed_lattice {
+                self.mark_dirty();
+            }
             return Err(error);
         }
         let spec = BakeSpec {
@@ -4749,6 +4756,9 @@ impl State {
             }
             Err(error) => {
                 self.field_bake_error = Some(error.to_string());
+                if dropped_installed_lattice {
+                    self.mark_dirty();
+                }
                 Err(error)
             }
         }

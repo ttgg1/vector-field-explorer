@@ -677,6 +677,62 @@ fn rebuild_after_a_change_reactivates_and_a_refusal_clears_the_bake() {
 }
 
 #[test]
+fn a_refused_rebuild_that_drops_a_lattice_invalidates_cached_flow_geometry() {
+    let mut state = State::new(false);
+    state.set_field_bake_enabled(true);
+    state.set_formula("(x, y)".into());
+    state.rebuild_field_bake(32).unwrap();
+    assert!(state.snapshot_if_dirty().is_some(), "consume install dirty");
+    assert!(state.snapshot_if_dirty().is_none(), "baseline is clean");
+
+    // Bypass the mode setter so the refusal is the first dirtying opportunity.
+    state.force_field_mode_for_tests(FieldMode::Sources);
+    let error = state.rebuild_field_bake(32).unwrap_err();
+
+    assert_eq!(
+        error,
+        BakeError::UnsupportedMode {
+            mode: FieldMode::Sources
+        }
+    );
+    assert!(state.field_bake().is_none());
+    assert!(state.field_bake_enabled(), "a refusal keeps the opt-in on");
+    assert_eq!(
+        state.field_bake_error(),
+        Some("cannot bake the Sources field; only Formula can be baked")
+    );
+    assert!(
+        state.snapshot_if_dirty().is_some(),
+        "dropping the installed lattice must invalidate cached flow geometry"
+    );
+}
+
+#[test]
+fn a_build_refusal_that_drops_a_lattice_invalidates_cached_flow_geometry() {
+    let mut state = State::new(false);
+    state.set_field_bake_enabled(true);
+    // A three-component field bakes a world volume, so a far-too-fine
+    // resolution is refused by the memory cap.
+    state.set_formula("(x, y, z)".into());
+    state.rebuild_field_bake(32).unwrap();
+    assert!(state.snapshot_if_dirty().is_some(), "consume install dirty");
+    assert!(state.snapshot_if_dirty().is_none(), "baseline is clean");
+
+    let error = state.rebuild_field_bake(256).unwrap_err();
+
+    assert!(
+        matches!(error, BakeError::Memory { .. }),
+        "expected Memory, got {error:?}"
+    );
+    assert!(state.field_bake().is_none());
+    assert!(state.field_bake_enabled(), "a refusal keeps the opt-in on");
+    assert!(
+        state.snapshot_if_dirty().is_some(),
+        "dropping the installed lattice must invalidate cached flow geometry"
+    );
+}
+
+#[test]
 fn accuracy_report_is_bounded_finite_and_reports_tolerance_exceedance() {
     let formula = "(x*x + y*y + z*z, x*y, y*z)";
     let field = FieldExpr::parse(formula).unwrap();
