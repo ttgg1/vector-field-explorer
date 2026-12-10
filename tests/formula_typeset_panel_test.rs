@@ -11,6 +11,10 @@ use glam::DVec3;
 
 use crate::support;
 
+use vector_field_explorer::material::{
+    material_assumptions, material_field, MaterialCase, MaterialError, MaterialScene,
+    MATERIAL_INTERFACE_WARNING,
+};
 use vector_field_explorer::maxwell::{
     maxwell_assumptions, maxwell_field, MaxwellCase, MaxwellError, MaxwellScene,
     MAXWELL_BEM_PENDING_WARNING,
@@ -604,6 +608,488 @@ fn conductor_2d_retains_its_bem_pending_refusal() {
     assert!(node_rect(&out, "Use E as Formula").is_none());
     assert!(node_rect(&out, "Use B as Formula").is_none());
     assert!(action.is_none());
+}
+
+fn materials_state(scene: MaterialScene, mode_3d: bool) -> State {
+    let mut state = State::new(mode_3d);
+    assert!(state.set_field_mode(FieldMode::Materials));
+    state.set_material_scene(scene).unwrap();
+    state
+}
+
+fn materials_labels(state: &State) -> (egui::FullOutput, Option<String>) {
+    let ctx = context();
+    let mut panel = FormulaTypesetPanelState::default();
+    equation_output(&ctx, &mut panel, state, Vec::new())
+}
+
+fn number(value: f64) -> String {
+    format!("{value}")
+}
+
+fn material_vector_text(value: [f64; 3]) -> String {
+    format!(
+        "({}, {}, {})",
+        number(value[0]),
+        number(value[1]),
+        number(value[2])
+    )
+}
+
+fn assert_vec_close(actual: glam::Vec3, expected: glam::Vec3) {
+    assert!(
+        (actual - expected).length() < 2e-5,
+        "expected {expected:?}, got {actual:?}"
+    );
+}
+
+#[test]
+fn materials_panel_shows_committed_case_equation_for_all_four_cases() {
+    let sphere_applied = [1.5, -0.5, 0.25];
+    let boundary_applied = [1.5, -0.5, 0.25];
+    let cases = [
+        MaterialScene {
+            case: MaterialCase::DielectricSphere,
+            background_epsilon_r: 2.0,
+            material_epsilon_r: 5.0,
+            radius: 1.2,
+            applied: sphere_applied,
+            ..MaterialScene::default()
+        },
+        MaterialScene {
+            case: MaterialCase::DielectricBoundary,
+            background_epsilon_r: 2.0,
+            material_epsilon_r: 5.0,
+            interface_axis: vector_field_explorer::plane::PlaneAxis::X,
+            interface_offset: 0.4,
+            applied: boundary_applied,
+            ..MaterialScene::default()
+        },
+        MaterialScene {
+            case: MaterialCase::PermeableSphere,
+            background_mu_r: 1.5,
+            material_mu_r: 3.0,
+            radius: 0.8,
+            applied: [0.1, 0.2, -0.3],
+            ..MaterialScene::default()
+        },
+        MaterialScene {
+            case: MaterialCase::PermeableBoundary,
+            background_mu_r: 1.5,
+            material_mu_r: 3.0,
+            interface_axis: vector_field_explorer::plane::PlaneAxis::Y,
+            interface_offset: -0.25,
+            applied: [0.1, 0.2, -0.3],
+            ..MaterialScene::default()
+        },
+    ];
+
+    for scene in cases {
+        let state = materials_state(scene.clone(), false);
+        let (out, action) = materials_labels(&state);
+        let labels = texts(&out).join("\n");
+        let case = scene.case;
+        assert!(
+            labels.contains(&format!(
+                "Materials case: {}",
+                vector_field_explorer::ui::material_panel::case_label(case)
+            )),
+            "{:?} names its case: {labels}",
+            case
+        );
+        let family = match case {
+            MaterialCase::DielectricSphere | MaterialCase::DielectricBoundary => {
+                "Active family: E (the material εr drives this case)"
+            }
+            MaterialCase::PermeableSphere | MaterialCase::PermeableBoundary => {
+                "Active family: B (the material μr drives this case)"
+            }
+        };
+        assert!(labels.contains(family), "{case:?} family: {labels}");
+        assert!(
+            labels.contains(material_assumptions(case)),
+            "{case:?} assumptions: {labels}"
+        );
+        assert!(
+            labels.contains("Response = total - applied."),
+            "{case:?} response identity: {labels}"
+        );
+        assert!(
+            labels.contains("Samples exactly on the interface are omitted because the analytic field is discontinuous there."),
+            "{case:?} exact interface rule: {labels}"
+        );
+        assert!(
+            labels.contains(
+                "reports the field as unavailable instead of averaging or interpolating it"
+            ),
+            "{case:?} unavailable result: {labels}"
+        );
+        assert!(
+            labels.contains("Formula transfer unavailable: Formula cannot preserve this piecewise/interface-discontinuous analytic field or its scale-aware unavailable result at the interface; no approximation is offered."),
+            "{case:?} transfer refusal: {labels}"
+        );
+        assert!(
+            !labels.contains("Active equation unavailable for this mode."),
+            "{case:?} keeps the generic fallback: {labels}"
+        );
+        for button in [
+            "Open in Formula",
+            "Open snapshot in Formula",
+            "Use E as Formula",
+            "Use B as Formula",
+        ] {
+            assert!(
+                node_rect(&out, button).is_none(),
+                "{case:?} must not offer {button:?}"
+            );
+        }
+        assert!(action.is_none());
+
+        match case {
+            MaterialCase::DielectricSphere => {
+                assert!(
+                    labels.contains(&format!(
+                        "Applied E0 = {} V/m",
+                        material_vector_text(scene.applied)
+                    )),
+                    "electric applied vector in V/m: {labels}"
+                );
+                assert!(
+                    labels.contains("Background εr = 2, material εr = 5"),
+                    "electric driving coefficients: {labels}"
+                );
+                assert!(labels.contains("R = 1.2, r = |r|, r-hat = r/r"));
+                assert!(labels.contains("E = 3 ε_b/(ε_m + 2 ε_b) E0 for r < R"));
+                assert!(labels.contains("E = E0 + (3(E0·r-hat)r-hat - E0) beta R^3/r^3 for r > R"));
+                let coefficient = 3.0 * 2.0 / (5.0 + 2.0 * 2.0);
+                assert!(
+                    labels.contains(&format!(
+                        "Numeric coefficient 3 ε_b/(ε_m + 2 ε_b) = {}",
+                        number(coefficient)
+                    )),
+                    "numeric electric coefficient: {labels}"
+                );
+                let beta = (5.0 - 2.0) / (5.0 + 2.0 * 2.0);
+                assert!(
+                    labels.contains(&format!(
+                        "beta = (material - background)/(material + 2 background) = (ε_m - ε_b)/(ε_m + 2 ε_b) = {}",
+                        number(beta)
+                    )),
+                    "electric beta: {labels}"
+                );
+            }
+            MaterialCase::DielectricBoundary => {
+                assert!(
+                    labels.contains("Applied E0 = (1.5, -0.5, 0.25) V/m"),
+                    "{labels}"
+                );
+                assert!(labels.contains("Background εr = 2, material εr = 5"));
+                assert!(labels.contains("n = x-hat, interface offset = 0.4"));
+                assert!(labels.contains("E = E0 for n·r < 0.4"));
+                assert!(labels.contains("E = (ε_b/ε_m) E_n + E_t for n·r > 0.4"));
+                assert!(labels.contains("E_n = (E0·n)n, E_t = E0 - E_n"));
+                assert!(labels.contains("Numeric scale ε_b/ε_m = 0.4"));
+            }
+            MaterialCase::PermeableSphere => {
+                assert!(
+                    labels.contains("Applied B0 = (0.1, 0.2, -0.3) T"),
+                    "magnetic applied vector in T: {labels}"
+                );
+                assert!(
+                    labels.contains("Background μr = 1.5, material μr = 3"),
+                    "magnetic driving coefficients: {labels}"
+                );
+                assert!(labels.contains("R = 0.8, r = |r|, r-hat = r/r"));
+                assert!(labels.contains("B = 3 μ_m/(μ_m + 2 μ_b) B0 for r < R"));
+                assert!(labels.contains("B = B0 + (3(B0·r-hat)r-hat - B0) beta R^3/r^3 for r > R"));
+                let coefficient = 3.0 * 3.0 / (3.0 + 2.0 * 1.5);
+                assert!(
+                    labels.contains(&format!(
+                        "Numeric coefficient 3 μ_m/(μ_m + 2 μ_b) = {}",
+                        number(coefficient)
+                    )),
+                    "numeric magnetic coefficient: {labels}"
+                );
+                let beta = (3.0 - 1.5) / (3.0 + 2.0 * 1.5);
+                assert!(
+                    labels.contains(&format!(
+                        "beta = (material - background)/(material + 2 background) = (μ_m - μ_b)/(μ_m + 2 μ_b) = {}",
+                        number(beta)
+                    )),
+                    "magnetic beta: {labels}"
+                );
+            }
+            MaterialCase::PermeableBoundary => {
+                assert!(labels.contains("Applied B0 = (0.1, 0.2, -0.3) T"));
+                assert!(labels.contains("Background μr = 1.5, material μr = 3"));
+                assert!(labels.contains("n = y-hat, interface offset = -0.25"));
+                assert!(labels.contains("B = B0 for n·r < -0.25"));
+                assert!(labels.contains("B = B_n + (μ_m/μ_b) B_t for n·r > -0.25"));
+                assert!(labels.contains("B_n = (B0·n)n, B_t = B0 - B_n"));
+                assert!(labels.contains("Numeric scale μ_m/μ_b = 2"));
+            }
+        }
+    }
+}
+
+#[test]
+fn materials_panel_tracks_live_applied_and_coefficient_edits() {
+    let mut scene = MaterialScene {
+        case: MaterialCase::DielectricSphere,
+        background_epsilon_r: 1.0,
+        material_epsilon_r: 4.0,
+        radius: 1.0,
+        applied: [1.0, 0.0, 0.0],
+        ..MaterialScene::default()
+    };
+    let mut state = materials_state(scene.clone(), false);
+    let (out, _) = materials_labels(&state);
+    let labels = texts(&out).join("\n");
+    assert!(labels.contains("Applied E0 = (1, 0, 0) V/m"), "{labels}");
+    assert!(labels.contains("Background εr = 1, material εr = 4"));
+    assert!(labels.contains("Numeric coefficient 3 ε_b/(ε_m + 2 ε_b) = 0.5"));
+
+    scene.applied = [0.5, -1.25, 2.0];
+    scene.background_epsilon_r = 2.0;
+    scene.material_epsilon_r = 8.0;
+    scene.radius = 2.0;
+    state.set_material_scene(scene).unwrap();
+    let (out, _) = materials_labels(&state);
+    let labels = texts(&out).join("\n");
+    assert!(
+        labels.contains("Applied E0 = (0.5, -1.25, 2) V/m"),
+        "{labels}"
+    );
+    assert!(labels.contains("Background εr = 2, material εr = 8"));
+    assert!(labels.contains("R = 2, r = |r|, r-hat = r/r"));
+    assert!(labels.contains("Numeric coefficient 3 ε_b/(ε_m + 2 ε_b) = 0.5"));
+    assert!(
+        !labels.contains("Applied E0 = (1, 0, 0) V/m"),
+        "old applied vector is gone: {labels}"
+    );
+    assert!(
+        !labels.contains("Background εr = 1, material εr = 4"),
+        "old coefficients are gone: {labels}"
+    );
+}
+
+#[test]
+fn materials_sphere_panel_agrees_with_the_public_evaluator() {
+    let scene = MaterialScene {
+        case: MaterialCase::DielectricSphere,
+        background_epsilon_r: 2.0,
+        material_epsilon_r: 5.0,
+        radius: 1.0,
+        applied: [0.5, -0.25, 1.0],
+        ..MaterialScene::default()
+    };
+    let state = materials_state(scene.clone(), false);
+    let (out, _) = materials_labels(&state);
+    let labels = texts(&out).join("\n");
+
+    let coefficient = 3.0 * scene.background_epsilon_r
+        / (scene.material_epsilon_r + 2.0 * scene.background_epsilon_r);
+    let beta = (scene.material_epsilon_r - scene.background_epsilon_r)
+        / (scene.material_epsilon_r + 2.0 * scene.background_epsilon_r);
+    assert!(labels.contains(&format!(
+        "Numeric coefficient 3 ε_b/(ε_m + 2 ε_b) = {}",
+        number(coefficient)
+    )));
+    assert!(labels.contains(&format!(
+        "beta = (material - background)/(material + 2 background) = (ε_m - ε_b)/(ε_m + 2 ε_b) = {}",
+        number(beta)
+    )));
+
+    let applied = glam::Vec3::new(
+        scene.applied[0] as f32,
+        scene.applied[1] as f32,
+        scene.applied[2] as f32,
+    );
+    let inside = material_field(&scene, glam::Vec3::new(0.1, 0.2, -0.3)).unwrap();
+    assert_vec_close(inside, applied * coefficient as f32);
+
+    let point = DVec3::new(2.0, 1.0, -1.5);
+    let expected_outside = {
+        let r = point.length();
+        let rhat = point / r;
+        let dot = DVec3::new(scene.applied[0], scene.applied[1], scene.applied[2]).dot(rhat);
+        let applied_d = DVec3::new(scene.applied[0], scene.applied[1], scene.applied[2]);
+        applied_d + (3.0 * dot * rhat - applied_d) * (beta * scene.radius.powi(3) / r.powi(3))
+    };
+    let outside = material_field(
+        &scene,
+        glam::Vec3::new(point.x as f32, point.y as f32, point.z as f32),
+    )
+    .unwrap();
+    assert_vec_close(
+        outside,
+        glam::Vec3::new(
+            expected_outside.x as f32,
+            expected_outside.y as f32,
+            expected_outside.z as f32,
+        ),
+    );
+
+    match material_field(&scene, glam::Vec3::new(scene.radius as f32, 0.0, 0.0)) {
+        Err(MaterialError::Unsupported(message)) => {
+            assert_eq!(message, MATERIAL_INTERFACE_WARNING)
+        }
+        other => panic!("expected exact-interface refusal, got {other:?}"),
+    }
+}
+
+#[test]
+fn materials_boundary_panel_agrees_with_the_public_evaluator_on_both_sides() {
+    let cases = [
+        MaterialScene {
+            case: MaterialCase::DielectricBoundary,
+            background_epsilon_r: 2.0,
+            material_epsilon_r: 5.0,
+            interface_axis: vector_field_explorer::plane::PlaneAxis::Z,
+            interface_offset: 0.25,
+            applied: [1.5, -0.75, 2.0],
+            ..MaterialScene::default()
+        },
+        MaterialScene {
+            case: MaterialCase::PermeableBoundary,
+            background_mu_r: 1.5,
+            material_mu_r: 3.0,
+            interface_axis: vector_field_explorer::plane::PlaneAxis::Z,
+            interface_offset: -0.25,
+            applied: [0.4, 0.8, -1.2],
+            ..MaterialScene::default()
+        },
+    ];
+
+    for scene in cases {
+        let state = materials_state(scene.clone(), false);
+        let (out, _) = materials_labels(&state);
+        let labels = texts(&out).join("\n");
+        let applied = glam::Vec3::new(
+            scene.applied[0] as f32,
+            scene.applied[1] as f32,
+            scene.applied[2] as f32,
+        );
+
+        match scene.case {
+            MaterialCase::DielectricBoundary => {
+                assert!(labels.contains("Numeric scale ε_b/ε_m = 0.4"), "{labels}");
+                let below = material_field(&scene, glam::Vec3::new(1.0, -0.5, 0.1)).unwrap();
+                assert_vec_close(below, applied);
+                let above = material_field(&scene, glam::Vec3::new(1.0, -0.5, 1.0)).unwrap();
+                assert_vec_close(
+                    above,
+                    glam::Vec3::new(applied.x, applied.y, applied.z * 0.4),
+                );
+            }
+            MaterialCase::PermeableBoundary => {
+                assert!(labels.contains("Numeric scale μ_m/μ_b = 2"), "{labels}");
+                let below = material_field(&scene, glam::Vec3::new(1.0, -0.5, -1.0)).unwrap();
+                assert_vec_close(below, applied);
+                let above = material_field(&scene, glam::Vec3::new(1.0, -0.5, 0.5)).unwrap();
+                assert_vec_close(
+                    above,
+                    glam::Vec3::new(applied.x * 2.0, applied.y * 2.0, applied.z),
+                );
+            }
+            _ => unreachable!(),
+        }
+
+        let interface = glam::Vec3::new(0.0, 0.0, scene.interface_offset as f32);
+        match material_field(&scene, interface) {
+            Err(MaterialError::Unsupported(message)) => {
+                assert_eq!(message, MATERIAL_INTERFACE_WARNING)
+            }
+            other => panic!("expected exact-interface refusal, got {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn materials_panel_shows_the_2d_projection_note_only_outside_3d() {
+    let scene = MaterialScene::default();
+    let two_d = materials_state(scene.clone(), false);
+    let (out, _) = materials_labels(&two_d);
+    let labels = texts(&out).join("\n");
+    assert!(
+        labels.contains("This equation describes the 3D parent field; the displayed arrows are its projection onto the selected plane."),
+        "2D view discloses the projection: {labels}"
+    );
+
+    let three_d = materials_state(scene, true);
+    assert!(three_d.is_3d());
+    let (out, _) = materials_labels(&three_d);
+    let labels = texts(&out).join("\n");
+    assert!(
+        !labels.contains("This equation describes the 3D parent field"),
+        "3D view omits the projection note: {labels}"
+    );
+}
+
+#[test]
+fn compact_materials_panel_scroll_reaches_piecewise_and_no_transfer_content() {
+    let ctx = context();
+    let state = materials_state(MaterialScene::default(), false);
+    let mut panel = FormulaTypesetPanelState {
+        open: true,
+        ..FormulaTypesetPanelState::default()
+    };
+    let size = vec2(420.0, 260.0);
+    let viewport = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
+    let (initial, _) = equation_output_in(&ctx, &mut panel, &state, size, viewport, Vec::new());
+    assert!(
+        texts(&initial)
+            .join("\n")
+            .contains("Materials case: Dielectric sphere"),
+        "compact panel starts at the case header: {:?}",
+        texts(&initial)
+    );
+    let close = text_center(&initial, "Close typeset formula")
+        .unwrap_or_else(|| panic!("missing compact close button: {:?}", texts(&initial)));
+    let wheel_position = egui::pos2(close.x, close.y + 80.0);
+    let mut output = initial;
+    let mut saw_piecewise = false;
+    let mut saw_refusal = false;
+    for _ in 0..40 {
+        (output, _) = equation_output_in(
+            &ctx,
+            &mut panel,
+            &state,
+            size,
+            viewport,
+            vec![
+                egui::Event::PointerMoved(wheel_position),
+                egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: vec2(0.0, -180.0),
+                    phase: egui::TouchPhase::Move,
+                    source: egui::MouseWheelSource::Wheel,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        saw_piecewise |= accesskit_has_text(&output, "for r > R");
+        saw_refusal |= accesskit_has_text(&output, "Formula transfer unavailable");
+        if saw_piecewise && saw_refusal {
+            break;
+        }
+    }
+    assert!(
+        saw_piecewise,
+        "compact scroll did not reach the piecewise region: {:?}",
+        texts(&output)
+    );
+    assert!(
+        saw_refusal,
+        "compact scroll did not reach the no-transfer refusal: {:?}",
+        texts(&output)
+    );
+    for button in ["Open in Formula", "Use E as Formula", "Use B as Formula"] {
+        assert!(
+            node_rect(&output, button).is_none(),
+            "compact materials panel must not offer {button:?}"
+        );
+    }
 }
 
 fn softened_point_charge_scene() -> SourceScene {

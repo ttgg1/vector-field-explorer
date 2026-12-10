@@ -7,6 +7,9 @@
 
 use eframe::egui::{self, Context, InnerResponse, Pos2, Rect, Ui};
 
+use crate::material::{
+    material_assumptions, material_family, MaterialCase, MaterialFamily, MaterialScene,
+};
 use crate::maxwell::{
     maxwell_assumptions, maxwell_family, MaxwellCase, MaxwellFamily, MaxwellScene,
     MAXWELL_BEM_PENDING_WARNING,
@@ -39,6 +42,7 @@ const SOLID_SPHERE_FORMULA_UNAVAILABLE: &str = "Formula transfer unavailable: th
 const SOLENOID_FORMULA_UNAVAILABLE: &str = "Formula transfer unavailable: the Formula editor cannot represent the bound integral for this exact softened continuous-winding field; no approximation is offered.";
 const STATIC_MAXWELL_FORMULA_UNAVAILABLE: &str = "Formula transfer unavailable: Formula evaluation cannot preserve the Maxwell evaluator's scale-aware unavailable results at ideal interfaces and singularities; a Formula may produce a numeric or non-finite result there instead. No approximation is offered.";
 const CONDUCTOR_2D_FORMULA_UNAVAILABLE: &str = "Formula transfer unavailable: Conductor2D is a numerical boundary-element field with no closed-form equation in this slice.";
+const MATERIAL_FORMULA_UNAVAILABLE: &str = "Formula transfer unavailable: Formula cannot preserve this piecewise/interface-discontinuous analytic field or its scale-aware unavailable result at the interface; no approximation is offered.";
 
 /// Session-only panel state: nothing here enters the scene or settings envelope.
 #[derive(Debug, Clone, Default)]
@@ -1290,6 +1294,141 @@ fn show_static_maxwell_equation(ui: &mut Ui, state: &State, body_height: f32) ->
     None
 }
 
+fn material_vector_text(value: [f64; 3]) -> String {
+    let n = format_number;
+    format!("({}, {}, {})", n(value[0]), n(value[1]), n(value[2]))
+}
+
+/// The committed analytic case equation with live values substituted into the
+/// displayed parameters. The symbolic names stay visible so the user can
+/// recognise the case rather than read a generic unit conversion.
+fn material_equation_lines(scene: &MaterialScene) -> Vec<String> {
+    let n = format_number;
+    let case = scene.case;
+    let family = material_family(case);
+    let (symbol, field, unit) = match family {
+        MaterialFamily::Electric => ("E", "E0", "V/m"),
+        MaterialFamily::Magnetic => ("B", "B0", "T"),
+    };
+    let mut lines = vec![
+        format!(
+            "Applied {field} = {} {unit}",
+            material_vector_text(scene.applied)
+        ),
+        match family {
+            MaterialFamily::Electric => format!(
+                "Background εr = {}, material εr = {}",
+                n(scene.background_epsilon_r),
+                n(scene.material_epsilon_r)
+            ),
+            MaterialFamily::Magnetic => format!(
+                "Background μr = {}, material μr = {}",
+                n(scene.background_mu_r),
+                n(scene.material_mu_r)
+            ),
+        },
+    ];
+
+    match case {
+        MaterialCase::DielectricSphere | MaterialCase::PermeableSphere => {
+            let electric = family == MaterialFamily::Electric;
+            let (background, material, pair) = if electric {
+                (scene.background_epsilon_r, scene.material_epsilon_r, "ε")
+            } else {
+                (scene.background_mu_r, scene.material_mu_r, "μ")
+            };
+            let coefficient = if electric {
+                3.0 * background / (material + 2.0 * background)
+            } else {
+                3.0 * material / (material + 2.0 * background)
+            };
+            let beta = (material - background) / (material + 2.0 * background);
+            let inside = if electric {
+                "3 ε_b/(ε_m + 2 ε_b)"
+            } else {
+                "3 μ_m/(μ_m + 2 μ_b)"
+            };
+            lines.extend([
+                format!("R = {}, r = |r|, r-hat = r/r", n(scene.radius)),
+                format!("{symbol} = {inside} {field} for r < R"),
+                format!("Numeric coefficient {inside} = {}", n(coefficient)),
+                format!(
+                    "{symbol} = {field} + (3({field}·r-hat)r-hat - {field}) beta R^3/r^3 for r > R"
+                ),
+                format!(
+                    "beta = (material - background)/(material + 2 background) = ({pair}_m - {pair}_b)/({pair}_m + 2 {pair}_b) = {}",
+                    n(beta)
+                ),
+                "Response = total - applied.".into(),
+            ]);
+        }
+        MaterialCase::DielectricBoundary | MaterialCase::PermeableBoundary => {
+            let electric = family == MaterialFamily::Electric;
+            let offset = n(scene.interface_offset);
+            let axis = scene.interface_axis.label();
+            lines.push(format!("n = {axis}-hat, interface offset = {offset}"));
+            lines.push(format!("{symbol} = {field} for n·r < {offset}"));
+            if electric {
+                let scale = scene.background_epsilon_r / scene.material_epsilon_r;
+                lines.extend([
+                    format!("E = (ε_b/ε_m) E_n + E_t for n·r > {offset}"),
+                    "E_n = (E0·n)n, E_t = E0 - E_n".into(),
+                    format!("Numeric scale ε_b/ε_m = {}", n(scale)),
+                ]);
+            } else {
+                let scale = scene.material_mu_r / scene.background_mu_r;
+                lines.extend([
+                    format!("B = B_n + (μ_m/μ_b) B_t for n·r > {offset}"),
+                    "B_n = (B0·n)n, B_t = B0 - B_n".into(),
+                    format!("Numeric scale μ_m/μ_b = {}", n(scale)),
+                ]);
+            }
+            lines.push("Response = total - applied.".into());
+        }
+    }
+
+    lines
+}
+
+fn show_material_equation(ui: &mut Ui, state: &State, body_height: f32) -> Option<String> {
+    let scene = &state.material;
+    let case = scene.case;
+    let family = material_family(case);
+    let (symbol, medium) = match family {
+        MaterialFamily::Electric => ("E", "εr"),
+        MaterialFamily::Magnetic => ("B", "μr"),
+    };
+    ui.label(format!(
+        "Materials case: {}",
+        crate::ui::material_panel::case_label(case)
+    ));
+    ui.label(format!(
+        "Active family: {symbol} (the material {medium} drives this case)"
+    ));
+    egui::ScrollArea::vertical()
+        .max_height(body_height)
+        .min_scrolled_height(body_height)
+        .show(ui, |ui| {
+            for line in material_equation_lines(scene) {
+                ui.add(egui::Label::new(line).wrap());
+            }
+            ui.weak(material_assumptions(case));
+            ui.weak(
+                "Samples exactly on the interface are omitted because the analytic field is discontinuous there.",
+            );
+            ui.weak(
+                "At the exact interface the evaluator reports the field as unavailable instead of averaging or interpolating it.",
+            );
+            if !state.is_3d() {
+                ui.weak(
+                    "This equation describes the 3D parent field; the displayed arrows are its projection onto the selected plane.",
+                );
+            }
+        });
+    ui.label(MATERIAL_FORMULA_UNAVAILABLE);
+    None
+}
+
 /// Draw the panel. Callers do the `open` check; the viewport rect is the one
 /// measured by the frame's central panel. Returns the Formula source when the
 /// user opens a typed ODE RHS in Formula.
@@ -1368,6 +1507,9 @@ pub fn show_slide(
                     ui.label("Inactive Formula reference");
                     ui.label(formula);
                     return action;
+                }
+                if state.field_mode == FieldMode::Materials {
+                    return show_material_equation(ui, state, body_height);
                 }
                 let note = if state.field_mode == FieldMode::Formula {
                     NOTE
