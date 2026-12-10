@@ -27,6 +27,10 @@ use crate::viewmodel::{DensityReportRow, MAX_DENSITIES, State};
 /// numeric mirrors may be invalid or non-finite while the user types.
 #[derive(Debug, Clone)]
 pub struct SourceDraft {
+    /// Stable session widget identity. It survives ordinary refreshes and
+    /// structural add/remove so keyboard focus never follows a list index to a
+    /// different source.
+    pub id: u64,
     pub committed: Source,
     pub enabled: bool,
     pub center: [f64; 3],
@@ -40,7 +44,7 @@ pub struct SourceDraft {
 }
 
 impl SourceDraft {
-    fn from_entry(entry: &SourceEntry) -> Self {
+    fn from_entry(entry: &SourceEntry, id: u64) -> Self {
         let source = entry.source;
         let (strength, radius, length, turns) = match source.kind {
             SourceKind::PointCharge { charge } => (charge, 0.0, 0.0, 0),
@@ -58,6 +62,7 @@ impl SourceDraft {
             } => (current, radius, length, turns),
         };
         Self {
+            id,
             committed: source,
             enabled: entry.enabled,
             center: source.center.to_array(),
@@ -277,6 +282,11 @@ impl SupportKind {
 pub struct SourcesPanelState {
     pub add_kind: SourceKindTag,
     pub drafts: Vec<SourceDraft>,
+    /// Session-only identity of the entry the one inspector is editing.
+    /// Selection is never a scene edit, undo entry or persisted value.
+    selected_id: Option<u64>,
+    /// Monotonic source for per-entry widget identities. Never reused.
+    next_draft_id: u64,
     /// Session-only custom-density editors (issue #96 slice B1); the committed
     /// list lives in `State::densities`.
     pub density_drafts: Vec<DensityDraft>,
@@ -294,6 +304,8 @@ impl Default for SourcesPanelState {
         Self {
             add_kind: SourceKindTag::PointCharge,
             drafts: Vec::new(),
+            selected_id: None,
+            next_draft_id: 1,
             density_drafts: Vec::new(),
             density_error: None,
             density_pending_commits: Vec::new(),
@@ -302,6 +314,35 @@ impl Default for SourcesPanelState {
 }
 
 impl SourcesPanelState {
+    fn fresh_draft(&mut self, entry: &SourceEntry) -> SourceDraft {
+        let id = self.next_draft_id;
+        self.next_draft_id = self.next_draft_id.wrapping_add(1);
+        SourceDraft::from_entry(entry, id)
+    }
+
+    /// The selected draft's list position, if the identity still exists.
+    fn selected_index(&self) -> Option<usize> {
+        let id = self.selected_id?;
+        self.drafts.iter().position(|draft| draft.id == id)
+    }
+
+    /// Keep a non-empty list selectable while never inventing an identity that
+    /// no draft owns.
+    fn ensure_selection(&mut self) {
+        if self.selected_index().is_none() {
+            self.selected_id = self.drafts.first().map(|draft| draft.id);
+        }
+    }
+
+    fn select_first_matching(&mut self, source: Source) {
+        self.selected_id = self
+            .drafts
+            .iter()
+            .find(|draft| draft.committed == source)
+            .or_else(|| self.drafts.first())
+            .map(|draft| draft.id);
+    }
+
     /// Rebuild drafts when the entry list changes structurally. On an
     /// add/remove the list positions no longer identify the same source, so
     /// preserving dirty state by index could commit one entry's text onto
@@ -309,14 +350,45 @@ impl SourcesPanelState {
     /// only non-dirty drafts are refreshed so invalid text survives.
     pub fn sync(&mut self, scene: &SourceScene) {
         if self.drafts.len() != scene.entries.len() {
-            self.drafts = scene.entries.iter().map(SourceDraft::from_entry).collect();
+            // Keep following the same committed source when an earlier entry
+            // disappears; identities cannot survive a structural rebuild, so
+            // match the selected source before replacing the drafts.
+            let selected = self
+                .selected_index()
+                .and_then(|index| self.drafts.get(index))
+                .map(|draft| draft.committed);
+            let mut drafts = Vec::with_capacity(scene.entries.len());
+            for entry in &scene.entries {
+                drafts.push(self.fresh_draft(entry));
+            }
+            self.drafts = drafts;
+            match selected {
+                Some(source) => self.select_first_matching(source),
+                None => self.ensure_selection(),
+            }
             return;
         }
         for (draft, entry) in self.drafts.iter_mut().zip(&scene.entries) {
             if !draft.dirty {
-                *draft = SourceDraft::from_entry(entry);
+                let id = draft.id;
+                *draft = SourceDraft::from_entry(entry, id);
             }
         }
+        self.ensure_selection();
+    }
+
+    /// Whole-view restore hook (load, undo/redo, startup): the document was
+    /// replaced underneath the session inspector. Discard the selection and
+    /// every source draft, including dirty rejected text, even when the new
+    /// list has the same length. Density state is deliberately untouched; it
+    /// follows the separate `sync_densities` seam.
+    pub(crate) fn reset_source_inspector(&mut self, scene: &SourceScene) {
+        self.selected_id = None;
+        let mut drafts = Vec::with_capacity(scene.entries.len());
+        for entry in &scene.entries {
+            drafts.push(self.fresh_draft(entry));
+        }
+        self.drafts = drafts;
     }
 
     /// Follow the committed density list. A structural change (add/remove)
@@ -599,17 +671,36 @@ impl SourcesPanelState {
 
     fn add(&mut self, state: &mut State) {
         let mut scene = state.sources.clone();
-        if scene.add(self.add_kind.default_source()).is_ok() {
+        if let Ok(index) = scene.add(self.add_kind.default_source()) {
             state.set_source_scene(scene);
-            self.sync(&state.sources);
+            let Some(entry) = state.sources.entries.get(index) else {
+                return;
+            };
+            // Append the exact new draft and select it. Existing drafts keep
+            // their identity and any surviving rejected text.
+            let draft = self.fresh_draft(entry);
+            self.selected_id = Some(draft.id);
+            self.drafts.push(draft);
         }
     }
 
     fn remove(&mut self, index: usize, state: &mut State) {
         let mut scene = state.sources.clone();
+        let Some(removed_id) = self.drafts.get(index).map(|draft| draft.id) else {
+            return;
+        };
         if scene.remove(index).is_some() {
             state.set_source_scene(scene);
-            self.sync(&state.sources);
+            self.drafts.remove(index);
+            if self.selected_id == Some(removed_id) {
+                // Prefer the next entry, fall back to the previous one, and
+                // otherwise show the empty state.
+                self.selected_id = self
+                    .drafts
+                    .get(index)
+                    .or_else(|| index.checked_sub(1).and_then(|prev| self.drafts.get(prev)))
+                    .map(|draft| draft.id);
+            }
         }
     }
 
@@ -617,8 +708,11 @@ impl SourcesPanelState {
         let mut scene = state.sources.clone();
         if scene.reset_entry(index) {
             state.set_source_scene(scene);
-            if let Some(entry) = state.sources.entries.get(index) {
-                self.drafts[index] = SourceDraft::from_entry(entry);
+            if let Some(entry) = state.sources.entries.get(index)
+                && let Some(draft) = self.drafts.get_mut(index)
+            {
+                let id = draft.id;
+                *draft = SourceDraft::from_entry(entry, id);
             }
         }
     }
@@ -722,48 +816,58 @@ pub fn show(ui: &mut egui::Ui, state: &mut State, panel: &mut SourcesPanelState,
 
     if state.sources.entries.is_empty() {
         ui.label("No sources yet. Add one to sample a field.");
-    }
+    } else {
+        panel.ensure_selection();
+        show_editing(ui, panel);
+        show_inspector_summary(ui, state);
 
-    let mut remove = None;
-    let mut reset = None;
-    let mut commit = None;
-    for index in 0..state.sources.entries.len() {
-        let Some(draft) = panel.drafts.get_mut(index) else {
-            continue;
-        };
-        ui.push_id(index, |ui| {
-            let tag = draft.tag();
-            egui::CollapsingHeader::new(format!("{} {}", tag.label(), index + 1))
-                .default_open(true)
-                .show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        if ui.checkbox(&mut draft.enabled, "enabled").changed() {
-                            commit = Some(index);
-                        }
-                        if ui.button("Remove source").clicked() {
-                            remove = Some(index);
-                        }
-                    });
-                    show_center(ui, draft, &mut commit, index);
-                    if uses_axis(tag) {
-                        show_axis(ui, draft, &mut commit, index);
-                    }
-                    show_parameters(ui, draft, tag, &mut commit, index);
-                    if let Some(error) = &draft.error {
-                        ui.colored_label(ui.visuals().error_fg_color, error);
-                    }
-                    if ui.button("Reset this source").clicked() {
-                        reset = Some(index);
+        if let Some(index) = panel.selected_index() {
+            let mut remove = false;
+            let mut reset = false;
+            let mut commit = None;
+            let id = panel.drafts[index].id;
+            // Identity is per draft, never the list index: keyboard focus
+            // cannot follow an earlier removal to a different source.
+            ui.push_id(("source_inspector", id), |ui| {
+                let draft = &mut panel.drafts[index];
+                let tag = draft.tag();
+                ui.horizontal_wrapped(|ui| {
+                    ui.strong(tag.label());
+                    if ui.checkbox(&mut draft.enabled, "enabled").changed() {
+                        commit = Some(index);
                     }
                 });
-        });
-    }
-    if let Some(index) = remove {
-        panel.remove(index, state);
-    } else if let Some(index) = reset {
-        panel.reset_entry(index, state);
-    } else if let Some(index) = commit {
-        panel.commit(index, state);
+                // Enabled state and kind-specific physical parameters first.
+                show_parameters(ui, draft, tag, &mut commit, index);
+                if let Some(error) = &draft.error {
+                    ui.colored_label(ui.visuals().error_fg_color, error);
+                }
+                egui::CollapsingHeader::new("Position & source actions")
+                    .default_open(true)
+                    .show(ui, |ui| {
+                        show_center(ui, draft, &mut commit, index);
+                        if uses_axis(tag) {
+                            show_axis(ui, draft, &mut commit, index);
+                        }
+                        ui.horizontal_wrapped(|ui| {
+                            if ui.button("Reset this source").clicked() {
+                                reset = true;
+                            }
+                            if ui.button("Remove source").clicked() {
+                                remove = true;
+                            }
+                        });
+                    });
+            });
+
+            if remove {
+                panel.remove(index, state);
+            } else if reset {
+                panel.reset_entry(index, state);
+            } else if let Some(index) = commit {
+                panel.commit(index, state);
+            }
+        }
     }
 
     advanced(ui, state, panel);
@@ -883,6 +987,60 @@ pub(crate) fn show_streamline_status(ui: &mut egui::Ui, state: &State) -> bool {
             false
         }
     }
+}
+
+fn entry_label(drafts: &[SourceDraft], index: usize) -> String {
+    let tag = drafts[index].tag();
+    let ordinal = drafts[..=index]
+        .iter()
+        .filter(|draft| draft.tag() == tag)
+        .count();
+    format!("{} {}", tag.label(), ordinal)
+}
+
+/// The Editing picker identifies the one inspected entry. Entries of the same
+/// kind are numbered in list order so two point charges stay distinguishable.
+fn show_editing(ui: &mut egui::Ui, panel: &mut SourcesPanelState) {
+    ui.horizontal_wrapped(|ui| {
+        ui.label("Editing");
+        let selected = panel
+            .selected_index()
+            .map(|index| entry_label(&panel.drafts, index))
+            .unwrap_or_else(|| "No source".to_owned());
+        let mut chosen = None;
+        egui::ComboBox::from_id_salt("source_inspector_editing")
+            .selected_text(selected)
+            .show_ui(ui, |ui| {
+                for index in 0..panel.drafts.len() {
+                    let label = entry_label(&panel.drafts, index);
+                    let selected = panel.selected_id == Some(panel.drafts[index].id);
+                    if ui.selectable_label(selected, label).clicked() {
+                        chosen = Some(panel.drafts[index].id);
+                    }
+                }
+            });
+        if let Some(id) = chosen {
+            panel.selected_id = Some(id);
+        }
+    });
+}
+
+fn show_inspector_summary(ui: &mut egui::Ui, state: &State) {
+    let enabled = state
+        .sources
+        .entries
+        .iter()
+        .filter(|entry| entry.enabled)
+        .count();
+    let display = match state.sources.display {
+        SourceDisplay::Electric => "Electric",
+        SourceDisplay::Magnetic => "Magnetic",
+        SourceDisplay::Both => "Both",
+    };
+    ui.label(format!(
+        "{display} field · {enabled} of {} sources enabled",
+        state.sources.entries.len()
+    ));
 }
 
 fn show_display(ui: &mut egui::Ui, state: &mut State, panel: &mut SourcesPanelState) {

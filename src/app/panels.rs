@@ -238,6 +238,10 @@ impl VfApp {
     }
 
     pub(crate) fn sync_panel_drafts_from_state(&mut self) {
+        // A whole-view restore may leave identical list positions with
+        // different sources. Discard the Sources inspector selection and any
+        // dirty/rejected draft for every restored adapter, including Sources.
+        self.sources.reset_source_inspector(&self.state.sources);
         match self.state.field_mode {
             FieldMode::Materials => self.material.sync_from(&self.state),
             FieldMode::Maxwell => self.maxwell.sync_from(&self.state),

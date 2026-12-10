@@ -156,6 +156,115 @@ fn node_rect(out: &egui::FullOutput, label: &str) -> Option<egui::Rect> {
         })
 }
 
+fn widget_rects(out: &egui::FullOutput) -> Vec<(egui::Role, String, egui::Rect)> {
+    let Some(update) = out.platform_output.accesskit_update.as_ref() else {
+        return Vec::new();
+    };
+    update
+        .nodes
+        .iter()
+        .filter_map(|(_, node)| {
+            let bounds = node.bounds()?;
+            let label = node
+                .label()
+                .or_else(|| node.value())
+                .unwrap_or_default()
+                .to_owned();
+            Some((
+                node.role(),
+                label,
+                egui::Rect::from_min_max(
+                    egui::pos2(bounds.x0 as f32, bounds.y0 as f32),
+                    egui::pos2(bounds.x1 as f32, bounds.y1 as f32),
+                ),
+            ))
+        })
+        .collect()
+}
+
+fn find_widget(out: &egui::FullOutput, label: &str) -> Option<(egui::Role, String, egui::Rect)> {
+    widget_rects(out)
+        .into_iter()
+        .find(|(_, text, _)| text == label)
+}
+
+fn find_option(out: &egui::FullOutput, label: &str) -> Option<egui::Rect> {
+    widget_rects(out)
+        .into_iter()
+        .find(|(role, text, _)| *role != egui::Role::ComboBox && text == label)
+        .map(|(_, _, rect)| rect)
+}
+
+fn combo_for_label(out: &egui::FullOutput, label: &str) -> Option<egui::Rect> {
+    let label_rect = find_widget(out, label)?.2;
+    widget_rects(out)
+        .into_iter()
+        .filter(|(role, _, _)| *role == egui::Role::ComboBox)
+        .filter(|(_, _, rect)| (rect.center().y - label_rect.center().y).abs() < 8.0)
+        .filter(|(_, _, rect)| rect.left() >= label_rect.right() - 2.0)
+        .min_by(|a, b| a.2.left().total_cmp(&b.2.left()))
+        .map(|(_, _, rect)| rect)
+}
+
+fn click_at(h: &mut Harness, pos: egui::Pos2) {
+    let pointer = |pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    h.frame(vec![pointer(true)]);
+    h.frame(vec![pointer(false)]);
+}
+
+fn select_editing(h: &mut Harness, option: &str) {
+    let out = h.idle();
+    let combo =
+        combo_for_label(&out, "Editing").expect("the Sources inspector shows an Editing picker");
+    click_at(h, combo.center());
+    let mut out = h.frame(Vec::new());
+    if find_option(&out, option).is_none() {
+        click_at(h, combo.center());
+        out = h.frame(Vec::new());
+    }
+    let target = find_option(&out, option)
+        .unwrap_or_else(|| panic!("the Editing picker offers {option:?}"))
+        .center();
+    click_at(h, target);
+    h.idle();
+}
+
+fn edit_spin(h: &mut Harness, label: &str, text: &str) {
+    let out = h.idle();
+    let label_rect = find_widget(&out, label)
+        .unwrap_or_else(|| panic!("the inspector paints {label}"))
+        .2;
+    let spin = widget_rects(&out)
+        .into_iter()
+        .filter(|(role, _, _)| *role == egui::Role::SpinButton)
+        .filter(|(_, _, rect)| (rect.center().y - label_rect.center().y).abs() < 8.0)
+        .filter(|(_, _, rect)| rect.left() >= label_rect.right() - 2.0)
+        .min_by(|a, b| a.2.left().total_cmp(&b.2.left()))
+        .unwrap_or_else(|| panic!("{label} has a spin button"))
+        .2;
+    h.click(spin.center());
+    // The focus frame selects the current text; type on the next frame.
+    h.idle();
+    h.frame(vec![egui::Event::Text(text.to_owned())]);
+    h.frame(vec![egui::Event::Key {
+        key: egui::Key::Enter,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    }]);
+    h.idle();
+}
+
+fn painted_text(out: &egui::FullOutput) -> String {
+    texts(out).join("\n")
+}
+
 #[test]
 fn flux_stop_anchors_to_the_real_integral_surface_control_in_wide_and_compact_layouts() {
     use vector_field_explorer::source_scene::FieldMode;
@@ -740,4 +849,142 @@ fn card_placement_avoids_the_target_and_stays_on_screen() {
 
     let unresolved = place_card(None, screen, size);
     assert!(screen.contains_rect(unresolved));
+}
+
+#[test]
+fn sources_inspector_rebinds_after_undo_and_same_length_load() {
+    use vector_field_explorer::source_scene::{FieldMode, SourceKindTag, SourceRecord};
+    use vector_field_explorer::sources::{Source, SourceKind};
+
+    let mut h = Harness::new(1200.0, 900.0);
+    h.app.layout.sources_expanded = true;
+    h.app.state.set_field_mode(FieldMode::Sources);
+    let mut ring = SourceKindTag::ChargedRing.default_source();
+    ring.kind = SourceKind::ChargedRing {
+        charge: 1.0,
+        radius: 1.0,
+    };
+    let mut second = SourceKindTag::PointCharge.default_source();
+    second.kind = SourceKind::PointCharge { charge: 2.0 };
+    let mut scene = h.app.state.sources.clone();
+    scene.entries.clear();
+    scene.add(ring).unwrap();
+    scene.add(second).unwrap();
+    h.app.state.set_source_scene(scene);
+    h.idle();
+
+    let first_before: Source = h.app.state.sources.entries[0].source;
+    let second_before: Source = h.app.state.sources.entries[1].source;
+    let history_before = h.app.history_len();
+
+    // Reverse only the second charge through the real Editing picker and
+    // Charge editor in the app's Sources panel.
+    select_editing(&mut h, "Point charge 1");
+    edit_spin(&mut h, "Charge", "-2");
+    let SourceKind::ChargedRing {
+        charge: first_charge,
+        ..
+    } = h.app.state.sources.entries[0].source.kind
+    else {
+        panic!("the first source stays a charged ring");
+    };
+    let SourceKind::PointCharge {
+        charge: second_charge,
+    } = h.app.state.sources.entries[1].source.kind
+    else {
+        panic!("the second source stays a point charge");
+    };
+    assert_eq!(second_charge, -2.0, "only the selected charge is reversed");
+    assert_eq!(first_charge, 1.0);
+    assert_eq!(
+        h.app.state.sources.entries[0].source, first_before,
+        "the unselected first source is untouched"
+    );
+    assert_eq!(
+        h.app.history_len(),
+        history_before + 1,
+        "reversing one charge records exactly one history edit"
+    );
+
+    assert!(h.app.undo_document(&h.ctx), "the charge edit is undoable");
+    h.idle();
+    assert_eq!(
+        h.app.state.sources.entries[0].source, first_before,
+        "Undo restores the second charge without changing the first"
+    );
+    assert_eq!(
+        h.app.state.sources.entries[1].source, second_before,
+        "Undo restores the reversed charge"
+    );
+
+    // Reject a radius, then load a same-length document with a different
+    // source adapter. The inspector must rebind to the committed entries and
+    // leave neither the selection nor the rejected draft behind.
+    select_editing(&mut h, "Charged ring 1");
+    edit_spin(&mut h, "Radius", "0");
+    let out = h.idle();
+    assert!(
+        painted_text(&out).contains("radius must be a positive number"),
+        "the rejected radius is visible on the ring draft"
+    );
+    assert_eq!(
+        h.app.state.sources.entries[0].source, first_before,
+        "a rejected radius never reaches the committed ring"
+    );
+
+    let mut snapshot = h.app.capture_document_for_test();
+    snapshot.view.source_entries = vec![
+        SourceRecord::from_source(&SourceKindTag::StraightWire.default_source()),
+        SourceRecord::from_source(&SourceKindTag::CurrentLoop.default_source()),
+    ];
+    h.app.apply_document_for_test(&snapshot);
+    h.idle();
+
+    assert_eq!(h.app.state.sources.entries.len(), 2);
+    assert!(matches!(
+        h.app.state.sources.entries[0].source.kind,
+        SourceKind::StraightWire { .. }
+    ));
+    assert!(matches!(
+        h.app.state.sources.entries[1].source.kind,
+        SourceKind::CurrentLoop { .. }
+    ));
+
+    // Reopen through the normal layout toggle and confirm the replacement
+    // entries paint with no stale error or editor from the old document.
+    h.app.layout.toggle_sources();
+    h.idle();
+    h.app.layout.toggle_sources();
+    let out = h.idle();
+    let text = painted_text(&out);
+    assert!(
+        !text.contains("radius must be a positive number"),
+        "the loaded document leaves no stale radius error: {text}"
+    );
+    assert!(
+        !text.contains("Source 1:"),
+        "the loaded document leaves no stale source error: {text}"
+    );
+    assert!(
+        find_widget(&out, "Current").is_some(),
+        "the selected replacement straight wire shows its Current editor"
+    );
+    assert_eq!(
+        find_widget(&out, "Point charge 1"),
+        None,
+        "the old Editing selection is gone"
+    );
+
+    // Keep the real Add target exercised: it still adds after the rebind.
+    let add = find_widget(&out, "Add")
+        .expect("the real Sources Add control is painted")
+        .2
+        .center();
+    h.click(add);
+    h.idle();
+    assert_eq!(
+        h.app.state.sources.entries.len(),
+        3,
+        "the real Add target still appends to the restored scene"
+    );
 }
