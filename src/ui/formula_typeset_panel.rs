@@ -216,6 +216,10 @@ fn show_ode_equation(ui: &mut Ui, state: &State, body_height: f32) -> Option<Str
                     ui.label(
                         "The current Formula text is invalid; the trajectory comes from the last valid solve. The rejected text is not shown and no linear fallback is used.",
                     );
+                } else if state.ode_error.is_some() && state.ode_solution.is_some() {
+                    // The text parses, but the live field cannot be integrated
+                    // (for example, a 3D Formula with a 2D Current-field scene).
+                    ui.label("The trajectory comes from the last valid solve.");
                 }
             });
         return None;

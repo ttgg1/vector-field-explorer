@@ -4094,6 +4094,95 @@ fn current_field_ode_reports_the_live_formula_rhs_and_the_last_valid_trajectory(
 }
 
 #[test]
+fn current_field_ode_keeps_the_last_valid_notice_after_a_valid_formula_solve_failure() {
+    let ctx = context();
+    let mut app = VfApp::new();
+    app.layout.help_visible = false;
+    let source = "(t, -3*x)";
+    app.state.set_formula(source.into());
+    let wide = vec2(1280.0, 1000.0);
+    app_idle(&ctx, &mut app, wide, 3);
+    click_app_label(&ctx, &mut app, wide, "ODE");
+    click_app_button(&ctx, &mut app, "Open ODE");
+    app_idle(&ctx, &mut app, wide, 3);
+    click_app_label(&ctx, &mut app, wide, "Current field");
+    assert_eq!(app.state.field_mode, FieldMode::Ode);
+    assert_eq!(
+        app.state.ode.source,
+        vector_field_explorer::ode::OdeSource::CurrentField
+    );
+    let solution = app
+        .state
+        .ode_solution
+        .clone()
+        .expect("valid Current field solve");
+    assert!(app.state.parse_error.is_empty());
+    click_app_button(&ctx, &mut app, TOGGLE_SHOW);
+    app_idle(&ctx, &mut app, wide, 3);
+
+    // Edit the live Formula text to a valid 3D field while the ODE scene is
+    // still 2D. The text parses, but the solver rejects the dimension mismatch
+    // and retains the previous trajectory.
+    click_app_label(&ctx, &mut app, wide, "Formula");
+    replace_editor_text(&ctx, &mut app, wide, source, "(t, -3*x, 0)");
+    click_app_label(&ctx, &mut app, wide, "ODE");
+    app_idle(&ctx, &mut app, wide, 3);
+    assert!(app.formula_typeset.open);
+    assert_eq!(
+        app.state.ode.source,
+        vector_field_explorer::ode::OdeSource::CurrentField
+    );
+
+    assert!(
+        app.state.parse_error.is_empty(),
+        "the 3D Formula text parses: {}",
+        app.state.parse_error
+    );
+    assert!(
+        app.state.ode_error.is_some(),
+        "the 2D Current-field scene cannot integrate the 3D field"
+    );
+    assert!(
+        std::sync::Arc::ptr_eq(app.state.ode_solution.as_ref().unwrap(), &solution),
+        "the last valid trajectory is retained"
+    );
+
+    let output = app_output(&ctx, &mut app, wide, Vec::new());
+    let painted = texts(&output);
+    let generic_notice = "The trajectory comes from the last valid solve.";
+    let invalid_notice = "The current Formula text is invalid; the trajectory comes from the last valid solve. The rejected text is not shown and no linear fallback is used.";
+    let summary = domain_summary(&app.state.domain, app.state.field.dimension >= 3);
+    let rhs = format!(
+        "Right-hand side: the live Formula field, {}D over its durable domain {summary}.",
+        app.state.field.dimension
+    );
+    let time_explanation = "ODE integrates this field at solver-local time. Formula uses shared playback time, so no equation or Open in Formula transfer is offered.";
+
+    assert!(
+        accesskit_has_text(&output, generic_notice),
+        "a valid text with a failed solve keeps the generic last-valid notice; painted={painted:?}"
+    );
+    assert!(
+        !accesskit_has_text(&output, invalid_notice),
+        "a valid text must not claim the Formula text is invalid; painted={painted:?}"
+    );
+    assert!(
+        painted.iter().any(|text| text == &rhs),
+        "the retained field still shows the durable RHS identity; painted={painted:?}"
+    );
+    assert!(
+        painted.iter().any(|text| text == time_explanation),
+        "the time explanation stays visible; painted={painted:?}"
+    );
+    assert!(
+        !nodes(&output)
+            .iter()
+            .any(|(role, text)| *role == egui::Role::Button && text == "Open in Formula"),
+        "Current field must not offer an Open in Formula action"
+    );
+}
+
+#[test]
 fn compact_current_field_equation_opens_and_explains_the_live_formula_field() {
     let ctx = context();
     let mut app = VfApp::new();
