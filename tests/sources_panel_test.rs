@@ -13,7 +13,7 @@ use vector_field_explorer::source_scene::{
     FamilyColors, FieldMode, SourceDisplay, SourceEntry, SourceFamilyStatus, SourceKindTag,
     SourceSampling,
 };
-use vector_field_explorer::sources::SourceKind;
+use vector_field_explorer::sources::{MAX_SOURCES, SourceKind};
 use vector_field_explorer::ui::appearance_panel::{AppearanceEdit, apply_edit};
 use vector_field_explorer::ui::formula_bar::{self, FormulaBarState};
 use vector_field_explorer::ui::layout::{LayoutState, SheetState};
@@ -268,6 +268,58 @@ fn click_sources(
         );
         output.textures_delta.clear();
     }
+}
+
+/// Click a DragValue, let it enter text mode, replace the selected text with
+/// `text`, and press Enter to commit. This is the real pointer/text path a
+/// student uses, not a direct draft assignment.
+fn edit_spin_text(
+    ctx: &egui::Context,
+    width: f32,
+    state: &mut State,
+    panel: &mut SourcesPanelState,
+    compact: bool,
+    rect: Rect,
+    text: &str,
+) {
+    click_sources(ctx, width, rect.center(), state, panel, compact);
+    // The focus frame selects all of the current value; type in the next frame.
+    let _ = paint_panel(ctx, width, state, panel, compact, 1);
+    let _ = show_sources_frame_events(
+        ctx,
+        width,
+        state,
+        panel,
+        compact,
+        vec![egui::Event::Text(text.to_owned())],
+    );
+    let _ = show_sources_frame_events(
+        ctx,
+        width,
+        state,
+        panel,
+        compact,
+        vec![egui::Event::Key {
+            key: egui::Key::Enter,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }],
+    );
+    let _ = paint_panel(ctx, width, state, panel, compact, 1);
+}
+
+fn selected_combo_text(nodes: &[WidgetNode], label: &str) -> String {
+    let label_node = find(nodes, label).unwrap_or_else(|| panic!("{label} label is painted"));
+    nodes
+        .iter()
+        .filter(|node| node.role == egui::Role::ComboBox)
+        .filter(|node| (node.rect.center().y - label_node.rect.center().y).abs() < 8.0)
+        .filter(|node| node.rect.left() >= label_node.rect.right() - 2.0)
+        .min_by(|a, b| a.rect.left().total_cmp(&b.rect.left()))
+        .map(|node| node.label.clone())
+        .unwrap_or_else(|| panic!("{label} has no combo box"))
 }
 
 fn show_formula_frame(
@@ -2803,5 +2855,306 @@ fn magnetic_solenoid_streamlines_explain_model_and_refusals() {
         );
         assert!(matches!(state.scene_flow(), SceneFlow::Unavailable));
         assert!(state.scene_flow().eval(glam::Vec3::ZERO, 0.0).is_none());
+    }
+}
+
+fn point_charge(charge: f64) -> vector_field_explorer::sources::Source {
+    let mut source = SourceKindTag::PointCharge.default_source();
+    source.kind = SourceKind::PointCharge { charge };
+    source
+}
+
+#[test]
+fn one_source_inspector_keeps_edits_on_the_selected_entry() {
+    for (width, compact) in [(1200.0, false), (390.0, true)] {
+        let ctx = context();
+        let mut state = State::new(true);
+        state.set_field_mode(FieldMode::Sources);
+        let mut scene = state.sources.clone();
+        scene.entries.clear();
+        scene.add(point_charge(1.0)).unwrap();
+        scene.add(point_charge(2.0)).unwrap();
+        state.set_source_scene(scene);
+        let mut panel = SourcesPanelState::default();
+
+        // Pick the second of two same-kind entries through the Editing picker.
+        select_combo_option(
+            &ctx,
+            width,
+            &mut state,
+            &mut panel,
+            compact,
+            "Editing",
+            "Point charge 2",
+        );
+
+        let painted = nodes(&paint_panel(
+            &ctx, width, &mut state, &mut panel, compact, 1,
+        ));
+        assert_eq!(
+            painted
+                .iter()
+                .filter(|node| node.role == egui::Role::Label && node.label == "Charge")
+                .count(),
+            1,
+            "{width} pt: only the selected source paints a Charge editor"
+        );
+        let charge = drag_value_for(&painted, "Charge")
+            .unwrap_or_else(|| panic!("{width} pt: the inspector paints a Charge editor"));
+        let editing = combo_for(&painted, "Editing")
+            .unwrap_or_else(|| panic!("{width} pt: the Editing picker is painted"));
+        let add = find(&painted, "Add")
+            .unwrap_or_else(|| panic!("{width} pt: Add is painted"))
+            .rect;
+        for rect in [charge, editing, add] {
+            assert!(
+                rect.left() >= 0.0 && rect.right() <= width,
+                "{width} pt: primary control {rect:?} must stay inside the panel"
+            );
+        }
+
+        edit_spin_text(&ctx, width, &mut state, &mut panel, compact, charge, "-2");
+
+        let charges: Vec<f64> = state
+            .sources
+            .entries
+            .iter()
+            .map(|entry| match entry.source.kind {
+                SourceKind::PointCharge { charge } => charge,
+                _ => panic!("{width} pt: the fixture is two point charges"),
+            })
+            .collect();
+        assert_eq!(
+            charges,
+            vec![1.0, -2.0],
+            "{width} pt: only the selected second charge is reversed"
+        );
+    }
+}
+
+#[test]
+fn source_inspector_lifecycle_never_retargets_a_draft() {
+    // A rejected radius stays local to the ring draft while selection moves.
+    {
+        let ctx = context();
+        let mut state = State::new(true);
+        state.set_field_mode(FieldMode::Sources);
+        let mut scene = state.sources.clone();
+        scene.entries.clear();
+        scene
+            .add(SourceKindTag::ChargedRing.default_source())
+            .unwrap();
+        scene.add(point_charge(2.0)).unwrap();
+        state.set_source_scene(scene);
+        let original = state.sources.entries[0].source;
+        let mut panel = SourcesPanelState::default();
+
+        select_combo_option(
+            &ctx,
+            1200.0,
+            &mut state,
+            &mut panel,
+            false,
+            "Editing",
+            "Charged ring 1",
+        );
+        let painted = nodes(&paint_panel(&ctx, 1200.0, &mut state, &mut panel, false, 1));
+        let radius = drag_value_for(&painted, "Radius").expect("the ring inspector shows radius");
+        edit_spin_text(&ctx, 1200.0, &mut state, &mut panel, false, radius, "0");
+        let painted = nodes(&paint_panel(&ctx, 1200.0, &mut state, &mut panel, false, 1));
+        assert!(
+            painted
+                .iter()
+                .any(|node| node.label.contains("radius must be a positive number")),
+            "the rejected radius is shown on its own draft"
+        );
+        assert_eq!(
+            state.sources.entries[0].source, original,
+            "a rejected radius never reaches the committed ring"
+        );
+
+        select_combo_option(
+            &ctx,
+            1200.0,
+            &mut state,
+            &mut panel,
+            false,
+            "Editing",
+            "Point charge 1",
+        );
+        let painted = nodes(&paint_panel(&ctx, 1200.0, &mut state, &mut panel, false, 1));
+        assert!(
+            !painted
+                .iter()
+                .any(|node| node.label.contains("radius must be a positive number")),
+            "another source never shows the ring's rejected edit"
+        );
+
+        select_combo_option(
+            &ctx,
+            1200.0,
+            &mut state,
+            &mut panel,
+            false,
+            "Editing",
+            "Charged ring 1",
+        );
+        let painted = nodes(&paint_panel(&ctx, 1200.0, &mut state, &mut panel, false, 1));
+        assert!(
+            painted
+                .iter()
+                .any(|node| node.label.contains("radius must be a positive number")),
+            "the ring's rejection is still visible when selection returns"
+        );
+        assert_eq!(
+            state.sources.entries[0].source, original,
+            "visiting another source cannot commit the rejected ring draft"
+        );
+        assert_eq!(
+            state.sources.entries[1].source,
+            point_charge(2.0),
+            "the other source is untouched"
+        );
+    }
+
+    // Add appends and selects the new entry.
+    {
+        let ctx = context();
+        let mut state = State::new(true);
+        state.set_field_mode(FieldMode::Sources);
+        let mut panel = SourcesPanelState::default();
+        let painted = nodes(&paint_panel(&ctx, 1200.0, &mut state, &mut panel, false, 2));
+        let add = find(&painted, "Add").expect("Add is painted").rect.center();
+        click_sources(&ctx, 1200.0, add, &mut state, &mut panel, false);
+        let painted = nodes(&paint_panel(&ctx, 1200.0, &mut state, &mut panel, false, 1));
+        assert_eq!(state.sources.entries.len(), 1);
+        assert_eq!(
+            selected_combo_text(&painted, "Editing"),
+            "Point charge 1",
+            "Add selects the new entry"
+        );
+
+        let add = find(&painted, "Add").expect("Add is painted").rect.center();
+        click_sources(&ctx, 1200.0, add, &mut state, &mut panel, false);
+        let painted = nodes(&paint_panel(&ctx, 1200.0, &mut state, &mut panel, false, 1));
+        assert_eq!(state.sources.entries.len(), 2);
+        assert_eq!(
+            selected_combo_text(&painted, "Editing"),
+            "Point charge 2",
+            "each Add selects its new entry, including the second of a kind"
+        );
+    }
+
+    // At the cap, Add is disabled and cannot move selection or mutate the scene.
+    {
+        let ctx = context();
+        let mut state = State::new(true);
+        state.set_field_mode(FieldMode::Sources);
+        let mut scene = state.sources.clone();
+        scene.entries.clear();
+        for index in 0..MAX_SOURCES {
+            let mut source = SourceKindTag::PointCharge.default_source();
+            source.center = glam::DVec3::new(10.0 + index as f64, 0.0, 0.0);
+            scene.add(source).unwrap();
+        }
+        state.set_source_scene(scene);
+        let mut panel = SourcesPanelState::default();
+        let _ = paint_panel(&ctx, 1200.0, &mut state, &mut panel, false, 2);
+        select_combo_option(
+            &ctx,
+            1200.0,
+            &mut state,
+            &mut panel,
+            false,
+            "Editing",
+            "Point charge 2",
+        );
+        let painted = nodes(&paint_panel(&ctx, 1200.0, &mut state, &mut panel, false, 1));
+        let add = find(&painted, "Add").expect("Add is painted");
+        assert!(add.disabled, "Add is disabled at the source cap");
+        let before = selected_combo_text(&painted, "Editing");
+        click_sources(
+            &ctx,
+            1200.0,
+            add.rect.center(),
+            &mut state,
+            &mut panel,
+            false,
+        );
+        let painted = nodes(&paint_panel(&ctx, 1200.0, &mut state, &mut panel, false, 1));
+        assert_eq!(
+            selected_combo_text(&painted, "Editing"),
+            before,
+            "a disabled Add leaves selection unchanged"
+        );
+        assert_eq!(state.sources.entries.len(), MAX_SOURCES);
+    }
+
+    // Remove selects the next entry, then the previous, then shows empty.
+    {
+        let ctx = context();
+        let mut state = State::new(true);
+        state.set_field_mode(FieldMode::Sources);
+        let mut scene = state.sources.clone();
+        scene.entries.clear();
+        scene
+            .add(SourceKindTag::PointCharge.default_source())
+            .unwrap();
+        scene
+            .add(SourceKindTag::ChargedRing.default_source())
+            .unwrap();
+        scene
+            .add(SourceKindTag::StraightWire.default_source())
+            .unwrap();
+        state.set_source_scene(scene);
+        let mut panel = SourcesPanelState::default();
+
+        select_combo_option(
+            &ctx,
+            1200.0,
+            &mut state,
+            &mut panel,
+            false,
+            "Editing",
+            "Charged ring 1",
+        );
+        let painted = nodes(&paint_panel(&ctx, 1200.0, &mut state, &mut panel, false, 1));
+        let remove = find(&painted, "Remove source")
+            .expect("the selected inspector offers Remove source")
+            .rect
+            .center();
+        click_sources(&ctx, 1200.0, remove, &mut state, &mut panel, false);
+        let painted = nodes(&paint_panel(&ctx, 1200.0, &mut state, &mut panel, false, 1));
+        assert_eq!(state.sources.entries.len(), 2);
+        assert_eq!(
+            selected_combo_text(&painted, "Editing"),
+            "Straight wire 1",
+            "removing the middle entry selects its next neighbor"
+        );
+
+        let remove = find(&painted, "Remove source")
+            .expect("Remove source is still available")
+            .rect
+            .center();
+        click_sources(&ctx, 1200.0, remove, &mut state, &mut panel, false);
+        let painted = nodes(&paint_panel(&ctx, 1200.0, &mut state, &mut panel, false, 1));
+        assert_eq!(state.sources.entries.len(), 1);
+        assert_eq!(
+            selected_combo_text(&painted, "Editing"),
+            "Point charge 1",
+            "removing the last entry selects its previous neighbor"
+        );
+
+        let remove = find(&painted, "Remove source")
+            .expect("Remove source is still available")
+            .rect
+            .center();
+        click_sources(&ctx, 1200.0, remove, &mut state, &mut panel, false);
+        let painted = nodes(&paint_panel(&ctx, 1200.0, &mut state, &mut panel, false, 1));
+        assert!(state.sources.entries.is_empty());
+        assert!(
+            find(&painted, "No sources yet. Add one to sample a field.").is_some(),
+            "removing the only entry shows the empty state"
+        );
     }
 }
