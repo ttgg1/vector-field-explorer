@@ -3224,3 +3224,44 @@ fn controls_toggle_traces_only_eligible_source_fields() {
     panel.click(position);
     assert!(!panel.state.streamlines);
 }
+
+#[test]
+fn materials_features_disable_click_and_explain_a_saved_seed_count() {
+    use vector_field_explorer::material::{MaterialCase, MaterialScene, MaterialView};
+
+    let mut panel = NamedLayouts::new(SeedLayoutLibrary::default());
+    panel.state.set_mode(true);
+    panel.state.set_field_mode(FieldMode::Materials);
+    panel
+        .state
+        .set_material_scene(MaterialScene {
+            case: MaterialCase::DielectricSphere,
+            view: MaterialView::Applied,
+            ..MaterialScene::default()
+        })
+        .unwrap();
+    panel.idle();
+
+    let out = panel.idle();
+    assert_eq!(
+        widget_disabled(&out, "Click"),
+        Some(true),
+        "Materials genuinely disables the Click seed option"
+    );
+
+    panel
+        .state
+        .commit_seed_layout(SeedLayout {
+            seeds: vec![SeedPoint {
+                position: Vec3::ZERO,
+                anchor: None,
+            }],
+        })
+        .expect("the in-domain seed commits");
+    let out = panel.idle();
+    let text = painted(&out);
+    assert!(
+        text.contains("saved seed layout") && text.contains("Controls → Features"),
+        "a saved Formula layout explains the read-only count and points to the editor: {text}"
+    );
+}

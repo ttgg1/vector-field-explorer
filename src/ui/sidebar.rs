@@ -2891,12 +2891,16 @@ fn show_inner(
                             StreamlineSeedMode::Auto,
                             "Auto",
                         );
-                        ui.selectable_value(
-                            &mut controls.seed_mode,
-                            StreamlineSeedMode::Click,
-                            "Click",
+                        ui.add_enabled(
+                            false,
+                            egui::Button::selectable(
+                                controls.seed_mode == StreamlineSeedMode::Click,
+                                "Click",
+                            ),
                         )
-                        .on_disabled_hover_text("Click seeding is unavailable in Materials.");
+                        .on_disabled_hover_text(
+                            "Click seeding is unavailable in Materials. A saved Formula layout still paints; edit it in Formula → Controls → Features.",
+                        );
                     });
                     if controls.seed_mode == StreamlineSeedMode::Click
                         && state.seed_layout().is_empty()
@@ -2926,6 +2930,9 @@ fn show_inner(
                             });
                         },
                     );
+                    if !state.seed_layout().is_empty() {
+                        ui.label("A saved seed layout fixes the streamline count; switch to Formula and open Controls → Features to edit it.");
+                    }
                 }
             }
             ui.label("Particles and click seeding are unavailable in Materials.");

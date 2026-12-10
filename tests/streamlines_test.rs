@@ -1365,24 +1365,45 @@ fn applied_material_streamlines_are_exposed_in_normal_controls() {
             })
             .expect("normal Controls panel exposes Streamlines for Applied Materials");
         assert!(!disabled, "valid Applied {case:?} enables streamlines");
-        if case == MaterialCase::DielectricSphere {
-            let committed = app.state.material.clone();
-            let formula = app.state.formula.clone();
-            click_app_checkbox(&ctx, &mut app, "Streamlines");
-            app_idle(&ctx, &mut app, 3);
-            assert!(app.state.streamlines);
-            assert_eq!(
-                app.state.material, committed,
-                "the material experiment is preserved"
-            );
-            assert_eq!(app.state.formula, formula, "dormant Formula is preserved");
-            assert!(
-                !app.state.snapshot().lines.is_empty(),
-                "the normal app traces Applied"
-            );
-            click_app_checkbox(&ctx, &mut app, "Streamlines");
-            app_idle(&ctx, &mut app, 3);
-        }
+        let outline_only = app.state.snapshot().lines.len();
+        assert!(
+            outline_only > 0,
+            "Applied {case:?} still paints its case outline"
+        );
+        let committed = app.state.material.clone();
+        let formula = app.state.formula.clone();
+        click_app_checkbox(&ctx, &mut app, "Streamlines");
+        app_idle(&ctx, &mut app, 3);
+        assert!(app.state.streamlines);
+        assert_eq!(
+            app.state.material, committed,
+            "the material experiment is preserved"
+        );
+        assert_eq!(app.state.formula, formula, "dormant Formula is preserved");
+        let traced = app.state.snapshot();
+        assert!(
+            traced.lines.len() > outline_only,
+            "the normal app appends trace segments for Applied {case:?}: \
+             outline {outline_only}, total {}",
+            traced.lines.len()
+        );
+        let trace = &traced.lines[outline_only..];
+        assert!(
+            trace.iter().any(|line| {
+                let a = Vec3::new(line.a[0], line.a[1], line.a[2]);
+                let b = Vec3::new(line.b[0], line.b[1], line.b[2]);
+                a.is_finite() && b.is_finite() && a != b
+            }),
+            "Applied {case:?} adds a finite non-degenerate trace segment"
+        );
+        click_app_checkbox(&ctx, &mut app, "Streamlines");
+        app_idle(&ctx, &mut app, 3);
+        assert!(!app.state.streamlines);
+        assert_eq!(
+            app.state.snapshot().lines.len(),
+            outline_only,
+            "disabling Streamlines returns Applied {case:?} to its outline only"
+        );
     }
     for view in [MaterialView::Total, MaterialView::Response] {
         app.state
@@ -1545,6 +1566,34 @@ fn material_applied_streamlines_project_onto_plane_and_stop_for_normal_field() {
     assert_eq!(
         state.scene_flow().eval(seed, 17.0),
         Some(frame.project(Vec3::new(1.0, 2.0, 3.0)))
+    );
+
+    // The normal snapshot route appends the plane-projected Applied trace after
+    // the case outline; the streamlines toggle is the only thing that changes.
+    state.refresh_material_sampling();
+    assert!(!state.streamlines, "the fixture starts with tracing off");
+    let outline_only = state.snapshot().lines.len();
+    assert!(outline_only > 0, "the plane slice still paints its outline");
+    state.set_streamlines(true);
+    let traced = state.snapshot();
+    assert!(
+        traced.lines.len() > outline_only,
+        "enabling Streamlines appends plane trace segments: outline {outline_only}, total {}",
+        traced.lines.len()
+    );
+    let projected = frame.project(Vec3::new(1.0, 2.0, 3.0)).normalize();
+    assert!(
+        traced.lines[outline_only..].iter().any(|line| {
+            let a = Vec3::new(line.a[0], line.a[1], line.a[2]);
+            let b = Vec3::new(line.b[0], line.b[1], line.b[2]);
+            let direction = (b - a).normalize();
+            a.is_finite()
+                && b.is_finite()
+                && a != b
+                && direction.is_finite()
+                && direction.dot(projected).abs() > 0.99
+        }),
+        "the plane trace follows the projected Applied flow"
     );
 
     let normal_scene = MaterialScene {

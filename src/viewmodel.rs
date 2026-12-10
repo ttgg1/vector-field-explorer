@@ -5578,8 +5578,11 @@ impl State {
             };
         }
         if self.field_mode == FieldMode::Materials {
-            // Arrows plus only the selected case's simple outline. No
-            // particles, streamlines, click seeds, glyphs or scalar plot.
+            // Arrows plus the selected case's simple outline and, when enabled,
+            // the Applied trace. No particles, click seeds, glyphs or scalar
+            // plot. The trace gates (view, field, magnitude, Streamlines, saved
+            // layouts) stay inside `streamlines_snapshot_with_styles` so it is
+            // refused exactly like every other field mode.
             let arrows = if self.arrows {
                 self.material_sampling
                     .as_ref()
@@ -5597,7 +5600,7 @@ impl State {
             );
             let opacity = sanitized_opacity(resolved.opacity);
             let width_multiplier = sanitized_width_for_style(resolved.width);
-            let lines = material_outline(&self.material, &self.scene_domain(), plane.as_ref())
+            let mut lines = material_outline(&self.material, &self.scene_domain(), plane.as_ref())
                 .into_iter()
                 .map(|segment| LineInstanceGPU {
                     a: [segment.a[0], segment.a[1], segment.a[2], 1.0],
@@ -5610,6 +5613,17 @@ impl State {
                     color: styled_teaching_line_color(segment.color, opacity, resolved.color),
                 })
                 .collect::<Vec<_>>();
+            // Use the current Material sampling arrows for the trace colour
+            // statistics, matching the Sources adapter. The outline above is
+            // preserved even when the trace is empty.
+            lines.extend(
+                self.streamlines_snapshot_with_styles(
+                    self.material_sampling
+                        .as_ref()
+                        .map_or(&[], |sampling| sampling.arrows.as_slice()),
+                    styles,
+                ),
+            );
             return SceneGPU {
                 arrows: Arc::new(arrows),
                 lines: Arc::new(lines),
