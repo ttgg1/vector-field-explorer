@@ -438,6 +438,7 @@ struct Node {
     label: Option<String>,
     value: Option<String>,
     rect: egui::Rect,
+    expanded: Option<bool>,
 }
 
 impl Node {
@@ -479,6 +480,7 @@ fn nodes(output: &egui::FullOutput) -> Vec<Node> {
                     egui::pos2(bounds.x0 as f32, bounds.y0 as f32),
                     egui::pos2(bounds.x1 as f32, bounds.y1 as f32),
                 ),
+                expanded: node.is_expanded(),
             })
         })
         .collect()
@@ -738,4 +740,96 @@ fn probe_cards_keep_their_own_quantity_and_family() {
     );
     assert!(s.state.probe_surfaces().is_empty());
     assert_eq!(s.state.probe_loops().len(), 1);
+}
+
+/// The per-card `Geometry & sampling` disclosures, in card order.
+fn geometry_headers(nodes: &[Node]) -> Vec<&Node> {
+    let mut headers: Vec<&Node> = nodes
+        .iter()
+        .filter(|node| node.text() == Some("Geometry & sampling"))
+        .collect();
+    headers.sort_by(|a, b| a.rect.center().y.total_cmp(&b.rect.center().y));
+    headers
+}
+
+fn add_two_spheres(s: &mut Sidebar) {
+    open_probes(s);
+    click_label(s, "Add sphere");
+    click_label(s, "Add sphere");
+    s.idle();
+    assert_eq!(s.state.probe_surfaces().len(), 2);
+}
+
+#[test]
+fn removing_the_open_card_does_not_open_the_surviving_closed_card() {
+    let mut s = Sidebar::new(FieldMode::Sources);
+    add_two_spheres(&mut s);
+
+    let rows = nodes(&s.idle());
+    let headers = geometry_headers(&rows);
+    assert_eq!(headers.len(), 2, "both surface cards expose geometry");
+    assert_eq!(headers[0].expanded, Some(false));
+    assert_eq!(headers[1].expanded, Some(false));
+
+    // Open only the first card's geometry.
+    s.click(headers[0].center());
+    let rows = nodes(&s.idle());
+    let headers = geometry_headers(&rows);
+    assert_eq!(headers[0].expanded, Some(true));
+    assert_eq!(headers[1].expanded, Some(false));
+
+    // Remove the first card through its own Remove.
+    let remove = find_node(&rows, "Remove")
+        .expect("the open first card exposes its Remove")
+        .center();
+    s.click(remove);
+    s.idle();
+    assert_eq!(
+        s.state.probe_surfaces().len(),
+        1,
+        "Remove deletes exactly the first surface"
+    );
+
+    // The surviving (formerly second) card must keep its closed disclosure.
+    let rows = nodes(&s.idle());
+    let headers = geometry_headers(&rows);
+    assert_eq!(headers.len(), 1);
+    assert_eq!(
+        headers[0].expanded,
+        Some(false),
+        "removing an earlier card must not move its open geometry onto the survivor"
+    );
+}
+
+#[test]
+fn removing_a_closed_card_does_not_close_the_surviving_open_card() {
+    let mut s = Sidebar::new(FieldMode::Sources);
+    add_two_spheres(&mut s);
+
+    let rows = nodes(&s.idle());
+    let headers = geometry_headers(&rows);
+    assert_eq!(headers.len(), 2);
+    // Open only the second card's geometry.
+    s.click(headers[1].center());
+    let rows = nodes(&s.idle());
+    let headers = geometry_headers(&rows);
+    assert_eq!(headers[0].expanded, Some(false));
+    assert_eq!(headers[1].expanded, Some(true));
+
+    // A structural removal outside the panel (undo/load-shaped) removes the
+    // first, closed card.
+    assert!(s.state.remove_probe_surface(0));
+    for _ in 0..3 {
+        s.idle();
+    }
+    assert_eq!(s.state.probe_surfaces().len(), 1);
+
+    let rows = nodes(&s.idle());
+    let headers = geometry_headers(&rows);
+    assert_eq!(headers.len(), 1);
+    assert_eq!(
+        headers[0].expanded,
+        Some(true),
+        "removing a closed earlier card must not close the surviving open geometry"
+    );
 }

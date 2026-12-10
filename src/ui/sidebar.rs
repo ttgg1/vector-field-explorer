@@ -1588,6 +1588,13 @@ pub struct ProbeControls {
     tour_revealed_stop: Option<usize>,
     synced_surfaces: Vec<GaussianSurface>,
     synced_loops: Vec<CirculationLoop>,
+    /// Session-only card identities, parallel to the committed lists. They
+    /// keep each card's disclosure and widget memory with that card when an
+    /// earlier card is removed, unlike a list index. Never persisted.
+    surface_card_ids: Vec<u64>,
+    loop_card_ids: Vec<u64>,
+    next_surface_card_id: u64,
+    next_loop_card_id: u64,
 }
 
 impl ProbeControls {
@@ -1611,24 +1618,200 @@ impl ProbeControls {
 
 impl ProbeControls {
     /// Follow the committed geometry only when it actually changed, so a
-    /// rejected edit keeps its draft and message in place.
+    /// rejected edit keeps its draft and message in place. A change observed
+    /// here did not come through the panel, so single insertions/removals are
+    /// matched by value to keep the surviving cards' identities; any other
+    /// structural change rebuilds the card IDs (closing disclosures safely)
+    /// instead of reusing an unrelated identity.
     fn sync(&mut self, state: &State) {
         if self.synced_surfaces != state.probe_surfaces() {
-            self.synced_surfaces = state.probe_surfaces().to_vec();
-            self.surface_drafts = self.synced_surfaces.clone();
+            let old = std::mem::take(&mut self.synced_surfaces);
+            let new = state.probe_surfaces().to_vec();
+            self.reconcile_surface_cards(&old, &new);
+            self.synced_surfaces = new.clone();
+            self.surface_drafts = new;
         }
         if self.synced_loops != state.probe_loops() {
-            self.synced_loops = state.probe_loops().to_vec();
-            self.loop_drafts = self.synced_loops.clone();
+            let old = std::mem::take(&mut self.synced_loops);
+            let new = state.probe_loops().to_vec();
+            self.reconcile_loop_cards(&old, &new);
+            self.synced_loops = new.clone();
+            self.loop_drafts = new;
         }
     }
 
     fn resync(&mut self, state: &State) {
+        let surfaces = state.probe_surfaces().to_vec();
+        let old_surfaces = self.synced_surfaces.clone();
+        self.reconcile_surface_cards(&old_surfaces, &surfaces);
+        self.synced_surfaces = surfaces.clone();
+        self.surface_drafts = surfaces;
+
+        let loops = state.probe_loops().to_vec();
+        let old_loops = self.synced_loops.clone();
+        self.reconcile_loop_cards(&old_loops, &loops);
+        self.synced_loops = loops.clone();
+        self.loop_drafts = loops;
+    }
+
+    /// Follow a surface the panel just appended. Adding only ever pushes, so
+    /// the new card identity goes at the end and every existing card keeps
+    /// its disclosure and widget memory.
+    fn after_add_surface(&mut self, state: &State) {
         self.synced_surfaces = state.probe_surfaces().to_vec();
         self.surface_drafts = self.synced_surfaces.clone();
+        if self.surface_card_ids.len() + 1 == self.surface_drafts.len() {
+            let id = self.fresh_surface_card_id();
+            self.surface_card_ids.push(id);
+        } else {
+            self.rebuild_surface_card_ids(self.surface_drafts.len());
+        }
+    }
+
+    fn after_add_loop(&mut self, state: &State) {
         self.synced_loops = state.probe_loops().to_vec();
         self.loop_drafts = self.synced_loops.clone();
+        if self.loop_card_ids.len() + 1 == self.loop_drafts.len() {
+            let id = self.fresh_loop_card_id();
+            self.loop_card_ids.push(id);
+        } else {
+            self.rebuild_loop_card_ids(self.loop_drafts.len());
+        }
     }
+
+    /// Follow a surface the panel just removed through a known index, so the
+    /// surviving cards keep their IDs even when two surfaces compare equal.
+    fn after_remove_surface(&mut self, state: &State, index: usize) {
+        self.synced_surfaces = state.probe_surfaces().to_vec();
+        self.surface_drafts = self.synced_surfaces.clone();
+        if index < self.surface_card_ids.len()
+            && self.surface_card_ids.len() == self.surface_drafts.len() + 1
+        {
+            self.surface_card_ids.remove(index);
+        } else {
+            self.rebuild_surface_card_ids(self.surface_drafts.len());
+        }
+    }
+
+    fn after_remove_loop(&mut self, state: &State, index: usize) {
+        self.synced_loops = state.probe_loops().to_vec();
+        self.loop_drafts = self.synced_loops.clone();
+        if index < self.loop_card_ids.len()
+            && self.loop_card_ids.len() == self.loop_drafts.len() + 1
+        {
+            self.loop_card_ids.remove(index);
+        } else {
+            self.rebuild_loop_card_ids(self.loop_drafts.len());
+        }
+    }
+
+    fn fresh_surface_card_id(&mut self) -> u64 {
+        let id = self.next_surface_card_id;
+        self.next_surface_card_id = self.next_surface_card_id.wrapping_add(1);
+        id
+    }
+
+    fn fresh_loop_card_id(&mut self) -> u64 {
+        let id = self.next_loop_card_id;
+        self.next_loop_card_id = self.next_loop_card_id.wrapping_add(1);
+        id
+    }
+
+    fn rebuild_surface_card_ids(&mut self, len: usize) {
+        self.surface_card_ids.clear();
+        for _ in 0..len {
+            let id = self.fresh_surface_card_id();
+            self.surface_card_ids.push(id);
+        }
+    }
+
+    fn rebuild_loop_card_ids(&mut self, len: usize) {
+        self.loop_card_ids.clear();
+        for _ in 0..len {
+            let id = self.fresh_loop_card_id();
+            self.loop_card_ids.push(id);
+        }
+    }
+
+    fn reconcile_surface_cards(&mut self, old: &[GaussianSurface], new: &[GaussianSurface]) {
+        if self.surface_card_ids.len() != old.len() {
+            self.rebuild_surface_card_ids(new.len());
+            return;
+        }
+        if new.len() == old.len() {
+            // An ordinary geometry edit keeps every card's identity.
+            return;
+        }
+        if let Some(index) = single_insertion_index(old, new) {
+            let id = self.fresh_surface_card_id();
+            self.surface_card_ids.insert(index, id);
+            return;
+        }
+        if let Some(index) = single_removal_index(old, new) {
+            self.surface_card_ids.remove(index);
+            return;
+        }
+        self.rebuild_surface_card_ids(new.len());
+    }
+
+    fn reconcile_loop_cards(&mut self, old: &[CirculationLoop], new: &[CirculationLoop]) {
+        if self.loop_card_ids.len() != old.len() {
+            self.rebuild_loop_card_ids(new.len());
+            return;
+        }
+        if new.len() == old.len() {
+            return;
+        }
+        if let Some(index) = single_insertion_index(old, new) {
+            let id = self.fresh_loop_card_id();
+            self.loop_card_ids.insert(index, id);
+            return;
+        }
+        if let Some(index) = single_removal_index(old, new) {
+            self.loop_card_ids.remove(index);
+            return;
+        }
+        self.rebuild_loop_card_ids(new.len());
+    }
+
+    /// The stable ID for one surface card. The panel has already synced and
+    /// reconciled, so this only repairs a broken invariant rather than moving
+    /// an existing card's identity.
+    fn surface_card_id(&mut self, index: usize) -> u64 {
+        while self.surface_card_ids.len() <= index {
+            let id = self.fresh_surface_card_id();
+            self.surface_card_ids.push(id);
+        }
+        self.surface_card_ids[index]
+    }
+
+    fn loop_card_id(&mut self, index: usize) -> u64 {
+        while self.loop_card_ids.len() <= index {
+            let id = self.fresh_loop_card_id();
+            self.loop_card_ids.push(id);
+        }
+        self.loop_card_ids[index]
+    }
+}
+
+/// Index at which `old` must insert one value to equal `new`, if that is the
+/// only structural change. Prefers the earliest valid position; callers that
+/// know an append happened use their own path instead.
+fn single_insertion_index<T: PartialEq>(old: &[T], new: &[T]) -> Option<usize> {
+    if new.len() != old.len().checked_add(1)? {
+        return None;
+    }
+    (0..=old.len()).find(|&index| new[..index] == old[..index] && new[index + 1..] == old[index..])
+}
+
+/// Index of the one value removed from `old` to produce `new`, if that is the
+/// only structural change. Prefers the earliest valid position, so removing
+/// the first of two equal cards still shifts the survivor's identity.
+fn single_removal_index<T: PartialEq>(old: &[T], new: &[T]) -> Option<usize> {
+    if old.len() != new.len().checked_add(1)? {
+        return None;
+    }
+    (0..old.len()).find(|&index| old[..index] == new[..index] && old[index + 1..] == new[index..])
 }
 
 /// The collapsed-by-default Scalar view section (issue #92 slice B1): the
@@ -3439,7 +3622,7 @@ fn probe_section(ui: &mut egui::Ui, state: &mut State, controls: &mut Controls) 
                 match state.add_probe_surface(default_probe_surface(SurfaceKind::Sphere, &domain)) {
                     Ok(_) => {
                         controls.probe_controls.message.clear();
-                        controls.probe_controls.resync(state);
+                        controls.probe_controls.after_add_surface(state);
                     }
                     Err(error) => controls.probe_controls.message = error,
                 }
@@ -3457,7 +3640,7 @@ fn probe_section(ui: &mut egui::Ui, state: &mut State, controls: &mut Controls) 
                             match state.add_probe_surface(default_probe_surface(kind, &domain)) {
                                 Ok(_) => {
                                     controls.probe_controls.message.clear();
-                                    controls.probe_controls.resync(state);
+                                    controls.probe_controls.after_add_surface(state);
                                 }
                                 Err(error) => controls.probe_controls.message = error,
                             }
@@ -3472,7 +3655,7 @@ fn probe_section(ui: &mut egui::Ui, state: &mut State, controls: &mut Controls) 
                             match state.add_probe_loop(default_probe_loop(kind, &domain)) {
                                 Ok(_) => {
                                     controls.probe_controls.message.clear();
-                                    controls.probe_controls.resync(state);
+                                    controls.probe_controls.after_add_loop(state);
                                 }
                                 Err(error) => controls.probe_controls.message = error,
                             }
@@ -3489,7 +3672,8 @@ fn probe_section(ui: &mut egui::Ui, state: &mut State, controls: &mut Controls) 
                     report.map(|report| &report.status),
                     report.map_or(0, |report| report.samples),
                 );
-                ui.push_id(("probe_surface_card", index), |ui| {
+                let card_id = controls.probe_controls.surface_card_id(index);
+                ui.push_id(("probe_surface_card", card_id), |ui| {
                     // Family and fixed quantity come from the report, never
                     // from the Sources add-kind or display setting.
                     ui.horizontal(|ui| {
@@ -3562,7 +3746,8 @@ fn probe_section(ui: &mut egui::Ui, state: &mut State, controls: &mut Controls) 
                     report.map(|report| &report.status),
                     report.map_or(0, |report| report.samples),
                 );
-                ui.push_id(("probe_loop_card", index), |ui| {
+                let card_id = controls.probe_controls.loop_card_id(index);
+                ui.push_id(("probe_loop_card", card_id), |ui| {
                     ui.horizontal(|ui| {
                         ui.label(loop_kind_label(loop_.kind));
                         ui.label(probe_family_label(family));
@@ -3626,13 +3811,13 @@ fn probe_section(ui: &mut egui::Ui, state: &mut State, controls: &mut Controls) 
                 && state.remove_probe_surface(index)
             {
                 controls.probe_controls.message.clear();
-                controls.probe_controls.resync(state);
+                controls.probe_controls.after_remove_surface(state, index);
             }
             if let Some(index) = remove_loop
                 && state.remove_probe_loop(index)
             {
                 controls.probe_controls.message.clear();
-                controls.probe_controls.resync(state);
+                controls.probe_controls.after_remove_loop(state, index);
             }
 
             if !controls.probe_controls.message.is_empty() {
