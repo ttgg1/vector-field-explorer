@@ -45,6 +45,11 @@ pub struct InductionPanelState {
     pub faraday_loop: usize,
     /// Session-only sign flip of the selected loop's axis and contour.
     pub faraday_reverse: bool,
+    /// UI-only disclosure state. It never touches the document or history.
+    geometry_open: bool,
+    /// The method and one-period table inside the open Faraday check; it
+    /// starts closed so the readings lead.
+    faraday_sampling_open: bool,
     faraday: FaradayCache,
 }
 
@@ -159,25 +164,6 @@ pub fn show(
         }
     });
 
-    edited |= drag_edit(ui, &mut panel.scene.radius, "Radius", 0.01, 0.05);
-    if panel.scene.case == InductionCase::Solenoid {
-        edited |= drag_edit(ui, &mut panel.scene.length, "Length", 0.01, 0.05);
-        let mut turns = panel.scene.turns;
-        ui.horizontal(|ui| {
-            ui.label("Turns");
-            if ui
-                .add(
-                    egui::DragValue::new(&mut turns)
-                        .speed(1.0)
-                        .range(1..=u32::MAX),
-                )
-                .changed()
-            {
-                panel.scene.turns = turns;
-                edited = true;
-            }
-        });
-    }
     edited |= drag_edit(
         ui,
         &mut panel.scene.amplitude,
@@ -204,26 +190,49 @@ pub fn show(
         }
     });
 
-    ui.horizontal_wrapped(|ui| {
-        if ui
-            .button("Fit")
-            .on_hover_text("Frame the whole domain (F)")
-            .clicked()
-        {
-            action = Some(InductionPanelAction::Fit);
-        }
-        if ui
-            .button("Reset induction section")
-            .on_hover_text("Restore the default induction scene")
-            .clicked()
-        {
-            panel.scene = InductionScene::default();
-            panel.error = None;
-            action = Some(InductionPanelAction::Reset);
-        }
-    });
+    if ui
+        .button("Fit")
+        .on_hover_text("Frame the whole domain (F)")
+        .clicked()
+    {
+        action = Some(InductionPanelAction::Fit);
+    }
 
-    ui.label("Arrows only: streamlines, particles and click seeding stay off in Induction.");
+    show_faraday_section(ui, panel, state);
+
+    let mut geometry_open = panel.geometry_open;
+    let response = egui::CollapsingHeader::new("Geometry")
+        .id_salt("induction_geometry")
+        .open(Some(geometry_open))
+        .show(ui, |ui| {
+            show_geometry(ui, panel, &mut edited);
+        });
+    if response.header_response.clicked() {
+        geometry_open = !geometry_open;
+    }
+    panel.geometry_open = geometry_open;
+
+    let mut advanced = panel.advanced;
+    let response = egui::CollapsingHeader::new("Numerical settings & reset")
+        .id_salt("induction_numerical_settings")
+        .open(Some(advanced))
+        .show(ui, |ui| {
+            show_advanced(ui, panel, state, &mut edited);
+            ui.separator();
+            if ui
+                .button("Reset induction section")
+                .on_hover_text("Restore the default induction scene")
+                .clicked()
+            {
+                panel.scene = InductionScene::default();
+                panel.error = None;
+                action = Some(InductionPanelAction::Reset);
+            }
+        });
+    if response.header_response.clicked() {
+        advanced = !advanced;
+    }
+    panel.advanced = advanced;
 
     show_field_equations(
         ui,
@@ -233,33 +242,50 @@ pub fn show(
         state,
     );
 
-    let mut advanced = panel.advanced;
-    let response = egui::CollapsingHeader::new("Advanced")
-        .open(Some(advanced))
-        .show(ui, |ui| {
-            show_advanced(ui, panel, state, &mut edited);
-        });
-    if response.header_response.clicked() {
-        advanced = !advanced;
-    }
-    panel.advanced = advanced;
-
-    let mut faraday_open = panel.faraday_open;
-    let response = egui::CollapsingHeader::new("Faraday check: ∮E·dl vs −dΦB/dt")
-        .id_salt("induction_faraday_check")
-        .open(Some(faraday_open))
-        .show(ui, |ui| {
-            show_faraday(ui, panel, state);
-        });
-    if response.header_response.clicked() {
-        faraday_open = !faraday_open;
-    }
-    panel.faraday_open = faraday_open;
-
     if edited && action.is_none() {
         panel.commit(state);
     }
     action
+}
+
+fn show_geometry(ui: &mut egui::Ui, panel: &mut InductionPanelState, edited: &mut bool) {
+    // A rejected draft keeps its invalid text visible instead of being silently
+    // clamped into a different valid scene by the widget range. Only the field
+    // named by the error gives up its range, so an unrelated rejected drive
+    // edit leaves every geometry range intact.
+    let error = panel.error.as_deref().unwrap_or_default();
+    let radius_clamp = !error.contains("radius");
+    let length_clamp = !error.contains("length");
+    let turns_clamp = !error.contains("turns");
+    *edited |= drag_edit_maybe_ranged(
+        ui,
+        &mut panel.scene.radius,
+        "Radius",
+        radius_clamp.then_some(0.01),
+        0.05,
+    );
+    if panel.scene.case != InductionCase::Solenoid {
+        return;
+    }
+    *edited |= drag_edit_maybe_ranged(
+        ui,
+        &mut panel.scene.length,
+        "Length",
+        length_clamp.then_some(0.01),
+        0.05,
+    );
+    let mut turns = panel.scene.turns;
+    ui.horizontal(|ui| {
+        ui.label("Turns");
+        let mut value = egui::DragValue::new(&mut turns).speed(1.0);
+        if turns_clamp {
+            value = value.range(1..=u32::MAX);
+        }
+        if ui.add(value).changed() {
+            panel.scene.turns = turns;
+            *edited = true;
+        }
+    });
 }
 
 fn show_field_equations(
@@ -361,17 +387,24 @@ fn show_field_equations(
 }
 
 fn drag_edit(ui: &mut egui::Ui, value: &mut f64, label: &str, minimum: f64, speed: f64) -> bool {
+    drag_edit_maybe_ranged(ui, value, label, Some(minimum), speed)
+}
+
+fn drag_edit_maybe_ranged(
+    ui: &mut egui::Ui,
+    value: &mut f64,
+    label: &str,
+    minimum: Option<f64>,
+    speed: f64,
+) -> bool {
     let mut changed = false;
     ui.horizontal(|ui| {
         ui.label(label);
-        if ui
-            .add(
-                egui::DragValue::new(value)
-                    .speed(speed)
-                    .range(minimum..=f64::INFINITY),
-            )
-            .changed()
-        {
+        let mut drag = egui::DragValue::new(value).speed(speed);
+        if let Some(minimum) = minimum {
+            drag = drag.range(minimum..=f64::INFINITY);
+        }
+        if ui.add(drag).changed() {
             changed = true;
         }
     });
@@ -384,6 +417,8 @@ fn show_advanced(
     state: &mut State,
     edited: &mut bool,
 ) {
+    ui.label("Arrows only: streamlines, particles and click seeding stay off in Induction.");
+    ui.separator();
     let mut softening = state.sources.softening;
     ui.horizontal(|ui| {
         ui.label("Softening");
@@ -473,23 +508,69 @@ fn family_text(family: &InductionFamilyStatus) -> String {
     format!("[{}]", parts.join(", "))
 }
 
-/// The session-only Faraday comparison section. It reads the committed
-/// induction scene and the selected committed probe loop and never edits
-/// either; the selected loop is copied, and an optional sign flip lives only
-/// in the panel state.
+/// The Faraday disclosure. Sampling lives inside the body, so a collapsed or
+/// closing check never samples and paints no readings; the open body refreshes
+/// only after its loop and orientation controls have been processed.
+fn show_faraday_section(ui: &mut egui::Ui, panel: &mut InductionPanelState, state: &State) {
+    let id = ui.make_persistent_id("induction_faraday_check");
+    let mut collapsing =
+        egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), id, false);
+    let header = ui.horizontal(|ui| {
+        let arrow = if panel.faraday_open { "▾" } else { "▸" };
+        let mut clicked = ui
+            .add(egui::Button::new(arrow).frame(false))
+            .on_hover_text("Show or hide the Faraday comparison")
+            .clicked();
+        clicked |= ui
+            .add(
+                egui::Button::new(egui::RichText::new("Faraday check: ∮E·dl vs −dΦB/dt").strong())
+                    .frame(false),
+            )
+            .clicked();
+        clicked
+    });
+    if header.inner {
+        panel.faraday_open = !panel.faraday_open;
+        if panel.faraday_open {
+            // Student opening the check starts with the readings, not the
+            // method appendix.
+            panel.faraday_sampling_open = false;
+        }
+    }
+    collapsing.set_open(panel.faraday_open);
+    collapsing.show_body_indented(&header.response, ui, |ui| show_faraday(ui, panel, state));
+}
+
+fn selected_faraday_loop(
+    panel: &mut InductionPanelState,
+    state: &State,
+) -> Option<CirculationLoop> {
+    let loops = state.probe_loops();
+    if loops.is_empty() {
+        return None;
+    }
+    if panel.faraday_loop >= loops.len() {
+        panel.faraday_loop = 0;
+    }
+    let mut loop_ = loops[panel.faraday_loop];
+    if panel.faraday_reverse {
+        loop_.axis = -loop_.axis;
+    }
+    Some(loop_)
+}
+
+/// The session-only Faraday comparison body. It reads the committed induction
+/// scene and the selected committed probe loop and never edits either; the
+/// selected loop is copied, and an optional sign flip lives only in the panel
+/// state.
 fn show_faraday(ui: &mut egui::Ui, panel: &mut InductionPanelState, state: &State) {
-    ui.label(
-        "∮E·dl is the direct circulation of the model's E around the loop; −dΦB/dt \
-         samples the model's magnetic field through the enclosed planar surface. \
-         Both are evaluated independently at the same time.",
-    );
     ui.label("Normalized teaching units; this is not an SI calibration.");
 
     let loops = state.probe_loops().to_vec();
     if loops.is_empty() {
         ui.label(
-            "No circulation loop yet. Add one in Field probes, then return here to \
-             compare it with the flux through its enclosed surface.",
+            "No circulation loop yet. Add one in Controls → Field probes, then return here \
+             to compare it with the flux through its enclosed surface.",
         );
         return;
     }
@@ -518,13 +599,12 @@ fn show_faraday(ui: &mut egui::Ui, panel: &mut InductionPanelState, state: &Stat
         "Reverse contour and normal (session only)",
     );
 
-    let mut loop_ = loops[panel.faraday_loop];
-    if panel.faraday_reverse {
-        loop_.axis = -loop_.axis;
-    }
-    ui.label(loop_orientation_label(&loop_));
-
+    let loop_ = selected_faraday_loop(panel, state).expect("a committed loop exists");
+    // Refresh after the loop selector and reversal checkbox have updated the
+    // panel, so the click frame paints the newly selected/oriented loop instead
+    // of the previous loop's estimates beside the new orientation label.
     refresh_faraday(panel, state, &loop_);
+    ui.label(loop_orientation_label(&loop_));
 
     if let Some(current) = &panel.faraday.current {
         let comparison = &current.comparison;
@@ -540,12 +620,6 @@ fn show_faraday(ui: &mut egui::Ui, panel: &mut InductionPanelState, state: &Stat
             "−dΦB/dt = {}",
             estimate_text(comparison.flux_derivative_estimate())
         ));
-        ui.label(format!(
-            "Method: midpoint segments on the loop ({} samples) and midpoint patches on \
-             the enclosed planar surface ({} patches); uncertainty is the \
-             full/half-resolution difference, not a certified bound.",
-            comparison.circulation_samples, comparison.unit_flux_samples
-        ));
         let status = comparison.status_label();
         if comparison.is_confident() {
             ui.label(status);
@@ -555,6 +629,34 @@ fn show_faraday(ui: &mut egui::Ui, panel: &mut InductionPanelState, state: &Stat
         ui.label(format!("Softening: {:.4}", comparison.softening));
     }
 
+    let mut sampling_open = panel.faraday_sampling_open;
+    let response = egui::CollapsingHeader::new("Sampling method & one-period readings")
+        .id_salt("induction_faraday_sampling")
+        .open(Some(sampling_open))
+        .show(ui, |ui| {
+            if let Some(current) = &panel.faraday.current {
+                let comparison = &current.comparison;
+                ui.label(
+                    "∮E·dl is the direct circulation of the model's E around the loop; \
+                     −dΦB/dt samples the model's magnetic field through the enclosed \
+                     planar surface. Both are evaluated independently at the same time.",
+                );
+                ui.label(format!(
+                    "Method: midpoint segments on the loop ({} samples) and midpoint \
+                     patches on the enclosed planar surface ({} patches); uncertainty is \
+                     the full/half-resolution difference, not a certified bound.",
+                    comparison.circulation_samples, comparison.unit_flux_samples
+                ));
+            }
+            show_faraday_readings(ui, panel, state);
+        });
+    if response.header_response.clicked() {
+        sampling_open = !sampling_open;
+    }
+    panel.faraday_sampling_open = sampling_open;
+}
+
+fn show_faraday_readings(ui: &mut egui::Ui, panel: &InductionPanelState, state: &State) {
     if state.induction.is_animated() {
         if let Some(series) = &panel.faraday.series {
             ui.label("One period on the shared time axis:");

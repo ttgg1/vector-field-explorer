@@ -348,6 +348,64 @@ fn panel_frame(
     widget_labels(&output)
 }
 
+fn frame_output(
+    ctx: &egui::Context,
+    width: f32,
+    panel: &mut InductionPanelState,
+    state: &mut vector_field_explorer::viewmodel::State,
+    events: Vec<egui::Event>,
+) -> egui::FullOutput {
+    let mut output = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(width, 900.0),
+            )),
+            events,
+            ..Default::default()
+        },
+        |ui| {
+            egui::CentralPanel::default().show(ui, |ui| {
+                let _ = vector_field_explorer::ui::induction_panel::show(
+                    ui,
+                    panel,
+                    state,
+                    width < 600.0,
+                );
+            });
+        },
+    );
+    output.textures_delta.clear();
+    output
+}
+
+fn label_center(output: &egui::FullOutput, needle: &str) -> Option<egui::Pos2> {
+    let update = output.platform_output.accesskit_update.as_ref()?;
+    update.nodes.iter().find_map(|(_, node)| {
+        let text = node.label().or_else(|| node.value())?;
+        if !text.contains(needle) {
+            return None;
+        }
+        let bounds = node.bounds()?;
+        Some(egui::pos2(
+            ((bounds.x0 + bounds.x1) * 0.5) as f32,
+            ((bounds.y0 + bounds.y1) * 0.5) as f32,
+        ))
+    })
+}
+
+fn pointer(pos: egui::Pos2, pressed: bool) -> Vec<egui::Event> {
+    vec![
+        egui::Event::PointerMoved(pos),
+        egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        },
+    ]
+}
+
 #[test]
 fn comparison_panel_names_orientation_method_resolution_and_uncertainty() {
     let mut state = vector_field_explorer::viewmodel::State::new(true);
@@ -356,7 +414,32 @@ fn comparison_panel_names_orientation_method_resolution_and_uncertainty() {
     let mut panel = InductionPanelState::default();
     panel.faraday_open = true;
 
-    let labels = panel_frame(1200.0, &mut panel, &mut state);
+    // The sampling appendix starts closed; open it through its real header so
+    // the method, resolution and one-period table are reachable, exactly as a
+    // student opens it.
+    let ctx = crate::support::context();
+    ctx.enable_accesskit();
+    ctx.all_styles_mut(|style| style.animation_time = 0.0);
+    let _ = frame_output(&ctx, 1200.0, &mut panel, &mut state, Vec::new());
+    let output = frame_output(&ctx, 1200.0, &mut panel, &mut state, Vec::new());
+    let sampling = label_center(&output, "Sampling method & one-period readings")
+        .expect("the sampling disclosure header");
+    let _ = frame_output(
+        &ctx,
+        1200.0,
+        &mut panel,
+        &mut state,
+        pointer(sampling, true),
+    );
+    let _ = frame_output(
+        &ctx,
+        1200.0,
+        &mut panel,
+        &mut state,
+        pointer(sampling, false),
+    );
+    let output = frame_output(&ctx, 1200.0, &mut panel, &mut state, Vec::new());
+    let labels = widget_labels(&output);
     for needle in [
         "Loop 1",
         "Reverse contour and normal (session only)",
