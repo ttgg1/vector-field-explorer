@@ -508,6 +508,11 @@ fn materials_and_maxwell_share_the_persisted_object_style() {
     click(
         &ctx,
         |ctx, events| material_frame(ctx, &mut state, &mut material, events),
+        "Other coefficients & object style",
+    );
+    click(
+        &ctx,
+        |ctx, events| material_frame(ctx, &mut state, &mut material, events),
         "Wireframe",
     );
     assert_eq!(state.object_style(), ObjectStyle::Wireframe);
@@ -549,6 +554,11 @@ fn compact_material_and_maxwell_panels_render_the_shared_selector() {
     let mut material = MaterialPanelState::default();
     material.sync_from(&state);
 
+    click(
+        &ctx,
+        |ctx, events| compact_material_frame(ctx, &mut state, &mut material, events),
+        "Other coefficients & object style",
+    );
     let out = compact_material_frame(&ctx, &mut state, &mut material, Vec::new());
     assert!(find(&nodes(&out), "Object style").is_some());
     assert!(find(&nodes(&out), "Wireframe").is_some());

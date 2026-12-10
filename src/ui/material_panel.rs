@@ -33,13 +33,16 @@ pub enum MaterialPanelAction {
     Reset,
 }
 
-/// Panel-local state: the draft scene, the last rejected edit and the Advanced
-/// disclosure state.
+/// Panel-local state: the draft scene, the last rejected edit, and the
+/// session-only disclosure state for Geometry, Other coefficients and
+/// Assumptions/sampling/reset.
 #[derive(Debug, Clone, Default)]
 pub struct MaterialPanelState {
     pub draft: MaterialScene,
     pub error: Option<String>,
     pub advanced: bool,
+    pub geometry_open: bool,
+    pub other_coefficients_open: bool,
 }
 
 impl MaterialPanelState {
@@ -126,12 +129,6 @@ pub fn show(
 
     ui.heading("Materials");
 
-    // A rejected draft error stays actionable until the next successful commit
-    // or Reset; it is never replaced by a warning from another scene.
-    if let Some(error) = panel.error.as_ref().or(state.material_error.as_ref()) {
-        ui.colored_label(ui.visuals().error_fg_color, error);
-    }
-
     ui.label("Case");
     ui.horizontal_wrapped(|ui| {
         for case in [
@@ -151,71 +148,55 @@ pub fn show(
         }
     });
 
-    crate::ui::object_style_control::show(ui, state);
+    // A rejected draft error stays actionable until the next successful commit
+    // or Reset; it is never replaced by a warning from another scene. It sits
+    // beside the model inputs it rejected.
+    if let Some(error) = panel.error.as_ref().or(state.material_error.as_ref()) {
+        ui.colored_label(ui.visuals().error_fg_color, error);
+    }
 
-    ui.label("Geometry");
-    match panel.draft.case {
-        MaterialCase::DielectricSphere | MaterialCase::PermeableSphere => {
-            let (_, release) = drag_edit(ui, &mut panel.draft.radius, "Radius", 0.0, 0.05);
+    // The active family owns the above-the-fold coefficients. Both families keep
+    // their values in the draft, so switching case never discards the other
+    // family.
+    let family = material_family(panel.draft.case);
+    ui.label("Active model");
+    ui.label(match family {
+        MaterialFamily::Electric => "Active family: E (the material εr drives this case)",
+        MaterialFamily::Magnetic => "Active family: B (the material μr drives this case)",
+    });
+    match family {
+        MaterialFamily::Electric => {
+            let (_, release) = drag_edit(
+                ui,
+                &mut panel.draft.background_epsilon_r,
+                "Background εr",
+                0.0,
+                0.05,
+            );
+            commit_now |= release;
+            let (_, release) = drag_edit(
+                ui,
+                &mut panel.draft.material_epsilon_r,
+                "Material εr",
+                0.0,
+                0.05,
+            );
             commit_now |= release;
         }
-        MaterialCase::DielectricBoundary | MaterialCase::PermeableBoundary => {
-            ui.horizontal(|ui| {
-                ui.label("Interface axis");
-                for axis in PlaneAxis::ALL {
-                    let label = axis.label().to_uppercase();
-                    if ui
-                        .selectable_label(panel.draft.interface_axis == axis, label)
-                        .clicked()
-                        && panel.draft.interface_axis != axis
-                    {
-                        panel.draft.interface_axis = axis;
-                        commit_now = true;
-                    }
-                }
-            });
+        MaterialFamily::Magnetic => {
+            let (_, release) = drag_edit(
+                ui,
+                &mut panel.draft.background_mu_r,
+                "Background μr",
+                0.0,
+                0.05,
+            );
+            commit_now |= release;
             let (_, release) =
-                drag_edit(ui, &mut panel.draft.interface_offset, "Offset", 0.0, 0.05);
+                drag_edit(ui, &mut panel.draft.material_mu_r, "Material μr", 0.0, 0.05);
             commit_now |= release;
         }
     }
-
-    ui.label("Background");
-    ui.label("ε0 / μ0 are reference constants; these relative values belong to this Materials case only.");
-    let (_, release) = drag_edit(
-        ui,
-        &mut panel.draft.background_epsilon_r,
-        "Background εr",
-        0.0,
-        0.05,
-    );
-    commit_now |= release;
-    let (_, release) = drag_edit(
-        ui,
-        &mut panel.draft.background_mu_r,
-        "Background μr",
-        0.0,
-        0.05,
-    );
-    commit_now |= release;
-
-    ui.label("Material");
-    let family = material_family(panel.draft.case);
-    let active = match family {
-        MaterialFamily::Electric => "Active family: E (the material εr drives this case)",
-        MaterialFamily::Magnetic => "Active family: B (the material μr drives this case)",
-    };
-    ui.label(active);
-    let (_, release) = drag_edit(
-        ui,
-        &mut panel.draft.material_epsilon_r,
-        "Material εr",
-        0.0,
-        0.05,
-    );
-    commit_now |= release;
-    let (_, release) = drag_edit(ui, &mut panel.draft.material_mu_r, "Material μr", 0.0, 0.05);
-    commit_now |= release;
 
     let symbol = family_symbol(panel.draft.case);
     let unit = family_unit(panel.draft.case);
@@ -231,7 +212,10 @@ pub fn show(
         commit_now |= release;
     }
 
-    ui.label("View");
+    // Total, Applied and Response compare the committed model immediately below
+    // its inputs. Response is the total minus the applied field, never a second
+    // solve. Fit frames the same durable domain or plane.
+    ui.label("Field view");
     ui.horizontal_wrapped(|ui| {
         for view in [
             MaterialView::Total,
@@ -248,32 +232,121 @@ pub fn show(
             }
         }
     });
+    if ui
+        .button("Fit")
+        .on_hover_text("Frame the durable domain or the selected plane (F)")
+        .clicked()
+    {
+        action = Some(MaterialPanelAction::Fit);
+    }
+    show_view_notices(ui, state);
 
-    ui.horizontal_wrapped(|ui| {
-        if ui
-            .button("Fit")
-            .on_hover_text("Frame the durable domain or the selected plane (F)")
-            .clicked()
-        {
-            action = Some(MaterialPanelAction::Fit);
-        }
-        if ui
-            .button("Reset Materials section")
-            .on_hover_text("Restore the default material scene and camera")
-            .clicked()
-        {
-            panel.draft = MaterialScene::default();
-            panel.error = None;
-            action = Some(MaterialPanelAction::Reset);
-        }
-    });
+    // Geometry is a disclosure so the model and its observable response stay
+    // together. The compact summary keeps the active shape legible while closed.
+    let mut geometry_open = panel.geometry_open;
+    let response = egui::CollapsingHeader::new("Geometry")
+        .id_salt(GEOMETRY_DISCLOSURE_ID)
+        .open(Some(geometry_open))
+        .show(ui, |ui| match panel.draft.case {
+            MaterialCase::DielectricSphere | MaterialCase::PermeableSphere => {
+                let (_, release) = drag_edit(ui, &mut panel.draft.radius, "Radius", 0.0, 0.05);
+                commit_now |= release;
+            }
+            MaterialCase::DielectricBoundary | MaterialCase::PermeableBoundary => {
+                ui.horizontal(|ui| {
+                    ui.label("Interface axis");
+                    for axis in PlaneAxis::ALL {
+                        let label = axis.label().to_uppercase();
+                        if ui
+                            .selectable_label(panel.draft.interface_axis == axis, label)
+                            .clicked()
+                            && panel.draft.interface_axis != axis
+                        {
+                            panel.draft.interface_axis = axis;
+                            commit_now = true;
+                        }
+                    }
+                });
+                let (_, release) =
+                    drag_edit(ui, &mut panel.draft.interface_offset, "Offset", 0.0, 0.05);
+                commit_now |= release;
+            }
+        });
+    if response.header_response.clicked() {
+        geometry_open = !geometry_open;
+    }
+    panel.geometry_open = geometry_open;
+    if !geometry_open {
+        ui.weak(geometry_summary(&panel.draft));
+    }
 
-    ui.label(MATERIALS_ONLY_NOTE);
+    // The non-driving family and the shared object style stay reachable but do
+    // not compete with the active model.
+    let mut other_open = panel.other_coefficients_open;
+    let response = egui::CollapsingHeader::new("Other coefficients & object style")
+        .id_salt(OTHER_COEFFICIENTS_DISCLOSURE_ID)
+        .open(Some(other_open))
+        .show(ui, |ui| {
+            ui.label(
+                "These coefficients do not affect this case; they are preserved when you switch.",
+            );
+            match family {
+                MaterialFamily::Electric => {
+                    let (_, release) = drag_edit(
+                        ui,
+                        &mut panel.draft.background_mu_r,
+                        "Background μr",
+                        0.0,
+                        0.05,
+                    );
+                    commit_now |= release;
+                    let (_, release) =
+                        drag_edit(ui, &mut panel.draft.material_mu_r, "Material μr", 0.0, 0.05);
+                    commit_now |= release;
+                }
+                MaterialFamily::Magnetic => {
+                    let (_, release) = drag_edit(
+                        ui,
+                        &mut panel.draft.background_epsilon_r,
+                        "Background εr",
+                        0.0,
+                        0.05,
+                    );
+                    commit_now |= release;
+                    let (_, release) = drag_edit(
+                        ui,
+                        &mut panel.draft.material_epsilon_r,
+                        "Material εr",
+                        0.0,
+                        0.05,
+                    );
+                    commit_now |= release;
+                }
+            }
+            crate::ui::object_style_control::show(ui, state);
+        });
+    if response.header_response.clicked() {
+        other_open = !other_open;
+    }
+    panel.other_coefficients_open = other_open;
 
+    // Assumptions, detailed counters and Reset are reference material, not the
+    // primary model. Reset still routes through the unchanged action.
     let mut advanced = panel.advanced;
-    let response = egui::CollapsingHeader::new("Advanced")
+    let response = egui::CollapsingHeader::new("Assumptions, sampling & reset")
+        .id_salt(ASSUMPTIONS_DISCLOSURE_ID)
         .open(Some(advanced))
         .show(ui, |ui| {
+            if ui
+                .button("Reset Materials section")
+                .on_hover_text("Restore the default material scene and camera")
+                .clicked()
+            {
+                panel.draft = MaterialScene::default();
+                panel.error = None;
+                action = Some(MaterialPanelAction::Reset);
+            }
+            ui.separator();
             show_advanced(ui, panel, state);
         });
     if response.header_response.clicked() {
@@ -285,6 +358,58 @@ pub fn show(
         panel.commit(state);
     }
     action
+}
+
+/// Stable session-only disclosure ids. They identify UI state, never document
+/// content, and survive ordinary frames without adding history entries.
+const GEOMETRY_DISCLOSURE_ID: &str = "materials_geometry";
+const OTHER_COEFFICIENTS_DISCLOSURE_ID: &str = "materials_other_coefficients";
+const ASSUMPTIONS_DISCLOSURE_ID: &str = "materials_assumptions";
+
+fn geometry_summary(scene: &MaterialScene) -> String {
+    match scene.case {
+        MaterialCase::DielectricSphere | MaterialCase::PermeableSphere => {
+            format!("Radius {:.2}", scene.radius)
+        }
+        MaterialCase::DielectricBoundary | MaterialCase::PermeableBoundary => format!(
+            "Interface {} · Offset {:.2}",
+            scene.interface_axis.label().to_uppercase(),
+            scene.interface_offset
+        ),
+    }
+}
+
+/// Interpretation-blocking notices from the committed scene, kept next to the
+/// view controls. The detailed counters stay in the assumptions disclosure.
+fn show_view_notices(ui: &mut egui::Ui, state: &State) {
+    let Some(sampling) = state.material_sampling.as_ref() else {
+        return;
+    };
+    let mut shown = Vec::new();
+    if sampling.response_empty {
+        ui.colored_label(
+            ui.visuals().warn_fg_color,
+            crate::material::MATERIAL_RESPONSE_EMPTY_WARNING,
+        );
+        shown.push(crate::material::MATERIAL_RESPONSE_EMPTY_WARNING);
+    }
+    if sampling.omitted_interface > 0 {
+        ui.colored_label(
+            ui.visuals().warn_fg_color,
+            crate::material::MATERIAL_INTERFACE_WARNING,
+        );
+        shown.push(crate::material::MATERIAL_INTERFACE_WARNING);
+    }
+    if let Some(warning) = &sampling.warning {
+        let extra = warning
+            .split("; ")
+            .filter(|part| !shown.contains(part))
+            .collect::<Vec<_>>()
+            .join("; ");
+        if !extra.is_empty() {
+            ui.colored_label(ui.visuals().warn_fg_color, extra);
+        }
+    }
 }
 
 fn drag_edit(
@@ -340,6 +465,7 @@ fn show_advanced(ui: &mut egui::Ui, panel: &MaterialPanelState, state: &State) {
         }
     }
 
+    ui.label(MATERIALS_ONLY_NOTE);
     ui.label(material_warning(panel.draft.case));
     ui.label("No general material solver");
 }
