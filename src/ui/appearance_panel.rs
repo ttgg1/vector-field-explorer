@@ -94,9 +94,18 @@ pub fn reset_all(state: &mut State) -> Result<(), String> {
     state.commit_layer_styles(LayerStyles::default())
 }
 
+/// Which inspector group is showing. Session-only: changing it applies no edit
+/// and is never persisted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum AppearanceGroup {
+    #[default]
+    Layers,
+    PhysicsFamilies,
+}
+
 /// Panel-local state: the last rejected edit or profile action, the success
-/// message, and the session-only profile drafts.
-#[derive(Debug, Clone, Default)]
+/// message, the session-only profile drafts, and the inspector selection.
+#[derive(Debug, Clone)]
 pub struct AppearancePanelState {
     pub error: Option<String>,
     /// The last successful profile action, painted in a weak colour.
@@ -113,6 +122,29 @@ pub struct AppearancePanelState {
     /// The profile selected in the dropdown. Session-only: choosing an entry
     /// never applies it; only the Apply button does.
     pub selected_profile: Option<String>,
+    /// The inspector group currently shown.
+    group: AppearanceGroup,
+    /// The last layer inspected in the Layers group.
+    selected_layer: LayerId,
+    /// The last family inspected in the Physics families group.
+    selected_family: PhysicsFamily,
+}
+
+impl Default for AppearancePanelState {
+    fn default() -> Self {
+        Self {
+            error: None,
+            message: None,
+            profile_name: String::new(),
+            import_text: String::new(),
+            export_text: String::new(),
+            pending_delete: None,
+            selected_profile: None,
+            group: AppearanceGroup::Layers,
+            selected_layer: LayerId::Arrows,
+            selected_family: PhysicsFamily::Electric,
+        }
+    }
 }
 
 impl AppearancePanelState {
@@ -160,41 +192,101 @@ impl AppearancePanelState {
             ui.weak(message);
         }
 
-        self.profile_section(ui, state, profiles);
+        self.inspector(ui, state);
 
-        ui.separator();
-        ui.label(egui::RichText::new("Viewport").strong());
-        ui.horizontal_wrapped(|ui| {
-            ui.label("Up axis");
-            egui::ComboBox::from_id_salt("appearance_up_axis")
-                .selected_text(state.up_axis.label())
-                .show_ui(ui, |ui| {
-                    for axis in UpAxis::ALL {
-                        ui.selectable_value(&mut state.up_axis, axis, axis.label());
-                    }
+        ui.add_space(4.0);
+        egui::CollapsingHeader::new("Profiles")
+            .default_open(false)
+            .show(ui, |ui| self.profile_section(ui, state, profiles));
+
+        egui::CollapsingHeader::new("Viewport")
+            .default_open(false)
+            .show(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label("Up axis");
+                    egui::ComboBox::from_id_salt("appearance_up_axis")
+                        .selected_text(state.up_axis.label())
+                        .show_ui(ui, |ui| {
+                            for axis in UpAxis::ALL {
+                                ui.selectable_value(&mut state.up_axis, axis, axis.label());
+                            }
+                        });
                 });
+                ui.weak(
+                    "Changes only how the view is drawn; coordinates and saved scenes are \
+                     unchanged.",
+                );
+            });
+
+        egui::CollapsingHeader::new("Reset overrides")
+            .default_open(false)
+            .show(ui, |ui| {
+                ui.weak(
+                    "Clears every layer and family style override. Field inputs, the up axis \
+                     and the app theme are unchanged.",
+                );
+                if ui
+                    .button("Reset all")
+                    .on_hover_text("Restore every layer and family override to neutral")
+                    .clicked()
+                {
+                    self.error = reset_all(state).err();
+                }
+            });
+    }
+
+    /// One inspector: choose a group, choose an item in it, and edit only that
+    /// item's row. Both group selections are session-only.
+    fn inspector(&mut self, ui: &mut egui::Ui, state: &mut State) {
+        ui.separator();
+        ui.horizontal_wrapped(|ui| {
+            ui.selectable_value(&mut self.group, AppearanceGroup::Layers, "Layers");
+            ui.selectable_value(
+                &mut self.group,
+                AppearanceGroup::PhysicsFamilies,
+                "Physics families",
+            );
         });
-        ui.weak("Changes only how the view is drawn; coordinates and saved scenes are unchanged.");
 
-        ui.separator();
-        ui.label(egui::RichText::new("Layers").strong());
-        for layer in LayerId::ALL {
-            self.layer_row(ui, state, layer);
-        }
-
-        ui.separator();
-        ui.label(egui::RichText::new("Physics families").strong());
-        for family in PhysicsFamily::ALL {
-            self.family_row(ui, state, family);
-        }
-
-        ui.separator();
-        if ui
-            .button("Reset all")
-            .on_hover_text("Restore every layer and family override to neutral")
-            .clicked()
-        {
-            self.error = reset_all(state).err();
+        match self.group {
+            AppearanceGroup::Layers => {
+                // LayerId is exhaustive, so the remembered selection can never
+                // reference a row that no longer exists.
+                let layer = self.selected_layer;
+                ui.horizontal_wrapped(|ui| {
+                    ui.label("Layer");
+                    egui::ComboBox::from_id_salt("appearance_layer_item")
+                        .selected_text(layer.label())
+                        .show_ui(ui, |ui| {
+                            for candidate in LayerId::ALL {
+                                ui.selectable_value(
+                                    &mut self.selected_layer,
+                                    candidate,
+                                    candidate.label(),
+                                );
+                            }
+                        });
+                });
+                self.layer_row(ui, state, self.selected_layer);
+            }
+            AppearanceGroup::PhysicsFamilies => {
+                let family = self.selected_family;
+                ui.horizontal_wrapped(|ui| {
+                    ui.label("Family");
+                    egui::ComboBox::from_id_salt("appearance_family_item")
+                        .selected_text(family.label())
+                        .show_ui(ui, |ui| {
+                            for candidate in PhysicsFamily::ALL {
+                                ui.selectable_value(
+                                    &mut self.selected_family,
+                                    candidate,
+                                    candidate.label(),
+                                );
+                            }
+                        });
+                });
+                self.family_row(ui, state, self.selected_family);
+            }
         }
     }
 
@@ -204,8 +296,6 @@ impl AppearancePanelState {
         state: &mut State,
         profiles: &mut ProfileLibrary,
     ) {
-        ui.separator();
-        ui.label(egui::RichText::new("Profiles").strong());
         ui.weak(
             "Preset colours are teaching approximations inspired by seaborn and popular \
              editor themes, not byte-exact reproductions.",
@@ -424,7 +514,7 @@ impl AppearancePanelState {
                 }
                 if ui
                     .small_button("Default")
-                    .on_hover_text("Use the global/family fallback")
+                    .on_hover_text("Clear the opacity override and inherit the fallback")
                     .clicked()
                 {
                     self.apply(state, AppearanceEdit::LayerOpacity(layer, None));
@@ -446,7 +536,7 @@ impl AppearancePanelState {
                 }
                 if ui
                     .small_button("Default")
-                    .on_hover_text("Use the global/family fallback")
+                    .on_hover_text("Clear the width override and inherit the fallback")
                     .clicked()
                 {
                     self.apply(state, AppearanceEdit::LayerWidth(layer, None));
@@ -474,7 +564,7 @@ impl AppearancePanelState {
                 }
                 if ui
                     .small_button("Default")
-                    .on_hover_text("Use the global fallback")
+                    .on_hover_text("Clear the opacity override and inherit the fallback")
                     .clicked()
                 {
                     self.apply(state, AppearanceEdit::FamilyOpacity(family, None));
@@ -496,7 +586,7 @@ impl AppearancePanelState {
                 }
                 if ui
                     .small_button("Default")
-                    .on_hover_text("Use the global fallback")
+                    .on_hover_text("Clear the width override and inherit the fallback")
                     .clicked()
                 {
                     self.apply(state, AppearanceEdit::FamilyWidth(family, None));
@@ -519,16 +609,17 @@ impl AppearancePanelState {
                 }
                 if ui
                     .small_button("Default")
-                    .on_hover_text("Keep the drawable's fixed or mapped colour")
+                    .on_hover_text("Clear the fixed colour and keep the drawable's or map's colour")
                     .clicked()
                 {
                     self.apply(state, AppearanceEdit::FamilyColor(family, None));
                 }
                 let effective = match overrides.color {
-                    Some(color) => {
-                        format!("#{:02x}{:02x}{:02x}", color.0[0], color.0[1], color.0[2])
-                    }
-                    None => "Default (drawable colour)".to_owned(),
+                    Some(color) => format!(
+                        "Override (#{:02x}{:02x}{:02x})",
+                        color.0[0], color.0[1], color.0[2]
+                    ),
+                    None => "Inherited (drawable or colour map)".to_owned(),
                 };
                 ui.weak(effective);
             });
@@ -546,11 +637,11 @@ fn export_buffer(profiles: &ProfileLibrary) -> String {
     }
 }
 
-/// The trailing readout: an explicit value, or the effective fallback when the
-/// field is unset.
+/// The trailing readout: an explicit override, or the effective inherited
+/// fallback when the field is unset.
 fn fallback_label(current: Option<f32>, fallback: f32, decimals: usize) -> String {
     match current {
-        Some(value) => format!("{value:.decimals$}"),
-        None => format!("Default ({fallback:.decimals$})"),
+        Some(value) => format!("Override ({value:.decimals$})"),
+        None => format!("Inherited ({fallback:.decimals$})"),
     }
 }

@@ -23,8 +23,9 @@ use vector_field_explorer::ui::appearance_panel::{
     AppearanceEdit, AppearancePanelState, apply_edit, reset_all, resolve_family,
 };
 use vector_field_explorer::ui::layout::{
-    DEFAULT_APPEARANCE_WIDTH, LayoutState, MAX_PANEL_WIDTH, SheetState,
+    DEFAULT_APPEARANCE_WIDTH, LayoutState, MAX_PANEL_WIDTH, SheetSize, SheetState,
 };
+use vector_field_explorer::view_orientation::UpAxis;
 use vector_field_explorer::viewmodel::State;
 
 fn layer_slot(layer: LayerId) -> usize {
@@ -199,17 +200,24 @@ fn family_row_ignores_layer_overrides_but_layer_precedence_is_unchanged() {
         "Sources layer overrides must not leak into the family fallback"
     );
 
-    let mut panel = AppearancePanelState::default();
-    let output = render_panel(&mut panel, &mut state);
-    let text = painted_texts(&output).join("\n");
+    let mut harness = ProfileHarness::new();
+    harness.state = state;
+    harness.click_label("Physics families");
+    let output = harness.idle();
+    let text = painted(&output);
     assert!(
-        !text.contains("Default (0.90)"),
+        !text.contains("Override (0.90)"),
         "the Electric family row must not display the Sources layer opacity:\n{text}"
     );
     assert!(
-        !text.contains("Default (2.00)"),
+        !text.contains("Override (2.00)"),
         "the Electric family row must not display the Sources layer width:\n{text}"
     );
+    assert!(
+        text.contains("Electric") && text.contains("Inherited (1.00)"),
+        "the Electric family row shows its own inherited fallback:\n{text}"
+    );
+    state = harness.state;
 
     // Committing the family value applies where the layer leaves a field
     // default, while the merged resolver keeps the layer ahead for Sources.
@@ -457,7 +465,7 @@ struct ProfileHarness {
 
 impl ProfileHarness {
     fn new() -> Self {
-        Self {
+        let mut harness = Self {
             ctx: context(),
             panel: AppearancePanelState::default(),
             state: State::new(false),
@@ -465,6 +473,27 @@ impl ProfileHarness {
             width: 420.0,
             compact: false,
             time: 0.0,
+        };
+        harness.open_disclosure("Profiles");
+        harness
+    }
+
+    /// Open the Profiles section with a real pointer click on its header.
+    fn open_disclosure(&mut self, label: &str) {
+        let out = self.idle();
+        let already_open = label == "Profiles" && painted(&out).contains("Save current appearance");
+        if !already_open {
+            let rect = node_rects(&out, label)
+                .into_iter()
+                .min_by(|a, b| a.top().total_cmp(&b.top()))
+                .unwrap_or_else(|| panic!("{label} header is painted"));
+            self.click(rect.center());
+        }
+        if label == "Profiles" {
+            assert!(
+                painted(&self.idle()).contains("Save current appearance"),
+                "Profiles opens through its real header"
+            );
         }
     }
 
@@ -506,16 +535,26 @@ impl ProfileHarness {
 
     fn click_label(&mut self, label: &str) -> egui::FullOutput {
         let out = self.idle();
-        let pos =
-            button_center(&out, label).unwrap_or_else(|| panic!("the {label} button is painted"));
-        self.click(pos);
+        let rect = node_rects(&out, label)
+            .into_iter()
+            .min_by(|a, b| a.top().total_cmp(&b.top()))
+            .unwrap_or_else(|| panic!("the {label} control is painted"));
+        self.click(rect.center());
         self.idle()
     }
 
     /// Open the profile dropdown and click `name` in its list. The selection is
     /// only a draft; the caller decides whether to click Apply.
     fn select_profile(&mut self, name: &str) -> egui::FullOutput {
-        self.open_profile_dropdown();
+        let opened = self.open_profile_dropdown();
+        let current = self
+            .panel
+            .selected_profile
+            .as_deref()
+            .unwrap_or("Select a profile");
+        let combo = combo_rect_with_text(&opened, current)
+            .expect("the profile dropdown is painted")
+            .center();
         // The popup scrolls: AccessKit reports every option's bounds, including
         // ones clipped out of the visible menu. Scroll until the option's paint
         // is inside its clip rect, then click it.
@@ -532,7 +571,7 @@ impl ProfileHarness {
             }
             let pos = clip
                 .map(|clip| rect.intersect(clip).center())
-                .or_else(|| dropdown_scroll_pos(&out))
+                .or_else(|| dropdown_scroll_pos(&out, combo))
                 .expect("the open dropdown has a scrollable viewport");
             self.frame(vec![
                 egui::Event::PointerMoved(pos),
@@ -550,8 +589,33 @@ impl ProfileHarness {
 
     fn open_profile_dropdown(&mut self) -> egui::FullOutput {
         let out = self.idle();
-        let pos = combo_center(&out).expect("the profile dropdown is painted");
-        self.click(pos);
+        let current = self
+            .panel
+            .selected_profile
+            .as_deref()
+            .unwrap_or("Select a profile");
+        let rect = combo_rect_with_text(&out, current).expect("the profile dropdown is painted");
+        self.click(rect.center());
+        self.idle()
+    }
+
+    /// Select one layer or family in the inspector's item picker.
+    fn select_item(&mut self, current: &str, target: &str) -> egui::FullOutput {
+        let out = self.idle();
+        let combo = combo_rect_with_text(&out, current)
+            .unwrap_or_else(|| panic!("the picker shows {current:?}"));
+        self.click(combo.center());
+        let out = self.idle();
+        let option = node_rects(&out, target)
+            .into_iter()
+            .filter(|rect| {
+                rect.center().y > combo.center().y
+                    && rect.left() >= combo.left() - 20.0
+                    && rect.left() <= combo.right()
+            })
+            .min_by(|a, b| a.top().total_cmp(&b.top()))
+            .unwrap_or_else(|| panic!("{target} is listed below the picker"));
+        self.click(option.center());
         self.idle()
     }
 }
@@ -584,7 +648,7 @@ fn text_clip(output: &egui::FullOutput, label: &str, rect: egui::Rect) -> Option
     })
 }
 
-fn dropdown_scroll_pos(output: &egui::FullOutput) -> Option<egui::Pos2> {
+fn dropdown_scroll_pos(output: &egui::FullOutput, combo: egui::Pos2) -> Option<egui::Pos2> {
     for profile in builtins() {
         let Some(rect) = label_rect(output, &profile.name) else {
             continue;
@@ -593,21 +657,7 @@ fn dropdown_scroll_pos(output: &egui::FullOutput) -> Option<egui::Pos2> {
             return Some(rect.intersect(clip).center());
         }
     }
-    combo_center(output).map(|center| center + egui::vec2(0.0, 30.0))
-}
-
-fn combo_center(output: &egui::FullOutput) -> Option<egui::Pos2> {
-    let update = output.platform_output.accesskit_update.as_ref()?;
-    // The panel has more than one ComboBox (the profile picker and the #208 up
-    // axis). AccessKit's node order is not layout order, so select the topmost
-    // one: the profile picker is painted first in the panel.
-    update
-        .nodes
-        .iter()
-        .filter(|(_, node)| node.role() == egui::Role::ComboBox)
-        .filter_map(|(_, node)| node_rect(node))
-        .min_by(|a, b| a.top().total_cmp(&b.top()))
-        .map(|rect| rect.center())
+    Some(combo + egui::vec2(0.0, 30.0))
 }
 
 fn button_disabled(output: &egui::FullOutput, label: &str) -> Option<bool> {
@@ -624,6 +674,482 @@ fn painted(output: &egui::FullOutput) -> String {
         .chain(accesskit_labels(output))
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+fn node_rects(output: &egui::FullOutput, label: &str) -> Vec<egui::Rect> {
+    let Some(update) = output.platform_output.accesskit_update.as_ref() else {
+        return Vec::new();
+    };
+    update
+        .nodes
+        .iter()
+        .filter_map(|(_, node)| {
+            (node.label() == Some(label))
+                .then(|| node_rect(node))
+                .flatten()
+        })
+        .collect()
+}
+
+fn text_shape_rects(output: &egui::FullOutput, text: &str) -> Vec<egui::Rect> {
+    output
+        .shapes
+        .iter()
+        .filter_map(|clipped| match &clipped.shape {
+            egui::Shape::Text(shape) if shape.galley.text() == text => {
+                Some(shape.visual_bounding_rect())
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// The item picker has no separate label, so find the combo whose bounds hold
+/// the painted selected text.
+fn combo_rect_with_text(output: &egui::FullOutput, text: &str) -> Option<egui::Rect> {
+    let update = output.platform_output.accesskit_update.as_ref()?;
+    let text_rects = text_shape_rects(output, text);
+    update
+        .nodes
+        .iter()
+        .filter(|(_, node)| node.role() == egui::Role::ComboBox)
+        .filter_map(|(_, node)| node_rect(node))
+        .find(|rect| {
+            text_rects
+                .iter()
+                .any(|text_rect| rect.contains(text_rect.center()))
+        })
+}
+
+fn inspector_left(output: &egui::FullOutput) -> Option<f32> {
+    let update = output.platform_output.accesskit_update.as_ref()?;
+    update
+        .nodes
+        .iter()
+        .filter(|(_, node)| node.role() == egui::Role::ComboBox)
+        .filter_map(|(_, node)| node_rect(node))
+        .map(|rect| rect.left() - 80.0)
+        .min_by(f32::total_cmp)
+}
+
+/// Click the topmost node carrying `label` at or right of the inspector's left
+/// edge, whether it is a button, a collapsing header, or a picker option.
+fn click_label_at_top(h: &mut AppInspectorHarness, label: &str) -> egui::FullOutput {
+    let out = h.idle();
+    let min_x = inspector_left(&out).unwrap_or_else(|| h.panel_left());
+    let rect = node_rects(&out, label)
+        .into_iter()
+        .filter(|rect| rect.center().x >= min_x)
+        .min_by(|a, b| a.top().total_cmp(&b.top()))
+        .unwrap_or_else(|| panic!("{label} is painted in the Appearance panel"));
+    h.click(rect.center());
+    h.idle()
+}
+
+/// Drives the real app through the Wide panel route or the Compact sheet
+/// route, so inspector changes run through the normal entry point.
+struct AppInspectorHarness {
+    ctx: egui::Context,
+    app: VfApp,
+    width: f32,
+    height: f32,
+    time: f64,
+}
+
+impl AppInspectorHarness {
+    fn wide() -> Self {
+        let mut app = VfApp::new();
+        app.layout.help_visible = false;
+        app.layout.controls_expanded = false;
+        app.layout.appearance_expanded = true;
+        app.sheet = SheetState::None;
+        Self {
+            ctx: context(),
+            app,
+            width: 1200.0,
+            height: 2600.0,
+            time: 0.0,
+        }
+    }
+
+    fn compact() -> Self {
+        let mut app = VfApp::new();
+        app.layout.help_visible = false;
+        app.layout.controls_expanded = false;
+        app.layout.appearance_expanded = false;
+        app.sheet = SheetState::Appearance;
+        app.sheet_expanded = SheetSize::Expanded;
+        Self {
+            ctx: context(),
+            app,
+            width: 500.0,
+            height: 2600.0,
+            time: 0.0,
+        }
+    }
+
+    fn prime(&mut self) {
+        for _ in 0..3 {
+            self.frame(Vec::new());
+        }
+    }
+
+    fn frame(&mut self, events: Vec<egui::Event>) -> egui::FullOutput {
+        let ctx = self.ctx.clone();
+        let width = self.width;
+        let height = self.height;
+        self.time += 1.0 / 60.0;
+        let mut native = eframe::Frame::_new_kittest();
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(width, height),
+                )),
+                time: Some(self.time),
+                predicted_dt: 1.0 / 60.0,
+                events,
+                ..Default::default()
+            },
+            |ui| eframe::App::ui(&mut self.app, ui, &mut native),
+        );
+        output.textures_delta.clear();
+        output
+    }
+
+    fn idle(&mut self) -> egui::FullOutput {
+        self.frame(Vec::new())
+    }
+
+    /// Left edge of the Appearance surface, keeping clicks away from the same
+    /// labels in the other open panels.
+    fn panel_left(&self) -> f32 {
+        if self.width > 700.0 {
+            self.width - 360.0
+        } else {
+            0.0
+        }
+    }
+
+    fn click(&mut self, pos: egui::Pos2) {
+        self.frame(pointer(pos, true));
+        self.frame(pointer(pos, false));
+    }
+
+    fn click_label(&mut self, label: &str) -> egui::FullOutput {
+        click_label_at_top(self, label)
+    }
+
+    /// Click the topmost or second slider track. The inspector draws opacity
+    /// before width, so index 0 is opacity and index 1 is width.
+    fn click_slider(&mut self, index: usize) -> egui::FullOutput {
+        let out = self.idle();
+        let update = out
+            .platform_output
+            .accesskit_update
+            .as_ref()
+            .expect("accesskit is enabled");
+        let min_x = inspector_left(&out).unwrap_or_else(|| self.panel_left());
+        let mut rects: Vec<egui::Rect> = update
+            .nodes
+            .iter()
+            .filter(|(_, node)| node.role() == egui::Role::Slider)
+            .filter_map(|(_, node)| node_rect(node))
+            .filter(|rect| rect.center().x >= min_x)
+            .collect();
+        rects.sort_by(|a, b| a.top().total_cmp(&b.top()));
+        let rect = *rects
+            .get(index)
+            .unwrap_or_else(|| panic!("slider {index} is painted: {rects:?}"));
+        self.click(rect.center());
+        self.idle()
+    }
+
+    fn select_item(&mut self, current: &str, target: &str) -> egui::FullOutput {
+        let out = self.idle();
+        let combo = combo_rect_with_text(&out, current)
+            .unwrap_or_else(|| panic!("the picker shows {current:?}"));
+        self.click(combo.center());
+        let out = self.idle();
+        let option = node_rects(&out, target)
+            .into_iter()
+            .filter(|rect| {
+                rect.center().y > combo.center().y
+                    && rect.left() >= combo.left() - 20.0
+                    && rect.left() <= combo.right()
+            })
+            .min_by(|a, b| a.top().total_cmp(&b.top()))
+            .unwrap_or_else(|| panic!("{target} is listed below the picker"));
+        self.click(option.center());
+        self.idle()
+    }
+
+    fn physical_snapshot(&self) -> (String, vector_field_explorer::parameters::ParameterSet) {
+        (
+            self.app.state.formula.clone(),
+            self.app.state.parameters.clone(),
+        )
+    }
+
+    fn click_opacity_default(&mut self) -> egui::FullOutput {
+        let out = self.idle();
+        let min_x = inspector_left(&out).unwrap_or_else(|| self.panel_left());
+        let rect = node_rects(&out, "Default")
+            .into_iter()
+            .filter(|rect| rect.center().x >= min_x)
+            .min_by(|a, b| a.top().total_cmp(&b.top()))
+            .expect("the opacity Default button is painted");
+        self.click(rect.center());
+        self.idle()
+    }
+
+    fn color_well_count(&self, output: &egui::FullOutput) -> usize {
+        let Some(update) = output.platform_output.accesskit_update.as_ref() else {
+            return 0;
+        };
+        let min_x = inspector_left(output).unwrap_or_else(|| self.panel_left());
+        update
+            .nodes
+            .iter()
+            .filter(|(_, node)| node.role() == egui::Role::ColorWell)
+            .filter_map(|(_, node)| node_rect(node))
+            .filter(|rect| rect.center().x >= min_x)
+            .count()
+    }
+
+    fn slider_count(&self, output: &egui::FullOutput) -> usize {
+        let Some(update) = output.platform_output.accesskit_update.as_ref() else {
+            return 0;
+        };
+        let min_x = inspector_left(output).unwrap_or_else(|| self.panel_left());
+        update
+            .nodes
+            .iter()
+            .filter(|(_, node)| node.role() == egui::Role::Slider)
+            .filter_map(|(_, node)| node_rect(node))
+            .filter(|rect| rect.center().x >= min_x)
+            .count()
+    }
+}
+
+#[test]
+fn appearance_inspector_edits_one_target_in_both_layouts() {
+    for layout in ["Wide", "Compact"] {
+        let mut h = if layout == "Wide" {
+            AppInspectorHarness::wide()
+        } else {
+            AppInspectorHarness::compact()
+        };
+        h.prime();
+
+        let out = h.idle();
+        let text = painted(&out);
+        for label in ["Layers", "Physics families", "Arrows", "Opacity", "Width"] {
+            assert!(
+                text.contains(label),
+                "{layout}: the inspector shows {label:?}:\n{text}"
+            );
+        }
+        assert_eq!(
+            h.color_well_count(&out),
+            0,
+            "{layout}: the initial layer has no colour editor"
+        );
+        assert_eq!(
+            h.slider_count(&out),
+            2,
+            "{layout}: the Layers/Arrows inspector shows exactly the opacity and width sliders"
+        );
+
+        let physical = h.physical_snapshot();
+        h.click_slider(0);
+        let opacity = h.app.state.layer_styles().layers[layer_slot(LayerId::Arrows)]
+            .opacity
+            .unwrap_or_else(|| panic!("{layout}: the live opacity slider committed"));
+        assert!(
+            opacity < 0.99,
+            "{layout}: the slider changed the arrow opacity"
+        );
+        assert_eq!(
+            h.app
+                .state
+                .layer_styles()
+                .resolve(LayerId::Arrows, None)
+                .opacity,
+            opacity,
+            "{layout}: the resolved arrow opacity follows"
+        );
+        assert!(
+            h.app.state.layer_styles().layers[layer_slot(LayerId::Arrows)]
+                .width
+                .is_none(),
+            "{layout}: changing opacity leaves width inherited"
+        );
+        assert_eq!(
+            h.physical_snapshot(),
+            physical,
+            "{layout}: a style edit never touches the field model"
+        );
+
+        // Another layer, then a family, then back: each group remembers its
+        // last item independently.
+        h.select_item("Arrows", "Flow");
+        let text = painted(&h.idle());
+        assert!(
+            text.contains("Flow"),
+            "{layout}: the layer picker moved to Flow:\n{text}"
+        );
+        h.click_label("Physics families");
+        let out = h.idle();
+        let text = painted(&out);
+        assert!(
+            text.contains("Electric")
+                && text.contains("Colour")
+                && text.contains("Inherited (drawable or colour map)"),
+            "{layout}: the Electric family exposes colour with its inherited source:\n{text}"
+        );
+        assert!(
+            h.color_well_count(&out) >= 1,
+            "{layout}: the family row exposes a colour editor"
+        );
+        assert_eq!(
+            h.slider_count(&out),
+            2,
+            "{layout}: the Physics families inspector shows exactly the family opacity and width sliders"
+        );
+
+        h.select_item("Electric", "Magnetic");
+        h.click_label("Layers");
+        let text = painted(&h.idle());
+        assert!(
+            text.contains("Flow"),
+            "{layout}: the Layers group remembers Flow:\n{text}"
+        );
+        h.click_label("Physics families");
+        let text = painted(&h.idle());
+        assert!(
+            text.contains("Magnetic"),
+            "{layout}: the Physics families group remembers Magnetic:\n{text}"
+        );
+
+        h.click_label("Layers");
+        h.select_item("Flow", "Arrows");
+        assert_eq!(
+            h.app.state.layer_styles().layers[layer_slot(LayerId::Arrows)].opacity,
+            Some(opacity),
+            "{layout}: returning to Arrows keeps its opacity override"
+        );
+
+        // Give width its own override so clearing opacity can be shown to
+        // leave the sibling property alone.
+        h.click_slider(1);
+        let width = h.app.state.layer_styles().layers[layer_slot(LayerId::Arrows)]
+            .width
+            .unwrap_or_else(|| panic!("{layout}: the live width slider committed"));
+        h.click_opacity_default();
+        let arrows = h.app.state.layer_styles().layers[layer_slot(LayerId::Arrows)];
+        assert!(
+            arrows.opacity.is_none(),
+            "{layout}: Default clears only the opacity override"
+        );
+        assert_eq!(
+            arrows.width,
+            Some(width),
+            "{layout}: the width override survives the opacity Default"
+        );
+        assert_eq!(
+            h.app
+                .state
+                .layer_styles()
+                .resolve(LayerId::Arrows, None)
+                .opacity,
+            1.0,
+            "{layout}: cleared opacity returns to the inherited fallback"
+        );
+        assert_eq!(
+            h.physical_snapshot(),
+            physical,
+            "{layout}: Default also leaves the field model untouched"
+        );
+    }
+}
+
+#[test]
+fn reset_overrides_is_bounded_to_layer_and_family_styles() {
+    let mut h = AppInspectorHarness::wide();
+    h.prime();
+    apply_edit(
+        &mut h.app.state,
+        AppearanceEdit::LayerOpacity(LayerId::Flow, Some(0.2)),
+    )
+    .expect("layer override commits");
+    apply_edit(
+        &mut h.app.state,
+        AppearanceEdit::FamilyOpacity(PhysicsFamily::Electric, Some(0.5)),
+    )
+    .expect("family override commits");
+    h.app.state.up_axis = UpAxis::X;
+    let formula = h.app.state.formula.clone();
+    let parameters = h.app.state.parameters.clone();
+    let theme = h.app.style.clone();
+
+    let collapsed = h.idle();
+    assert!(
+        !painted(&collapsed).contains("Reset all"),
+        "the reset action starts behind its disclosure:\n{}",
+        painted(&collapsed)
+    );
+    h.click_label("Reset overrides");
+    let out = h.idle();
+    let text = painted(&out);
+    assert!(
+        text.contains("Field inputs") && text.contains("theme"),
+        "the reset boundary is stated:\n{text}"
+    );
+
+    let out = h.click_label("Reset all");
+    assert!(
+        !node_rects(&out, "Reset all").is_empty(),
+        "the Reset all button remains present after the reset:\n{}",
+        painted(&out)
+    );
+    assert_eq!(
+        button_disabled(&out, "Reset all"),
+        Some(false),
+        "the Reset all button remains enabled and reachable after the reset:\n{}",
+        painted(&out)
+    );
+    assert!(h.app.state.layer_styles().is_neutral());
+    assert_eq!(h.app.state.up_axis, UpAxis::X);
+    assert_eq!(h.app.state.formula, formula);
+    assert_eq!(h.app.state.parameters, parameters);
+    assert_eq!(h.app.style, theme, "reset never changes the UI theme");
+}
+
+#[test]
+fn appearance_style_edit_is_one_app_undo_step() {
+    let ctx = context();
+    let mut app = VfApp::new();
+    for _ in 0..3 {
+        run_app_frame(&ctx, &mut app, Vec::new());
+    }
+    assert_eq!(app.history_len(), 0);
+    apply_edit(
+        &mut app.state,
+        AppearanceEdit::LayerOpacity(LayerId::Arrows, Some(0.3)),
+    )
+    .expect("the style edit commits");
+    run_app_frame(&ctx, &mut app, Vec::new());
+    assert_eq!(app.history_len(), 1, "the style change is one undo entry");
+    assert!(app.undo_document(&ctx));
+    assert_eq!(
+        app.state
+            .layer_styles()
+            .resolve(LayerId::Arrows, None)
+            .opacity,
+        1.0,
+        "Undo restores the inherited arrow opacity"
+    );
 }
 
 #[test]
@@ -646,7 +1172,15 @@ fn applying_a_user_profile_updates_the_appearance_state() {
     .expect("clearing the layer override commits");
     h.state.colormap = Colormap::Mono;
 
+    let before_selection = AppearanceProfile::capture("Probe", &h.state);
     h.select_profile("Mine");
+    let selected = h.idle();
+    assert_eq!(
+        AppearanceProfile::capture("Probe", &h.state),
+        before_selection,
+        "choosing a profile never applies it:\n{}",
+        painted(&selected)
+    );
     let out = h.click_label("Apply");
 
     assert_eq!(h.state.viewport_style, saved.viewport);
@@ -655,10 +1189,14 @@ fn applying_a_user_profile_updates_the_appearance_state() {
     assert_eq!(h.state.color_ramp, saved.color.ramp);
     assert_eq!(h.state.color_mode, saved.color.mode);
     assert_eq!(h.state.color_quantity, saved.color.quantity);
+    let text = painted(&out);
     assert!(
-        painted(&out).contains("Applied Mine"),
-        "applying reports the profile name:\n{}",
-        painted(&out)
+        text.contains("Applied Mine"),
+        "applying reports the profile name:\n{text}"
+    );
+    assert!(
+        text.contains("Override (0.35)"),
+        "the inspector reflects the applied profile's arrow opacity:\n{text}"
     );
 }
 
@@ -1243,15 +1781,18 @@ fn compact_width_keeps_the_profile_section_usable() {
 }
 
 #[test]
-fn appearance_panel_offers_one_display_only_up_axis_control() {
-    let mut state = State::new(true);
-    let mut panel = AppearancePanelState::default();
-    let output = render_panel(&mut panel, &mut state);
-    let text = painted_texts(&output)
-        .into_iter()
-        .chain(accesskit_labels(&output))
-        .collect::<Vec<_>>()
-        .join("\n");
+fn appearance_panel_offers_one_display_only_up_axis_control_under_viewport() {
+    let mut h = ProfileHarness::new();
+    h.state = State::new(true);
+    let collapsed = h.idle();
+    assert!(
+        !painted(&collapsed).contains("Up axis"),
+        "the up-axis control starts behind the Viewport disclosure:\n{}",
+        painted(&collapsed)
+    );
+
+    let output = h.click_label("Viewport");
+    let text = painted(&output);
     assert!(text.contains("Up axis"), "the control is labelled:\n{text}");
     assert!(
         text.contains("Z up (default)"),
@@ -1266,39 +1807,51 @@ fn appearance_panel_offers_one_display_only_up_axis_control() {
 }
 
 #[test]
-fn appearance_panel_renders_all_six_layers_and_two_families() {
-    let mut state = State::new(false);
-    let mut panel = AppearancePanelState::default();
-    let output = render_panel(&mut panel, &mut state);
-
-    let text = painted_texts(&output)
-        .into_iter()
-        .chain(accesskit_labels(&output))
-        .collect::<Vec<_>>()
-        .join("\n");
-    for layer in LayerId::ALL {
-        assert!(
-            text.contains(layer.label()),
-            "the panel renders the {} row:\n{text}",
-            layer.label()
-        );
-    }
-    for family in PhysicsFamily::ALL {
-        assert!(
-            text.contains(family.label()),
-            "the panel renders the {} row:\n{text}",
-            family.label()
-        );
-    }
+fn appearance_panel_lists_every_layer_and_family_in_its_picker() {
+    let mut h = ProfileHarness::new();
+    let text = painted(&h.idle());
     assert!(text.contains("Appearance"));
     assert!(
-        text.contains("Reset all"),
-        "the panel exposes the global reset"
+        text.contains("Reset overrides"),
+        "the reset lives under its own disclosure"
+    );
+    assert!(
+        !text.contains("Reset all"),
+        "the reset action itself stays collapsed until opened:\n{text}"
     );
     assert!(
         text.contains("SVG"),
         "the header notes that SVG keeps the unstyled blueprint"
     );
+
+    let mut current = LayerId::Arrows;
+    for layer in LayerId::ALL {
+        if layer != current {
+            h.select_item(current.label(), layer.label());
+            current = layer;
+        }
+        let text = painted(&h.idle());
+        assert!(
+            text.contains(layer.label()),
+            "the picker and row show {}:\n{text}",
+            layer.label()
+        );
+    }
+
+    h.click_label("Physics families");
+    let mut current = PhysicsFamily::Electric;
+    for family in PhysicsFamily::ALL {
+        if family != current {
+            h.select_item(current.label(), family.label());
+            current = family;
+        }
+        let text = painted(&h.idle());
+        assert!(
+            text.contains(family.label()),
+            "the picker and row show {}:\n{text}",
+            family.label()
+        );
+    }
 }
 
 #[test]
