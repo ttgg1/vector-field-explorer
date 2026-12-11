@@ -916,6 +916,20 @@ impl AppInspectorHarness {
             .filter(|rect| rect.center().x >= min_x)
             .count()
     }
+
+    fn slider_count(&self, output: &egui::FullOutput) -> usize {
+        let Some(update) = output.platform_output.accesskit_update.as_ref() else {
+            return 0;
+        };
+        let min_x = inspector_left(output).unwrap_or_else(|| self.panel_left());
+        update
+            .nodes
+            .iter()
+            .filter(|(_, node)| node.role() == egui::Role::Slider)
+            .filter_map(|(_, node)| node_rect(node))
+            .filter(|rect| rect.center().x >= min_x)
+            .count()
+    }
 }
 
 #[test]
@@ -940,6 +954,11 @@ fn appearance_inspector_edits_one_target_in_both_layouts() {
             h.color_well_count(&out),
             0,
             "{layout}: the initial layer has no colour editor"
+        );
+        assert_eq!(
+            h.slider_count(&out),
+            2,
+            "{layout}: the Layers/Arrows inspector shows exactly the opacity and width sliders"
         );
 
         let physical = h.physical_snapshot();
@@ -992,6 +1011,11 @@ fn appearance_inspector_edits_one_target_in_both_layouts() {
         assert!(
             h.color_well_count(&out) >= 1,
             "{layout}: the family row exposes a colour editor"
+        );
+        assert_eq!(
+            h.slider_count(&out),
+            2,
+            "{layout}: the Physics families inspector shows exactly the family opacity and width sliders"
         );
 
         h.select_item("Electric", "Magnetic");
@@ -1085,8 +1109,15 @@ fn reset_overrides_is_bounded_to_layer_and_family_styles() {
 
     let out = h.click_label("Reset all");
     assert!(
-        painted(&out).contains("Reset overrides") || painted(&out).contains("Reset all"),
-        "the reset remains reachable"
+        !node_rects(&out, "Reset all").is_empty(),
+        "the Reset all button remains present after the reset:\n{}",
+        painted(&out)
+    );
+    assert_eq!(
+        button_disabled(&out, "Reset all"),
+        Some(false),
+        "the Reset all button remains enabled and reachable after the reset:\n{}",
+        painted(&out)
     );
     assert!(h.app.state.layer_styles().is_neutral());
     assert_eq!(h.app.state.up_axis, UpAxis::X);
