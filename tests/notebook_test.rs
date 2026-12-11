@@ -12,7 +12,7 @@ use vector_field_explorer::VfApp;
 use vector_field_explorer::maxwell::{MaxwellCase, MaxwellScene};
 use vector_field_explorer::notebook::{
     MAX_NOTEBOOK_ENTRIES, MeasurementSnapshot, NOTEBOOK_VERSION, Notebook, NotebookEntry,
-    SHELL_METHOD, SHELL_UNITS, compare,
+    NotebookValue, SHELL_METHOD, SHELL_UNITS, compare,
 };
 use vector_field_explorer::parameters::ParameterSet;
 use vector_field_explorer::persistence::{self, AppSettings, ViewRecord};
@@ -22,7 +22,8 @@ use vector_field_explorer::sources::FieldFamily;
 use vector_field_explorer::ui::gauss_shell::{GaussShellReadingKind, compute_reading};
 use vector_field_explorer::ui::maxwell_panel::{self, MaxwellPanelAction, MaxwellPanelState};
 use vector_field_explorer::ui::notebook::{
-    NOTEBOOK_CAPTURE_LABEL, NOTEBOOK_EMPTY, NOTEBOOK_TITLE, NotebookAction,
+    NOTEBOOK_CAPTURE_LABEL, NOTEBOOK_EMPTY, NOTEBOOK_PIN_ACTION_LABEL, NOTEBOOK_TITLE,
+    NotebookAction,
 };
 use vector_field_explorer::viewmodel::State;
 
@@ -96,6 +97,63 @@ fn context() -> egui::Context {
     ctx.enable_accesskit();
     ctx.all_styles_mut(|style| style.animation_time = 0.0);
     ctx
+}
+
+fn labelled<'a>(nodes: &'a [WidgetNode], label: &str) -> Vec<&'a WidgetNode> {
+    nodes.iter().filter(|node| node.label == label).collect()
+}
+
+fn by_y(nodes: &mut [&WidgetNode]) {
+    nodes.sort_by(|a, b| a.rect.min.y.total_cmp(&b.rect.min.y));
+}
+
+fn click_node(
+    ctx: &egui::Context,
+    width: f32,
+    height: f32,
+    state: &mut State,
+    panel: &mut MaxwellPanelState,
+    compact: bool,
+    node: &WidgetNode,
+) -> (egui::FullOutput, Option<MaxwellPanelAction>) {
+    let center = node.rect.center();
+    panel_frame(
+        ctx,
+        width,
+        height,
+        state,
+        panel,
+        compact,
+        pointer(center, true),
+    );
+    panel_frame(
+        ctx,
+        width,
+        height,
+        state,
+        panel,
+        compact,
+        pointer(center, false),
+    )
+}
+
+fn apply_notebook_action(app: &mut VfApp, action: Option<MaxwellPanelAction>) {
+    match action {
+        Some(MaxwellPanelAction::Notebook(NotebookAction::Capture)) => {
+            assert!(
+                app.test_notebook_action(None),
+                "the app captures the pinned reading"
+            );
+        }
+        Some(MaxwellPanelAction::Notebook(NotebookAction::Load(id))) => {
+            assert!(
+                app.test_notebook_action(Some(&id)),
+                "the app restores the pinned scene"
+            );
+        }
+        Some(other) => panic!("unexpected Maxwell action {other:?}"),
+        None => {}
+    }
 }
 
 fn hollow(radius: f64) -> MaxwellScene {
@@ -610,6 +668,122 @@ fn panel_frame(
     (output, action)
 }
 
+fn pin_current_through_the_panel(
+    ctx: &egui::Context,
+    width: f32,
+    height: f32,
+    app: &mut VfApp,
+    compact: bool,
+) {
+    let (out, action) = panel_frame(
+        ctx,
+        width,
+        height,
+        &mut app.state,
+        &mut app.maxwell,
+        compact,
+        Vec::new(),
+    );
+    assert_eq!(action, None, "a passive frame captures nothing");
+    let mut widget_nodes = nodes(&out);
+
+    if find(&widget_nodes, "Pin reading").is_none() {
+        let capture = find(&widget_nodes, NOTEBOOK_CAPTURE_LABEL).expect("capture form disclosure");
+        let (_, action) = click_node(
+            ctx,
+            width,
+            height,
+            &mut app.state,
+            &mut app.maxwell,
+            compact,
+            capture,
+        );
+        assert_eq!(action, None, "opening the capture form must not capture");
+        let (out, action) = panel_frame(
+            ctx,
+            width,
+            height,
+            &mut app.state,
+            &mut app.maxwell,
+            compact,
+            Vec::new(),
+        );
+        assert_eq!(action, None);
+        widget_nodes = nodes(&out);
+    }
+
+    let pin = find(&widget_nodes, "Pin reading")
+        .expect("the open capture form offers the explicit pin action");
+    let (_, action) = click_node(
+        ctx,
+        width,
+        height,
+        &mut app.state,
+        &mut app.maxwell,
+        compact,
+        pin,
+    );
+    assert_eq!(
+        action,
+        Some(MaxwellPanelAction::Notebook(NotebookAction::Capture)),
+        "only the explicit Pin action captures"
+    );
+    apply_notebook_action(app, action);
+}
+
+#[test]
+fn empty_state_uses_pin_vocabulary() {
+    assert!(
+        NOTEBOOK_EMPTY.contains("Pin the current Gauss-shell reading"),
+        "the empty state names the visible Pin action: {NOTEBOOK_EMPTY}"
+    );
+    assert!(
+        !NOTEBOOK_EMPTY.contains("Capture"),
+        "the empty state no longer says Capture: {NOTEBOOK_EMPTY}"
+    );
+}
+
+#[test]
+fn open_capture_form_does_not_duplicate_the_capture_label() {
+    let ctx = context();
+    let mut state = State::new(true);
+    state.set_field_mode(FieldMode::Maxwell);
+    assert!(state.set_maxwell_scene(hollow(1.0)));
+    state.refresh_maxwell_sampling();
+    let mut panel = MaxwellPanelState::default();
+    panel.sync_from(&state);
+    panel.gauss.activate(&state.maxwell);
+    assert!(panel.gauss.set_probe_radius(1.5));
+    panel.notebook_ui.open = true;
+    panel.notebook_ui.capture_open = true;
+
+    let (out, action) = panel_frame(
+        &ctx,
+        1200.0,
+        3000.0,
+        &mut state,
+        &mut panel,
+        false,
+        Vec::new(),
+    );
+    assert_eq!(action, None, "opening the capture form never captures");
+    let widget_nodes = nodes(&out);
+    let duplicates = labelled(&widget_nodes, NOTEBOOK_CAPTURE_LABEL);
+    assert_eq!(
+        duplicates.len(),
+        1,
+        "the capture toggle is the only node labelled {NOTEBOOK_CAPTURE_LABEL:?}"
+    );
+    assert!(
+        find(&widget_nodes, "New pinned reading").is_some(),
+        "the open form has its own heading"
+    );
+    assert!(
+        find(&widget_nodes, NOTEBOOK_PIN_ACTION_LABEL).is_some(),
+        "the open form offers the explicit pin action"
+    );
+}
+
 #[test]
 fn notebook_buttons_are_keyboard_accessible_at_wide_and_compact_sizes() {
     for (width, height, compact) in [(1200.0, 3000.0, false), (390.0, 3000.0, true)] {
@@ -634,30 +808,26 @@ fn notebook_buttons_are_keyboard_accessible_at_wide_and_compact_sizes() {
             Vec::new(),
         );
         let widget_nodes = nodes(&out);
-        for label in [
-            NOTEBOOK_TITLE,
-            NOTEBOOK_CAPTURE_LABEL,
-            NOTEBOOK_EMPTY,
-            "Export / import",
-        ] {
+        for label in [NOTEBOOK_TITLE, NOTEBOOK_CAPTURE_LABEL, "Export / import"] {
             assert!(
                 find(&widget_nodes, label).is_some(),
                 "{width} pt is missing {label}"
             );
         }
-        let capture = find(&widget_nodes, NOTEBOOK_CAPTURE_LABEL).expect("capture button");
-        assert!(capture.rect.min.x >= -1.0);
-        let center = capture.rect.center();
-
-        let _ = panel_frame(
-            &ctx,
-            width,
-            height,
-            &mut state,
-            &mut panel,
-            compact,
-            pointer(center, true),
+        assert!(
+            find(&widget_nodes, NOTEBOOK_EMPTY).is_some(),
+            "{width} pt is missing the empty state"
         );
+        assert!(
+            find(&widget_nodes, "Pin reading").is_none(),
+            "{width} pt starts with the capture form closed"
+        );
+
+        let scene = hollow(1.0);
+        panel.notebook.entries.push(entry("a", &scene, 1.5));
+        panel.notebook.entries.push(entry("b", &scene, 3.0));
+        panel.notebook_ui.compare_first = Some("a".to_owned());
+        panel.notebook_ui.compare_second = Some("b".to_owned());
         let (out, action) = panel_frame(
             &ctx,
             width,
@@ -665,19 +835,239 @@ fn notebook_buttons_are_keyboard_accessible_at_wide_and_compact_sizes() {
             &mut state,
             &mut panel,
             compact,
-            pointer(center, false),
+            Vec::new(),
         );
-        assert!(nodes(&out).iter().any(|node| node.label == NOTEBOOK_TITLE));
+        assert_eq!(action, None, "{width} pt passive frame");
+        let widget_nodes = nodes(&out);
+        let count = format!("Pinned readings (2 of {MAX_NOTEBOOK_ENTRIES})");
+        for label in [
+            NOTEBOOK_TITLE,
+            &count,
+            NOTEBOOK_CAPTURE_LABEL,
+            "Compare A",
+            "Compare B",
+            "Details",
+            "Export / import",
+        ] {
+            assert!(
+                find(&widget_nodes, label).is_some(),
+                "{width} pt is missing {label}"
+            );
+        }
+        let texts = painted_texts(&out).join("\n");
+        assert!(
+            texts.contains("pins are snapshots"),
+            "{width} pt snapshot wording: {texts}"
+        );
+        assert!(
+            texts.contains("prediction a") && texts.contains("prediction b"),
+            "{width} pt summary rows: {texts}"
+        );
+
+        let capture = find(&widget_nodes, NOTEBOOK_CAPTURE_LABEL).expect("capture disclosure");
+        assert!(capture.rect.min.x >= -1.0, "{width} pt capture is clipped");
+        let (_, action) = click_node(
+            &ctx, width, height, &mut state, &mut panel, compact, capture,
+        );
+        assert_eq!(
+            action, None,
+            "{width} pt opening the capture form must not emit Capture"
+        );
+
+        let (out, action) = panel_frame(
+            &ctx,
+            width,
+            height,
+            &mut state,
+            &mut panel,
+            compact,
+            Vec::new(),
+        );
+        assert_eq!(action, None);
+        let widget_nodes = nodes(&out);
+        let pin = find(&widget_nodes, "Pin reading").expect("explicit pin action");
+        assert!(pin.rect.min.x >= -1.0, "{width} pt pin is clipped");
+        let (_, action) = click_node(&ctx, width, height, &mut state, &mut panel, compact, pin);
         assert_eq!(
             action,
             Some(MaxwellPanelAction::Notebook(NotebookAction::Capture)),
-            "{width} pt capture button"
+            "{width} pt explicit Pin captures"
         );
+
+        panel.gauss.active = false;
+        let (out, action) = panel_frame(
+            &ctx,
+            width,
+            height,
+            &mut state,
+            &mut panel,
+            compact,
+            Vec::new(),
+        );
+        assert_eq!(action, None);
+        let widget_nodes = nodes(&out);
+        assert!(find(&widget_nodes, "Pin reading").is_none());
+        let inactive = find(&widget_nodes, NOTEBOOK_CAPTURE_LABEL).expect("disabled capture");
+        let texts = painted_texts(&out).join("\n");
+        assert!(
+            texts.contains("Activate the Gauss-shell investigation"),
+            "{width} pt inactive reason: {texts}"
+        );
+        let (_, action) = click_node(
+            &ctx, width, height, &mut state, &mut panel, compact, inactive,
+        );
+        assert_eq!(action, None, "{width} pt inactive capture emits nothing");
     }
 }
 
 #[test]
 fn comparison_and_load_controls_render_through_the_real_panel() {
+    for (width, height, compact) in [(1200.0, 4000.0, false), (390.0, 4000.0, true)] {
+        let ctx = context();
+        let mut state = State::new(true);
+        state.set_field_mode(FieldMode::Maxwell);
+        assert!(state.set_maxwell_scene(hollow(1.0)));
+        state.refresh_maxwell_sampling();
+        let mut panel = MaxwellPanelState::default();
+        panel.sync_from(&state);
+        panel.gauss.activate(&state.maxwell);
+        let scene = hollow(1.0);
+        let first = entry("a", &scene, 1.5);
+        let second = entry("b", &scene, 3.0);
+        let first_id = first.id.clone();
+        panel.notebook_ui.open = true;
+        panel.notebook_ui.compare_first = Some(first.id.clone());
+        panel.notebook_ui.compare_second = Some(second.id.clone());
+        panel.notebook.entries.push(first.clone());
+        panel.notebook.entries.push(second.clone());
+
+        let (out, _) = panel_frame(
+            &ctx,
+            width,
+            height,
+            &mut state,
+            &mut panel,
+            compact,
+            Vec::new(),
+        );
+        let widget_nodes = nodes(&out);
+        assert!(find(&widget_nodes, "Compare A").is_some());
+        assert!(find(&widget_nodes, "Compare B").is_some());
+        assert!(
+            find(&widget_nodes, "Load scene").is_none(),
+            "{width} pt keeps scene loading behind details"
+        );
+        let texts = painted_texts(&out).join("\n");
+        assert!(texts.contains(NOTEBOOK_TITLE), "notebook title: {texts}");
+        assert!(texts.contains("Changed settings"), "comparison: {texts}");
+        assert!(texts.contains("Probe radius r"), "changed radius: {texts}");
+        assert!(
+            texts.contains("Equal within combined uncertainty: yes"),
+            "equal-flux line: {texts}"
+        );
+        for entry in [&first, &second] {
+            assert!(
+                texts.contains(&entry.snapshot.value.text()),
+                "{width} pt summary reading {:?}: {texts}",
+                entry.snapshot.value.text()
+            );
+        }
+
+        let mut details: Vec<&WidgetNode> = labelled(&widget_nodes, "Details");
+        by_y(&mut details);
+        assert_eq!(details.len(), 2);
+        let (_, action) = click_node(
+            &ctx, width, height, &mut state, &mut panel, compact, details[0],
+        );
+        assert_eq!(action, None, "opening details loads nothing");
+
+        let (out, _) = panel_frame(
+            &ctx,
+            width,
+            height,
+            &mut state,
+            &mut panel,
+            compact,
+            Vec::new(),
+        );
+        let widget_nodes = nodes(&out);
+        let texts = painted_texts(&out).join("\n");
+        assert!(
+            texts.contains("note a"),
+            "{width} pt details expose the note: {texts}"
+        );
+        assert!(
+            texts.contains("0.000 s"),
+            "{width} pt details expose the captured time: {texts}"
+        );
+        assert!(
+            texts.contains(SHELL_METHOD),
+            "{width} pt details expose the method: {texts}"
+        );
+        assert!(
+            texts.contains(SHELL_UNITS),
+            "{width} pt details expose the units: {texts}"
+        );
+        assert!(find(&widget_nodes, "Remove").is_some());
+        let mut loads: Vec<&WidgetNode> = labelled(&widget_nodes, "Load scene");
+        by_y(&mut loads);
+        assert_eq!(
+            loads.len(),
+            1,
+            "{width} pt exposes the open entry's scene load"
+        );
+        assert!(loads[0].rect.min.x >= -1.0, "{width} pt load is clipped");
+
+        let (_, action) = click_node(
+            &ctx, width, height, &mut state, &mut panel, compact, loads[0],
+        );
+        assert_eq!(
+            action,
+            Some(MaxwellPanelAction::Notebook(NotebookAction::Load(first_id))),
+            "{width} pt explicit Load scene"
+        );
+    }
+}
+
+#[test]
+fn unavailable_pin_summary_shows_its_reason_not_zero() {
+    let ctx = context();
+    let mut state = State::new(true);
+    state.set_field_mode(FieldMode::Maxwell);
+    assert!(state.set_maxwell_scene(hollow(1.0)));
+    state.refresh_maxwell_sampling();
+    let mut panel = MaxwellPanelState::default();
+    panel.sync_from(&state);
+    panel.gauss.activate(&state.maxwell);
+    panel.notebook_ui.open = true;
+    let mut excluded = entry("x", &hollow(1.0), 1.0);
+    excluded.snapshot.value = NotebookValue::Unavailable {
+        reason: "the probe sits on the shell interface".to_owned(),
+    };
+    panel.notebook.entries.push(excluded);
+
+    let (out, _) = panel_frame(
+        &ctx,
+        1200.0,
+        3000.0,
+        &mut state,
+        &mut panel,
+        false,
+        Vec::new(),
+    );
+    let texts = painted_texts(&out).join("\n");
+    assert!(
+        texts.contains("unavailable: the probe sits on the shell interface"),
+        "unavailable summary: {texts}"
+    );
+    assert!(
+        !texts.contains("0.000000 +/-"),
+        "an unavailable pin must not look like zero: {texts}"
+    );
+}
+
+#[test]
+fn removing_a_compared_pin_clears_its_slot() {
     let ctx = context();
     let mut state = State::new(true);
     state.set_field_mode(FieldMode::Maxwell);
@@ -692,9 +1082,8 @@ fn comparison_and_load_controls_render_through_the_real_panel() {
     panel.notebook_ui.open = true;
     panel.notebook_ui.compare_first = Some(first.id.clone());
     panel.notebook_ui.compare_second = Some(second.id.clone());
-    let first_id = first.id.clone();
     panel.notebook.entries.push(first);
-    panel.notebook.entries.push(second);
+    panel.notebook.entries.push(second.clone());
 
     let (out, _) = panel_frame(
         &ctx,
@@ -706,44 +1095,280 @@ fn comparison_and_load_controls_render_through_the_real_panel() {
         Vec::new(),
     );
     let widget_nodes = nodes(&out);
-    assert!(find(&widget_nodes, "Load scene").is_some());
-    assert!(find(&widget_nodes, "Compare A").is_some());
-    let texts = painted_texts(&out).join("\n");
-    assert!(texts.contains(NOTEBOOK_TITLE), "notebook title: {texts}");
-    assert!(texts.contains("Changed settings"), "comparison: {texts}");
-    assert!(texts.contains("Probe radius r"), "changed radius: {texts}");
-    assert!(
-        texts.contains("Equal within combined uncertainty: yes"),
-        "equal-flux line: {texts}"
+    let mut details: Vec<&WidgetNode> = labelled(&widget_nodes, "Details");
+    by_y(&mut details);
+    click_node(
+        &ctx, 1200.0, 3000.0, &mut state, &mut panel, false, details[0],
     );
 
-    let mut loads: Vec<&WidgetNode> = widget_nodes
-        .iter()
-        .filter(|node| node.label == "Load scene")
-        .collect();
-    loads.sort_by(|a, b| a.rect.min.y.total_cmp(&b.rect.min.y));
-    let load = loads.first().expect("load button");
-    let center = load.rect.center();
-    panel_frame(
+    let (out, _) = panel_frame(
         &ctx,
         1200.0,
         3000.0,
         &mut state,
         &mut panel,
         false,
-        pointer(center, true),
+        Vec::new(),
     );
-    let (_, action) = panel_frame(
+    let widget_nodes = nodes(&out);
+    let mut removes: Vec<&WidgetNode> = labelled(&widget_nodes, "Remove");
+    by_y(&mut removes);
+    assert_eq!(removes.len(), 1, "only the open entry exposes Remove");
+    let (_, action) = click_node(
+        &ctx, 1200.0, 3000.0, &mut state, &mut panel, false, removes[0],
+    );
+    assert_eq!(action, None);
+    assert_eq!(panel.notebook.entries.len(), 1);
+    assert_eq!(panel.notebook.entries[0].id, second.id);
+    assert_eq!(panel.notebook_ui.compare_first, None);
+    assert_eq!(panel.notebook_ui.compare_second, Some(second.id));
+}
+
+#[test]
+fn details_disclosure_identity_survives_removal_and_reorder() {
+    let ctx = context();
+    let mut state = State::new(true);
+    state.set_field_mode(FieldMode::Maxwell);
+    assert!(state.set_maxwell_scene(hollow(1.0)));
+    state.refresh_maxwell_sampling();
+    let mut panel = MaxwellPanelState::default();
+    panel.sync_from(&state);
+    panel.gauss.activate(&state.maxwell);
+    let scene = hollow(1.0);
+    let first = entry("a", &scene, 1.5);
+    let second = entry("b", &scene, 2.0);
+    let third = entry("c", &scene, 3.0);
+    panel.notebook_ui.open = true;
+    panel.notebook.entries = vec![first.clone(), second.clone(), third.clone()];
+
+    let (out, _) = panel_frame(
         &ctx,
         1200.0,
         3000.0,
         &mut state,
         &mut panel,
         false,
-        pointer(center, false),
+        Vec::new(),
     );
-    assert_eq!(
-        action,
-        Some(MaxwellPanelAction::Notebook(NotebookAction::Load(first_id)))
+    let widget_nodes = nodes(&out);
+    let mut details: Vec<&WidgetNode> = labelled(&widget_nodes, "Details");
+    by_y(&mut details);
+    click_node(
+        &ctx, 1200.0, 3000.0, &mut state, &mut panel, false, details[2],
     );
+    let (out, _) = panel_frame(
+        &ctx,
+        1200.0,
+        3000.0,
+        &mut state,
+        &mut panel,
+        false,
+        Vec::new(),
+    );
+    let texts = painted_texts(&out).join("\n");
+    assert!(texts.contains("note c"), "third details open: {texts}");
+
+    panel.notebook.remove(&first.id);
+    let (out, _) = panel_frame(
+        &ctx,
+        1200.0,
+        3000.0,
+        &mut state,
+        &mut panel,
+        false,
+        Vec::new(),
+    );
+    let texts = painted_texts(&out).join("\n");
+    assert!(
+        texts.contains("note c"),
+        "removal must not move the open details to another pin: {texts}"
+    );
+    assert!(
+        !texts.contains("note b"),
+        "the other details stay closed: {texts}"
+    );
+
+    // An append/replace import may reorder ids; the open disclosure follows its id.
+    panel.notebook.entries = vec![third.clone(), second.clone()];
+    let (out, _) = panel_frame(
+        &ctx,
+        1200.0,
+        3000.0,
+        &mut state,
+        &mut panel,
+        false,
+        Vec::new(),
+    );
+    let texts = painted_texts(&out).join("\n");
+    assert!(
+        texts.contains("note c"),
+        "reordering must not move the open details to another pin: {texts}"
+    );
+    assert!(
+        !texts.contains("note b"),
+        "the other details stay closed: {texts}"
+    );
+}
+
+#[test]
+fn notebook_live_pin_compare_and_restore_in_both_layouts() {
+    for (width, height, compact) in [(1200.0, 5000.0, false), (390.0, 5000.0, true)] {
+        let ctx = context();
+        let mut app = maxwell_app();
+        app.maxwell.notebook_ui.open = true;
+
+        app.maxwell.notebook_ui.prediction = "flux at 1.5".to_owned();
+        pin_current_through_the_panel(&ctx, width, height, &mut app, compact);
+        assert_eq!(app.maxwell.notebook.entries.len(), 1);
+        assert_eq!(app.maxwell.gauss.probe_radius, 1.5);
+
+        assert!(app.maxwell.gauss.set_probe_radius(3.0));
+        app.maxwell.notebook_ui.prediction = "flux at 3.0".to_owned();
+        pin_current_through_the_panel(&ctx, width, height, &mut app, compact);
+        assert_eq!(app.maxwell.notebook.entries.len(), 2);
+        assert_eq!(app.maxwell.gauss.probe_radius, 3.0);
+
+        let live_scene = app.state.maxwell.clone();
+        let live_probe = app.maxwell.gauss.probe_radius;
+        let (out, _) = panel_frame(
+            &ctx,
+            width,
+            height,
+            &mut app.state,
+            &mut app.maxwell,
+            compact,
+            Vec::new(),
+        );
+        let widget_nodes = nodes(&out);
+        let mut compare_a: Vec<&WidgetNode> = labelled(&widget_nodes, "Compare A");
+        by_y(&mut compare_a);
+        assert_eq!(compare_a.len(), 2);
+        let (_, action) = click_node(
+            &ctx,
+            width,
+            height,
+            &mut app.state,
+            &mut app.maxwell,
+            compact,
+            compare_a[0],
+        );
+        assert_eq!(action, None);
+        assert_eq!(
+            app.state.maxwell, live_scene,
+            "{width} pt comparing never loads"
+        );
+        assert_eq!(app.maxwell.gauss.probe_radius, live_probe);
+
+        let (out, _) = panel_frame(
+            &ctx,
+            width,
+            height,
+            &mut app.state,
+            &mut app.maxwell,
+            compact,
+            Vec::new(),
+        );
+        let widget_nodes = nodes(&out);
+        let mut compare_b: Vec<&WidgetNode> = labelled(&widget_nodes, "Compare B");
+        by_y(&mut compare_b);
+        let (_, action) = click_node(
+            &ctx,
+            width,
+            height,
+            &mut app.state,
+            &mut app.maxwell,
+            compact,
+            compare_b[1],
+        );
+        assert_eq!(action, None);
+        assert_eq!(app.state.maxwell, live_scene);
+        assert_eq!(app.maxwell.gauss.probe_radius, live_probe);
+
+        let (out, _) = panel_frame(
+            &ctx,
+            width,
+            height,
+            &mut app.state,
+            &mut app.maxwell,
+            compact,
+            Vec::new(),
+        );
+        let texts = painted_texts(&out).join("\n");
+        for entry in &app.maxwell.notebook.entries {
+            assert!(
+                texts.contains(&entry.snapshot.value.text()),
+                "{width} pt shows the recorded reading {:?}: {texts}",
+                entry.snapshot.value.text()
+            );
+        }
+        assert!(
+            texts.contains("Two-entry comparison"),
+            "{width} pt comparison output: {texts}"
+        );
+
+        let pinned_before = serde_json::to_string(&app.maxwell.notebook.entries).expect("json");
+        assert!(app.state.set_maxwell_scene(hollow(1.2)));
+        assert!(app.maxwell.gauss.set_probe_radius(4.0));
+        let (out, _) = panel_frame(
+            &ctx,
+            width,
+            height,
+            &mut app.state,
+            &mut app.maxwell,
+            compact,
+            Vec::new(),
+        );
+        assert_eq!(
+            serde_json::to_string(&app.maxwell.notebook.entries).expect("json"),
+            pinned_before,
+            "{width} pt live edits leave pins byte-identical"
+        );
+
+        let widget_nodes = nodes(&out);
+
+        let mut details: Vec<&WidgetNode> = labelled(&widget_nodes, "Details");
+        by_y(&mut details);
+        let (_, action) = click_node(
+            &ctx,
+            width,
+            height,
+            &mut app.state,
+            &mut app.maxwell,
+            compact,
+            details[0],
+        );
+        assert_eq!(action, None);
+        let (out, _) = panel_frame(
+            &ctx,
+            width,
+            height,
+            &mut app.state,
+            &mut app.maxwell,
+            compact,
+            Vec::new(),
+        );
+        let widget_nodes = nodes(&out);
+        let mut loads: Vec<&WidgetNode> = labelled(&widget_nodes, "Load scene");
+        by_y(&mut loads);
+        let (_, action) = click_node(
+            &ctx,
+            width,
+            height,
+            &mut app.state,
+            &mut app.maxwell,
+            compact,
+            loads[0],
+        );
+        apply_notebook_action(&mut app, action);
+        assert_eq!(
+            app.maxwell.gauss.probe_radius, 1.5,
+            "{width} pt restored probe"
+        );
+        assert_eq!(app.state.maxwell.radius, 1.0, "{width} pt restored shell");
+        assert_eq!(
+            app.maxwell.notebook.entries.len(),
+            2,
+            "{width} pt loading keeps every pin"
+        );
+    }
 }
