@@ -33,8 +33,8 @@ Second release, following `v0.1.0`.
 ### Added
 
 - Experiment notebook for capturing and pinning measurements alongside the
-  live scene, including test API coverage.
-- Prompt interpretation help with an in-context glossary.
+  live scene.
+- Floating prompt help and glossary with title-bar close and reopen.
 - Grandfathered shortcut migration so existing user shortcuts survive the
   Interaction redesign.
 
