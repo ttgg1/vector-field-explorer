@@ -2,7 +2,7 @@
 
 All notable changes to Vector Field Explorer are recorded here. The project
 follows [Semantic Versioning](https://semver.org/). Entries describe the
-user-facing result; see the linked release for assets.
+user-facing result; see the GitHub release for assets.
 
 ## [0.2.0] - 2026-12-11
 
@@ -21,8 +21,6 @@ Second release, following `v0.1.0`.
   with pinned readings.
 - Made the CAS panel result-first and compact, stating assumptions once and
   aligning scene-action refusals.
-- Floated the prompt glossary in its own window, with title-bar close and
-  reopen.
 - Added equation disclosures across the teaching workflows: the active
   equation panel, Materials case equations, the current-field ODE equation,
   the induced-electromotive-force equation, and live static Maxwell equations.
