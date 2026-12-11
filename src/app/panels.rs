@@ -1450,6 +1450,9 @@ impl VfApp {
             // document, so an autosave cannot write lesson state under the
             // experiment's name. Exit resumes the explicit binding from the
             // snapshot; Keep intentionally leaves the adopted scene untitled.
+            // Capture a same-frame edit before flushing: the lesson action can
+            // run before this frame's ordinary end-of-frame scene sync.
+            self.sync_active_scene_from_state();
             if let Err(error) = self.presets.flush_scenes() {
                 self.presets.set_scene_message(Some(error));
             }
@@ -1576,6 +1579,9 @@ impl VfApp {
             self.history = start.history;
             self.last_committed = start.last_committed;
             restore_scene = start.scene;
+            // The restore replaced the whole view under any same-mode panel
+            // draft; rebind it before the next edit can commit stale geometry.
+            self.sync_panel_drafts_from_state();
         }
         self.griffiths.lesson.deactivate();
         self.griffiths.shell.deactivate();
@@ -1666,6 +1672,9 @@ impl VfApp {
             self.history = scene.history;
             self.last_committed = scene.last_committed;
             self.griffiths = exploration.lesson_state;
+            // Resuming replaces the whole view; rebind same-mode panel drafts
+            // so the next edit cannot commit the exploration's stale geometry.
+            self.sync_panel_drafts_from_state();
         }
         self.griffiths_return_prompt = false;
     }
