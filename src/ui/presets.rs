@@ -25,7 +25,27 @@ use crate::ui::uniform_flux::UniformFluxState;
 use crate::view_command::ViewCommand;
 use crate::viewmodel::State;
 
-/// A whole-scene action the My-presets section selected this frame. The app
+/// Which of the three Presets bodies is showing. Session-only: it is never
+/// persisted or written into a scene, so every fresh session starts on
+/// [`PresetDestination::Examples`] even when saved data exists.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PresetDestination {
+    Examples,
+    SavedScenes,
+    CameraViews,
+}
+
+impl PresetDestination {
+    fn label(self) -> &'static str {
+        match self {
+            PresetDestination::Examples => "Examples",
+            PresetDestination::SavedScenes => "Saved scenes",
+            PresetDestination::CameraViews => "Camera views",
+        }
+    }
+}
+
+/// A whole-scene action the Saved scenes body selected this frame. The app
 /// captures or applies the scene through the merged [`SceneDocument`] and
 /// [`SceneStore`] seams.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -115,11 +135,12 @@ fn entry_label(entry: &PresetEntry) -> String {
     }
 }
 
-/// UI panel for managing camera presets, with the built-in field presets
-/// grouped by category above them. The panel's user-facing actions
-/// (`save_current`, `load`, `delete`, `load_field`) are factored into plain
-/// methods so the buttons in [`PresetPanel::show`] route through exactly the
-/// behavior the integration tests in `tests/ui_preset_test.rs` exercise.
+/// UI panel for exploring built-in examples and managing saved whole scenes
+/// and camera-only views. A session-only destination shows one body at a time,
+/// starting with the searchable Examples library. The panel's user-facing
+/// actions (`save_current`, `load`, `delete`, `load_field`) are factored into
+/// plain methods so the buttons in [`PresetPanel::show`] route through exactly
+/// the behavior the integration tests in `tests/ui_preset_test.rs` exercise.
 ///
 /// Ticket 14 additions: the row whose camera state was last saved/applied is
 /// highlighted (`active`), and deleting takes a confirmation click
@@ -147,6 +168,8 @@ pub struct PresetPanel {
     pub storage_note: Option<String>,
     /// The merged built-in formula/source catalogue, indexed once.
     library: PresetLibrary,
+    /// Which body is showing. Session-only and defaulting to Examples.
+    destination: PresetDestination,
     /// Session-only search text; trimmed by the library's search.
     query: String,
     /// Session-only dimension/animated filters.
@@ -251,6 +274,7 @@ impl PresetPanel {
             applied: None,
             storage_note,
             library,
+            destination: PresetDestination::Examples,
             query: String::new(),
             filters: PresetFilters::default(),
             expanded: [true; 4],
@@ -856,92 +880,193 @@ impl PresetPanel {
         }
     }
 
-    /// Draw the My-presets section: scene save/load/delete and the portable
-    /// collection text. Every mutation persists immediately and reports through
-    /// [`Self::scene_message`]; a load is reported to the app as one action.
-    fn show_scene_section(&mut self, ui: &mut egui::Ui) {
-        egui::CollapsingHeader::new("My presets")
-            .id_salt("my_presets")
-            .default_open(true)
-            .show(ui, |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    ui.add(
-                        egui::TextEdit::singleline(&mut self.scene_name)
-                            .hint_text("Scene name")
-                            .desired_width(140.0),
-                    );
-                    let has_name = !self.scene_name.trim().is_empty();
-                    if ui
-                        .add_enabled(has_name, egui::Button::new("Save current scene"))
-                        .on_hover_text("Save the whole scene: view, parameters and camera")
-                        .clicked()
-                    {
-                        self.scene_action = Some(SceneAction::Save);
-                    }
-                    if ui
-                        .button("Duplicate experiment")
-                        .on_hover_text(
-                            "Save an independent copy of the current view, parameters and camera under a new name",
-                        )
-                        .clicked()
-                    {
-                        self.scene_action = Some(SceneAction::DuplicateCurrent);
+    /// Draw the Examples body: search, dimension/animated filters, the
+    /// quick-start rows and the grouped built-in catalogue. A no-match search
+    /// offers an explicit clear that touches only this body's query and
+    /// filters, so saved scenes and camera views are never filtered by it.
+    fn show_examples(&mut self, ui: &mut egui::Ui, state: &mut State) -> bool {
+        let mut requested_fit = false;
+        // Search and filters narrow the merged library for this frame; the
+        // query is session-only while the expansion below persists.
+        ui.add(
+            egui::TextEdit::singleline(&mut self.query)
+                .hint_text("Search presets")
+                .desired_width(200.0),
+        );
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Dimension");
+            ui.selectable_value(&mut self.filters.dimension, None, "All");
+            ui.selectable_value(&mut self.filters.dimension, Some(2), "2D");
+            ui.selectable_value(&mut self.filters.dimension, Some(3), "3D");
+            ui.checkbox(&mut self.filters.animated, "Animated");
+        });
+
+        let matches: Vec<PresetEntry> = self
+            .library
+            .search_filtered(&self.query, self.filters)
+            .into_iter()
+            .cloned()
+            .collect();
+        if matches.is_empty() {
+            ui.weak("No presets match");
+            if ui
+                .button("Clear search and filters")
+                .on_hover_text("Clear only the example search and dimension/animated filters")
+                .clicked()
+            {
+                self.query.clear();
+                self.filters = PresetFilters::default();
+            }
+            return false;
+        }
+
+        // Keep the old quick-start rows above the full catalogue. They follow
+        // the same search/filter and load through the same row method, so the
+        // panel still opens with the familiar three-row shortlist.
+        let start_here: Vec<&PresetEntry> = START_HERE
+            .iter()
+            .filter_map(|name| matches.iter().find(|entry| entry.name == *name))
+            .collect();
+        if !start_here.is_empty() {
+            ui.weak("Start here");
+            for entry in start_here {
+                if self.show_entry(ui, entry, state, false) {
+                    requested_fit = true;
+                }
+            }
+            ui.add_space(4.0);
+        }
+        for (index, group) in PRESET_GROUPS.into_iter().enumerate() {
+            let entries: Vec<&PresetEntry> = matches
+                .iter()
+                .filter(|entry| entry.group == group)
+                .collect();
+            if entries.is_empty() {
+                continue;
+            }
+            let title = format!("{} ({})", group_title(group), entries.len());
+            let response = egui::CollapsingHeader::new(title)
+                .id_salt(("preset_group", index))
+                .open(Some(self.expanded[index]))
+                .show(ui, |ui| {
+                    for entry in entries {
+                        if self.show_entry(ui, entry, state, true) {
+                            requested_fit = true;
+                        }
                     }
                 });
+            // A header click is a layout change, never a preset load.
+            if response.header_response.clicked() {
+                self.expanded[index] = !self.expanded[index];
+                self.layout_changed = true;
+            }
+        }
+        requested_fit
+    }
 
-                if self.scenes.scenes().is_empty() {
-                    ui.weak("No saved scenes yet");
+    /// Draw the Saved scenes body: whole-scene save/load/duplicate/delete, the
+    /// active binding and the portable collection disclosure. Every mutation
+    /// persists immediately and reports through [`Self::scene_message`]; a load
+    /// is reported to the app as one action.
+    fn show_saved_scenes(&mut self, ui: &mut egui::Ui) {
+        match &self.active_scene {
+            Some(name) => ui.weak(format!("Editing saved scene \"{name}\"")),
+            None => ui.weak("Not editing a saved scene"),
+        };
+
+        ui.horizontal_wrapped(|ui| {
+            ui.add(
+                egui::TextEdit::singleline(&mut self.scene_name)
+                    .hint_text("Scene name")
+                    .desired_width(140.0),
+            );
+            let has_name = !self.scene_name.trim().is_empty();
+            if ui
+                .add_enabled(has_name, egui::Button::new("Save current scene"))
+                .on_hover_text("Save the whole scene: view, parameters and camera")
+                .clicked()
+            {
+                self.scene_action = Some(SceneAction::Save);
+            }
+            if ui
+                .button("Duplicate experiment")
+                .on_hover_text(
+                    "Save an independent copy of the current view, parameters and camera under a new name",
+                )
+                .clicked()
+            {
+                self.scene_action = Some(SceneAction::DuplicateCurrent);
+            }
+        });
+
+        if self.scenes.scenes().is_empty() {
+            ui.weak("No saved scenes yet");
+        }
+        // Clone the names so the store can be mutated from the rows.
+        let names: Vec<String> = self
+            .scenes
+            .scenes()
+            .iter()
+            .map(|scene| scene.name.clone())
+            .collect();
+        for name in &names {
+            let is_active = self.active_scene.as_deref() == Some(name.as_str());
+            ui.horizontal_wrapped(|ui| {
+                ui.label(name);
+                if is_active {
+                    ui.weak("editing");
                 }
-                // Clone the names so the store can be mutated from the rows.
-                let names: Vec<String> = self
-                    .scenes
-                    .scenes()
-                    .iter()
-                    .map(|scene| scene.name.clone())
-                    .collect();
-                for name in &names {
-                    ui.horizontal_wrapped(|ui| {
-                        ui.label(name);
-                        if ui
-                            .button("Load")
-                            .on_hover_text("Load this scene without touching UI preferences")
-                            .clicked()
-                        {
-                            self.pending_scene_delete = None;
-                            self.scene_action = Some(SceneAction::Load(name.clone()));
-                        }
-                        if ui
-                            .button("Duplicate")
-                            .on_hover_text("Save an independent copy of this scene under a new name")
-                            .clicked()
-                        {
-                            self.scene_action = Some(SceneAction::Duplicate(name.clone()));
-                        }
-                        if ui
-                            .button("Delete")
-                            .on_hover_text("Delete this scene (asks for confirmation)")
-                            .clicked()
-                        {
-                            self.pending_scene_delete = Some(name.clone());
-                        }
-                    });
-                    if self.pending_scene_delete.as_deref() == Some(name.as_str()) {
-                        ui.horizontal_wrapped(|ui| {
-                            ui.colored_label(
-                                egui::Color32::from_rgb(230, 70, 70),
-                                format!("Delete scene \"{name}\"?"),
-                            );
-                            if ui.button("Delete scene").clicked() {
-                                self.delete_scene(name);
-                            }
-                            if ui.button("Cancel").clicked() {
-                                self.pending_scene_delete = None;
-                            }
-                        });
+                if ui
+                    .button("Load")
+                    .on_hover_text("Load this scene without touching UI preferences")
+                    .clicked()
+                {
+                    self.pending_scene_delete = None;
+                    self.scene_action = Some(SceneAction::Load(name.clone()));
+                }
+                if ui
+                    .button("Duplicate")
+                    .on_hover_text("Save an independent copy of this scene under a new name")
+                    .clicked()
+                {
+                    self.scene_action = Some(SceneAction::Duplicate(name.clone()));
+                }
+                if ui
+                    .button("Delete")
+                    .on_hover_text("Delete this scene (asks for confirmation)")
+                    .clicked()
+                {
+                    self.pending_scene_delete = Some(name.clone());
+                }
+            });
+            if self.pending_scene_delete.as_deref() == Some(name.as_str()) {
+                ui.horizontal_wrapped(|ui| {
+                    ui.colored_label(
+                        egui::Color32::from_rgb(230, 70, 70),
+                        format!("Delete scene \"{name}\"?"),
+                    );
+                    if ui.button("Delete scene").clicked() {
+                        self.delete_scene(name);
                     }
-                }
+                    if ui.button("Cancel").clicked() {
+                        self.pending_scene_delete = None;
+                    }
+                });
+            }
+        }
 
-                ui.separator();
+        if let Some(message) = &self.scene_message {
+            ui.add(egui::Label::new(message).wrap());
+        }
+
+        ui.separator();
+        egui::CollapsingHeader::new("Portable scene collection")
+            .id_salt("portable_scene_collection")
+            .default_open(false)
+            .show(ui, |ui| {
+                ui.weak(
+                    "Apply text replaces the whole saved collection; it does not load a scene.",
+                );
                 ui.horizontal_wrapped(|ui| {
                     if ui
                         .button("Export text")
@@ -976,16 +1101,98 @@ impl PresetPanel {
                 );
                 if ui
                     .button("Apply text")
-                    .on_hover_text("Replace the saved scenes with this text")
+                    .on_hover_text("Replace the saved collection with this text, not load a scene")
                     .clicked()
                 {
                     self.apply_scene_text();
                 }
+            });
+    }
 
-                if let Some(message) = &self.scene_message {
-                    ui.add(egui::Label::new(message).wrap());
+    /// Draw the Camera views body. These rows save and restore only the camera:
+    /// loading one never changes the field model, its parameters or the bound
+    /// saved scene. The one-shot `applied` contract is unchanged.
+    fn show_camera_views(&mut self, ui: &mut egui::Ui, camera: &mut Camera) {
+        ui.weak(
+            "Camera views save and restore the view only. Loading one does not change the field model or its inputs.",
+        );
+        if let Some(note) = &self.storage_note {
+            ui.weak(note).on_hover_text(
+                "Saving still works for this session; the browser refused persistent storage.",
+            );
+        }
+        if self.presets.is_empty() {
+            ui.weak("No saved views yet.");
+        }
+
+        // Rows for the current list. Names are cloned so the list can be
+        // mutated inside the loop.
+        let names: Vec<String> = self.presets.iter().map(|p| p.name.clone()).collect();
+        for name in &names {
+            let is_active = self.active.as_deref() == Some(name.as_str());
+            ui.horizontal_wrapped(|ui| {
+                if ui
+                    .selectable_label(is_active, name)
+                    .on_hover_text("Apply this saved view (the field model stays put)")
+                    .clicked()
+                {
+                    self.load(name, camera);
+                }
+                if is_active {
+                    ui.weak("active");
+                }
+                if ui
+                    .button("Delete")
+                    .on_hover_text("Delete this preset (asks for confirmation)")
+                    .clicked()
+                {
+                    self.request_delete(name);
                 }
             });
+            if self.pending_delete.as_deref() == Some(name.as_str()) {
+                ui.horizontal_wrapped(|ui| {
+                    ui.colored_label(
+                        egui::Color32::from_rgb(230, 70, 70),
+                        format!("Delete \"{name}\"?"),
+                    );
+                    if ui.button("Delete").clicked()
+                        && let Err(e) = self.delete(name)
+                    {
+                        warn!("preset delete failed: {e}");
+                    }
+                    if ui.button("Cancel").clicked() {
+                        self.cancel_delete();
+                    }
+                });
+            }
+        }
+
+        // Save the current camera as a preset. Duplicate names replace the
+        // existing entry (existing ruling), so the name field is not claimed
+        // to be unique.
+        ui.separator();
+        ui.label("Save current view");
+        ui.horizontal_wrapped(|ui| {
+            ui.add(
+                egui::TextEdit::singleline(&mut self.new_name)
+                    .hint_text("Preset name")
+                    .desired_width(140.0),
+            );
+            let name = self.new_name.clone();
+            if ui
+                .add_enabled(!name.is_empty(), egui::Button::new("Save current view"))
+                .on_hover_text(
+                    "Save the current camera under this name (replaces an existing name)",
+                )
+                .clicked()
+            {
+                if self.save_current(&name, camera).is_ok() {
+                    self.new_name.clear();
+                } else {
+                    warn!("preset save failed");
+                }
+            }
+        });
     }
 
     /// Draw one library row: its label keeps the formula annotations, its
@@ -1143,156 +1350,28 @@ impl PresetPanel {
             }
         });
 
-        // Search and filters narrow the merged library for this frame; the
-        // query is session-only while the expansion below persists.
-        ui.add(
-            egui::TextEdit::singleline(&mut self.query)
-                .hint_text("Search presets")
-                .desired_width(200.0),
-        );
+        // One wrapping destination selector, shared by Wide and Compact. Only
+        // the selected body draws, so the example query never filters saved
+        // data and navigation alone never loads or saves anything.
         ui.horizontal_wrapped(|ui| {
-            ui.label("Dimension");
-            ui.selectable_value(&mut self.filters.dimension, None, "All");
-            ui.selectable_value(&mut self.filters.dimension, Some(2), "2D");
-            ui.selectable_value(&mut self.filters.dimension, Some(3), "3D");
-            ui.checkbox(&mut self.filters.animated, "Animated");
+            for destination in [
+                PresetDestination::Examples,
+                PresetDestination::SavedScenes,
+                PresetDestination::CameraViews,
+            ] {
+                ui.selectable_value(&mut self.destination, destination, destination.label());
+            }
         });
 
-        // Whole scenes saved from this app: save, load atomically, delete with
-        // confirmation, and round-trip the collection as portable text.
-        self.show_scene_section(ui);
-
-        let matches: Vec<PresetEntry> = self
-            .library
-            .search_filtered(&self.query, self.filters)
-            .into_iter()
-            .cloned()
-            .collect();
-        // Keep the old quick-start rows above the full catalogue. They follow
-        // the same search/filter and load through the same row method, so the
-        // panel still opens with the familiar three-row shortlist.
-        let start_here: Vec<&PresetEntry> = START_HERE
-            .iter()
-            .filter_map(|name| matches.iter().find(|entry| entry.name == *name))
-            .collect();
-        if !start_here.is_empty() {
-            ui.weak("Start here");
-            for entry in start_here {
-                if self.show_entry(ui, entry, state, false) {
+        match self.destination {
+            PresetDestination::Examples => {
+                if self.show_examples(ui, state) {
                     requested = Some(ViewCommand::Fit);
                 }
             }
-            ui.add_space(4.0);
+            PresetDestination::SavedScenes => self.show_saved_scenes(ui),
+            PresetDestination::CameraViews => self.show_camera_views(ui, camera),
         }
-        if matches.is_empty() {
-            ui.weak("No presets match");
-        } else {
-            for (index, group) in PRESET_GROUPS.into_iter().enumerate() {
-                let entries: Vec<&PresetEntry> = matches
-                    .iter()
-                    .filter(|entry| entry.group == group)
-                    .collect();
-                if entries.is_empty() {
-                    continue;
-                }
-                let title = format!("{} ({})", group_title(group), entries.len());
-                let response = egui::CollapsingHeader::new(title)
-                    .id_salt(("preset_group", index))
-                    .open(Some(self.expanded[index]))
-                    .show(ui, |ui| {
-                        for entry in entries {
-                            if self.show_entry(ui, entry, state, true) {
-                                requested = Some(ViewCommand::Fit);
-                            }
-                        }
-                    });
-                // A header click is a layout change, never a preset load.
-                if response.header_response.clicked() {
-                    self.expanded[index] = !self.expanded[index];
-                    self.layout_changed = true;
-                }
-            }
-        }
-
-        ui.separator();
-        ui.weak("Saved views");
-        if let Some(note) = &self.storage_note {
-            ui.weak(note).on_hover_text(
-                "Saving still works for this session; the browser refused persistent storage.",
-            );
-        }
-        if self.presets.is_empty() {
-            ui.weak("No saved views yet.");
-        }
-
-        // Rows for the current list. Names are cloned so the list can be
-        // mutated inside the loop.
-        let names: Vec<String> = self.presets.iter().map(|p| p.name.clone()).collect();
-        for name in &names {
-            let is_active = self.active.as_deref() == Some(name.as_str());
-            ui.horizontal_wrapped(|ui| {
-                if ui
-                    .selectable_label(is_active, name)
-                    .on_hover_text("Apply this saved view")
-                    .clicked()
-                {
-                    self.load(name, camera);
-                }
-                if is_active {
-                    ui.weak("active");
-                }
-                if ui
-                    .button("Delete")
-                    .on_hover_text("Delete this preset (asks for confirmation)")
-                    .clicked()
-                {
-                    self.request_delete(name);
-                }
-            });
-            if self.pending_delete.as_deref() == Some(name.as_str()) {
-                ui.horizontal_wrapped(|ui| {
-                    ui.colored_label(
-                        egui::Color32::from_rgb(230, 70, 70),
-                        format!("Delete \"{name}\"?"),
-                    );
-                    if ui.button("Delete").clicked()
-                        && let Err(e) = self.delete(name)
-                    {
-                        warn!("preset delete failed: {e}");
-                    }
-                    if ui.button("Cancel").clicked() {
-                        self.cancel_delete();
-                    }
-                });
-            }
-        }
-
-        // Save the current camera as a preset. Duplicate names replace the
-        // existing entry (existing ruling), so the name field is not claimed
-        // to be unique.
-        ui.separator();
-        ui.label("Save current view");
-        ui.horizontal_wrapped(|ui| {
-            ui.add(
-                egui::TextEdit::singleline(&mut self.new_name)
-                    .hint_text("Preset name")
-                    .desired_width(140.0),
-            );
-            let name = self.new_name.clone();
-            if ui
-                .add_enabled(!name.is_empty(), egui::Button::new("Save current view"))
-                .on_hover_text(
-                    "Save the current camera under this name (replaces an existing name)",
-                )
-                .clicked()
-            {
-                if self.save_current(&name, camera).is_ok() {
-                    self.new_name.clear();
-                } else {
-                    warn!("preset save failed");
-                }
-            }
-        });
 
         requested
     }
