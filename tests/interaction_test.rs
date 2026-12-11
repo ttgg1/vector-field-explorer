@@ -303,29 +303,144 @@ fn replace_swaps_chords_so_no_duplicate_exists() {
 }
 
 #[test]
-fn replace_refuses_a_swap_that_would_move_a_grandfathered_chord() {
+fn assign_refuses_a_grandfathered_chord_while_the_owner_keeps_it() {
     let mut bindings = Bindings::default_bindings();
     let before = bindings.clone();
-    let add_particles = documented_default(InteractionAction::AddParticles);
+    let grandfathered = chord(Key::S, true, true, false);
 
-    // Swapping would move Screenshot's grandfathered Mod+Shift+S onto
-    // AddParticles, leaving an invalid table that a restart would repair by
-    // silently dropping the bind. Refuse the whole move instead.
     assert_eq!(
-        bindings.replace(InteractionAction::Screenshot, add_particles),
-        Err(BindError::BrowserReserved),
-        "the displaced chord must also be valid for its new owner"
+        bindings.assign(InteractionAction::AddParticles, grandfathered),
+        Err(BindError::Conflict(InteractionAction::Screenshot)),
+        "the owner keeps the chord until an explicit swap"
     );
-    assert_eq!(bindings, before, "a refused swap changes nothing");
+    assert_eq!(bindings, before, "a refused assignment changes nothing");
     assert!(bindings.validate().is_ok());
     assert_eq!(
         bindings.chord(InteractionAction::Screenshot),
-        Some(chord(Key::S, true, true, false))
+        Some(grandfathered)
     );
     assert_eq!(
         bindings.chord(InteractionAction::AddParticles),
-        Some(add_particles)
+        Some(documented_default(InteractionAction::AddParticles))
     );
+}
+
+#[test]
+fn vacated_grandfathered_chord_can_be_reassigned() {
+    let mut bindings = Bindings::default_bindings();
+    let grandfathered = chord(Key::S, true, true, false);
+    let free = plain(Key::J);
+
+    bindings
+        .assign(InteractionAction::Screenshot, free)
+        .expect("J is free");
+    assert_eq!(
+        bindings.owner_of(grandfathered),
+        None,
+        "Screenshot has vacated its grandfathered chord"
+    );
+
+    bindings
+        .assign(InteractionAction::AddParticles, grandfathered)
+        .expect("a vacated grandfathered chord may be reassigned");
+    assert_eq!(
+        bindings.chord(InteractionAction::AddParticles),
+        Some(grandfathered)
+    );
+    assert_eq!(bindings.chord(InteractionAction::Screenshot), Some(free));
+    assert!(bindings.validate().is_ok());
+}
+
+#[test]
+fn replace_swaps_a_grandfathered_chord_atomically() {
+    let mut bindings = Bindings::default_bindings();
+    let grandfathered = chord(Key::S, true, true, false);
+    let displaced = documented_default(InteractionAction::AddParticles);
+
+    bindings
+        .replace(InteractionAction::AddParticles, grandfathered)
+        .expect("an explicit swap may transfer a grandfathered chord");
+    assert_eq!(
+        bindings.chord(InteractionAction::AddParticles),
+        Some(grandfathered)
+    );
+    assert_eq!(
+        bindings.chord(InteractionAction::Screenshot),
+        Some(displaced),
+        "the requester's previous chord moves to the legacy owner"
+    );
+    assert!(bindings.validate().is_ok());
+
+    bindings.reset_action(InteractionAction::Screenshot);
+    assert_eq!(
+        bindings.chord(InteractionAction::Screenshot),
+        Some(grandfathered),
+        "reset reclaims the migrated grandfathered chord"
+    );
+    assert_eq!(
+        bindings.chord(InteractionAction::AddParticles),
+        Some(displaced),
+        "reset swaps the previous chord back"
+    );
+    assert!(bindings.validate().is_ok());
+}
+
+#[test]
+fn migrated_grandfathered_bindings_survive_serialization_and_sanitization() {
+    let mut bindings = Bindings::default_bindings();
+    let grandfathered = chord(Key::S, true, true, false);
+    let displaced = documented_default(InteractionAction::AddParticles);
+    bindings
+        .replace(InteractionAction::AddParticles, grandfathered)
+        .expect("an explicit swap may transfer a grandfathered chord");
+
+    let json = serde_json::to_string(&bindings).expect("bindings encode as JSON");
+    let restored: Bindings = serde_json::from_str(&json).expect("migrated bindings round trip");
+    assert_eq!(restored, bindings);
+    assert_eq!(
+        restored.chord(InteractionAction::AddParticles),
+        Some(grandfathered)
+    );
+    assert_eq!(
+        restored.chord(InteractionAction::Screenshot),
+        Some(displaced)
+    );
+    assert!(restored.validate().is_ok());
+
+    let profile = InteractionProfile {
+        name: "Migrated".to_owned(),
+        bindings,
+        camera_feel: CameraFeel::default(),
+    };
+    let document = ProfileDocument {
+        version: INTERACTION_FORMAT_VERSION,
+        profiles: vec![profile.clone()],
+    };
+    let text = document.to_json().expect("a migrated document validates");
+    let parsed = ProfileDocument::from_json(&text).expect("a migrated document round trips");
+    assert_eq!(parsed.profiles[0], profile);
+    assert_eq!(
+        parsed.profiles[0]
+            .bindings
+            .chord(InteractionAction::AddParticles),
+        Some(grandfathered)
+    );
+    assert_eq!(
+        parsed.profiles[0]
+            .bindings
+            .chord(InteractionAction::Screenshot),
+        Some(displaced)
+    );
+    assert!(parsed.profiles[0].bindings.validate().is_ok());
+
+    let sanitized = parsed.profiles[0].clone().sanitized();
+    assert_eq!(sanitized, profile, "sanitizing keeps the migrated table");
+    assert!(sanitized.bindings.validate().is_ok());
+    let mut seen = std::collections::HashSet::new();
+    for action in InteractionAction::REMAPPABLE {
+        let chord = sanitized.bindings.chord(action).expect("fully bound");
+        assert!(seen.insert(chord), "duplicate chord {chord:?}");
+    }
 }
 
 #[test]
@@ -338,8 +453,6 @@ fn browser_reserved_chords_are_refused_with_a_reason() {
         chord(Key::I, true, true, false),
         chord(Key::J, true, true, false),
         chord(Key::K, true, true, false),
-        chord(Key::C, true, true, false),
-        command(Key::Q),
     ];
     for reserved in browser {
         assert!(reserved.is_browser_reserved(), "{reserved:?}");
@@ -348,6 +461,8 @@ fn browser_reserved_chords_are_refused_with_a_reason() {
     assert!(!plain(Key::W).is_browser_reserved());
     // The shipped screenshot default is grandfathered, not browser-owned.
     assert!(!chord(Key::S, true, true, false).is_browser_reserved());
+    assert!(command(Key::Q).is_browser_reserved());
+    assert!(chord(Key::C, true, true, false).is_browser_reserved());
 
     let mut bindings = Bindings::default_bindings();
     let before = bindings.clone();
@@ -363,7 +478,8 @@ fn browser_reserved_chords_are_refused_with_a_reason() {
     }
 
     // The grandfathered defaults stay bindable to their original actions and
-    // are refused for every other action.
+    // report the owning action for every other assignment, so the explicit
+    // swap path remains available without a second action taking them.
     for (action, shipped) in [
         (InteractionAction::Quit, command(Key::Q)),
         (
@@ -378,7 +494,7 @@ fn browser_reserved_chords_are_refused_with_a_reason() {
         assert_eq!(bindings.assign(action, shipped), Ok(()));
         assert_eq!(
             bindings.assign(InteractionAction::ToggleHelp, shipped),
-            Err(BindError::BrowserReserved)
+            Err(BindError::Conflict(action))
         );
     }
     assert_eq!(bindings, before);
