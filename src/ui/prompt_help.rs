@@ -1,9 +1,9 @@
 //! Issue #273: in-context help and glossary for the prompt interpreter.
 //!
-//! The table is the single source of strings for the glossary panel. It only
+//! The table is the single source of strings for the glossary window. It only
 //! names vocabulary the shipped offline grammar accepts; every accepted example
 //! is checked against [`crate::prompt_model::parse_prompt`] in the tests and
-//! every rejected example is parsed into an explicit limitation. The panel
+//! every rejected example is parsed into an explicit limitation. The window
 //! itself is pure UI over [`crate::ui::prompt_model::PromptModelState`].
 
 use eframe::egui;
@@ -258,46 +258,70 @@ pub const REJECTED_EXAMPLES: &[RejectedExample] = &[
     },
 ];
 
-/// Draw the open glossary. Returns whether the explicit Close button was used.
+/// Draw the open glossary as a non-modal floating window.
+///
+/// Returns whether the window's own close control or the explicit Close button
+/// dismissed it. The caller owns [`crate::ui::prompt_model::PromptModelState`],
+/// so nothing here changes the typed prompt or the interpretation.
 pub fn show(ui: &mut egui::Ui) -> bool {
+    let ctx = ui.ctx().clone();
+    let screen = ctx.content_rect();
+    let width = (screen.width() - 32.0).clamp(1.0, 560.0);
+    let height = (screen.height() - 48.0).clamp(120.0, 520.0);
+    let position = egui::pos2(
+        (screen.right() - width - 24.0).max(screen.left() + 8.0),
+        (screen.top() + 24.0).min(screen.bottom() - height),
+    );
+
+    let mut open = true;
     let mut close = false;
-    egui::Frame::group(ui.style()).show(ui, |ui| {
-        ui.set_max_width(ui.available_width());
-        ui.horizontal_wrapped(|ui| {
-            ui.heading(TITLE);
+    egui::Window::new(TITLE)
+        .id(egui::Id::unique(TITLE))
+        .collapsible(false)
+        .resizable(true)
+        .default_pos(position)
+        .default_width(width)
+        .max_width(width)
+        .min_width((screen.width() - 32.0).clamp(1.0, 220.0))
+        .default_height(height)
+        .max_height(height)
+        .min_height(120.0)
+        .constrain_to(screen)
+        .vscroll(true)
+        .open(&mut open)
+        .show(&ctx, |ui| {
             if ui.button(CLOSE_LABEL).clicked() {
                 close = true;
             }
-        });
-        ui.add(
-            egui::Label::new(
-                "This help is session-only. Escape or Close dismisses it without changing the \
-                 typed prompt or the interpretation.",
-            )
-            .wrap(),
-        );
-        for section in GLOSSARY_SECTIONS {
-            ui.add_space(4.0);
-            ui.strong(section.title);
-            ui.add(egui::Label::new(section.intro).wrap());
-            for entry in section.entries {
-                ui.add(egui::Label::new(egui::RichText::new(entry.term).strong()).wrap());
-                ui.add(egui::Label::new(entry.detail).wrap());
+            ui.add(
+                egui::Label::new(
+                    "This help is session-only. Escape or Close dismisses it without changing \
+                     the typed prompt or the interpretation.",
+                )
+                .wrap(),
+            );
+            for section in GLOSSARY_SECTIONS {
+                ui.add_space(4.0);
+                ui.strong(section.title);
+                ui.add(egui::Label::new(section.intro).wrap());
+                for entry in section.entries {
+                    ui.add(egui::Label::new(egui::RichText::new(entry.term).strong()).wrap());
+                    ui.add(egui::Label::new(entry.detail).wrap());
+                }
             }
-        }
-        ui.add_space(4.0);
-        ui.separator();
-        ui.strong("Accepted examples");
-        for example in ACCEPTED_EXAMPLES {
-            ui.add(egui::Label::new(egui::RichText::new(example.prompt).monospace()).wrap());
-            ui.add(egui::Label::new(example.meaning).wrap());
-        }
-        ui.add_space(4.0);
-        ui.strong("Rejected examples");
-        for example in REJECTED_EXAMPLES {
-            ui.add(egui::Label::new(egui::RichText::new(example.prompt).monospace()).wrap());
-            ui.add(egui::Label::new(example.reason).wrap());
-        }
-    });
-    close
+            ui.add_space(4.0);
+            ui.separator();
+            ui.strong("Accepted examples");
+            for example in ACCEPTED_EXAMPLES {
+                ui.add(egui::Label::new(egui::RichText::new(example.prompt).monospace()).wrap());
+                ui.add(egui::Label::new(example.meaning).wrap());
+            }
+            ui.add_space(4.0);
+            ui.strong("Rejected examples");
+            for example in REJECTED_EXAMPLES {
+                ui.add(egui::Label::new(egui::RichText::new(example.prompt).monospace()).wrap());
+                ui.add(egui::Label::new(example.reason).wrap());
+            }
+        });
+    !open || close
 }
