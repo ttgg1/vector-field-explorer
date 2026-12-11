@@ -338,10 +338,8 @@ impl CasPanelState {
         {
             return Err("only the current scalar result can be plotted".to_owned());
         }
-        if state.field_mode != FieldMode::Formula || !state.is_vector_mode() {
-            return Err(
-                "switch to the Formula vector view to plot a CAS result on the scene".to_owned(),
-            );
+        if let Some(reason) = scene_edit_refusal(state) {
+            return Err(reason.to_owned());
         }
         let formula = preview.formula.clone();
         scalar_view_expr(&formula, &state.parameters).map_err(|error| error.to_string())?;
@@ -411,10 +409,8 @@ impl CasPanelState {
         {
             return Err("only the current scalar result can be copied".to_owned());
         }
-        if state.field_mode != FieldMode::Formula || !state.is_vector_mode() {
-            return Err(
-                "switch to the Formula vector view to copy a CAS result into the scene".to_owned(),
-            );
+        if let Some(reason) = scene_edit_refusal(state) {
+            return Err(reason.to_owned());
         }
         if state.overlays().len() >= MAX_OVERLAYS {
             return Err(format!(
@@ -497,6 +493,26 @@ impl CasPanelState {
 
     pub fn reset(&mut self) {
         *self = Self::default();
+    }
+}
+
+/// The one refusal shown when the CAS has no editable formula field.
+const FORMULA_ONLY_REFUSAL: &str = "CAS edits the formula field; switch to Formula.";
+/// The one refusal shown when the active scene is a scalar plot rather than the
+/// vector field the CAS scene actions draw into.
+const SCENE_VECTOR_ONLY_REFUSAL: &str =
+    "CAS scene actions are vector-only; return to Vector field mode.";
+
+/// The concise reason a scalar CAS result cannot be plotted or copied into the
+/// scene in the current view, if any. Sources mode has no formula editor; a
+/// non-vector view has no vector scene to receive the overlay.
+fn scene_edit_refusal(state: &State) -> Option<&'static str> {
+    if state.field_mode != FieldMode::Formula {
+        Some(FORMULA_ONLY_REFUSAL)
+    } else if !state.is_vector_mode() {
+        Some(SCENE_VECTOR_ONLY_REFUSAL)
+    } else {
+        None
     }
 }
 
@@ -971,7 +987,6 @@ fn show_enabled(
                 ui.small(panel.preview_valid_region(state));
                 ui.small(format!("Expression: {}", p.formula));
                 ui.small(format!("Bindings: {}", bindings_summary(&state.parameters)));
-                ui.small(OVERLAY_ASSUMPTIONS);
                 ui.checkbox(&mut panel.typeset_output, "Typeset result")
                     .on_hover_text(
                         "Show this result as typeset math when the expression is supported",
@@ -980,6 +995,11 @@ fn show_enabled(
 
         if p.kind == ResultKind::Scalar {
             let scene_ready = !sources_mode && vector_mode;
+            let scene_refusal = if sources_mode {
+                FORMULA_ONLY_REFUSAL
+            } else {
+                SCENE_VECTOR_ONLY_REFUSAL
+            };
             let contours = ui
                 .add_enabled(
                     scene_ready,
@@ -992,9 +1012,7 @@ fn show_enabled(
             let contours = if scene_ready {
                 contours
             } else {
-                contours.on_disabled_hover_text(
-                    "switch to the Formula vector view to plot on the scene",
-                )
+                contours.on_disabled_hover_text(scene_refusal)
             };
             if contours.clicked() {
                 scene_target = Some(SceneTarget::Contours);
@@ -1015,9 +1033,7 @@ fn show_enabled(
                     let overlay = if scene_ready {
                         overlay
                     } else {
-                        overlay.on_disabled_hover_text(
-                            "switch to the Formula vector view to overlay on the scene",
-                        )
+                        overlay.on_disabled_hover_text(scene_refusal)
                     };
                     if overlay.clicked() {
                         scene_target = Some(SceneTarget::PotentialField);
@@ -1031,9 +1047,7 @@ fn show_enabled(
                     let frozen = if scene_ready {
                         frozen
                     } else {
-                        frozen.on_disabled_hover_text(
-                            "switch to the Formula vector view to copy the result",
-                        )
+                        frozen.on_disabled_hover_text(scene_refusal)
                     };
                     if frozen.clicked() {
                         add_frozen = true;

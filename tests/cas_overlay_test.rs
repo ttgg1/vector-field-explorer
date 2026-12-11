@@ -12,6 +12,7 @@ use vector_field_explorer::VfApp;
 use vector_field_explorer::parameters::{Parameter, ParameterSet};
 use vector_field_explorer::persistence::ViewRecord;
 use vector_field_explorer::plane::{PlaneAxis, PlaneFrame};
+use vector_field_explorer::plot::PlotKind;
 use vector_field_explorer::scalar_analysis::{SeriesRole, potential_field_spec};
 use vector_field_explorer::scalar_overlay::{
     FROZEN_RENDER_NOTE, MAX_OVERLAYS, OVERLAY_ASSUMPTIONS, OverlayDependency, OverlayLayer,
@@ -19,6 +20,7 @@ use vector_field_explorer::scalar_overlay::{
 };
 use vector_field_explorer::scalar_view::scalar_view_expr;
 use vector_field_explorer::scene_document::{SceneCamera, SceneDocument};
+use vector_field_explorer::source_scene::FieldMode;
 use vector_field_explorer::ui::cas_panel::{self, CasPanelState, Operation, SceneTarget, Variable};
 use vector_field_explorer::ui::sidebar::Controls;
 use vector_field_explorer::viewmodel::State;
@@ -540,6 +542,51 @@ fn button_bounds(output: &egui::FullOutput, label: &str) -> Option<egui::Rect> {
         })
 }
 
+fn painted_text(output: &egui::FullOutput) -> String {
+    fn collect(shape: &egui::Shape, out: &mut String) {
+        match shape {
+            egui::Shape::Text(text) => {
+                out.push_str(text.galley.text());
+                out.push('\n');
+            }
+            egui::Shape::Vec(shapes) => {
+                for shape in shapes {
+                    collect(shape, out);
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut out = String::new();
+    for clipped in &output.shapes {
+        collect(&clipped.shape, &mut out);
+    }
+    out
+}
+
+/// Hover a widget and return every painted tooltip line after the delay.
+fn hover_text(
+    ctx: &egui::Context,
+    width: f32,
+    state: &mut State,
+    panel: &mut CasPanelState,
+    pos: egui::Pos2,
+) -> String {
+    let _ = render_panel(
+        ctx,
+        width,
+        state,
+        panel,
+        vec![egui::Event::PointerMoved(pos)],
+    );
+    let mut text = String::new();
+    for _ in 0..60 {
+        let output = render_panel(ctx, width, state, panel, Vec::new());
+        text.push_str(&painted_text(&output));
+    }
+    text
+}
+
 fn has_text(output: &egui::FullOutput, text: &str) -> bool {
     output
         .platform_output
@@ -652,6 +699,10 @@ fn cas_panel_offers_dependency_controls_and_shows_bindings_assumptions_and_captu
     assert!(has_text(&output, "Expression:"));
     assert!(has_text(&output, "Bindings:"));
     assert!(has_text(&output, "d = 1"));
+    assert!(
+        !has_text(&output, OVERLAY_ASSUMPTIONS),
+        "the assumptions paragraph appears once, under Method & assumptions"
+    );
     open_disclosure(&ctx, 460.0, &mut state, &mut panel, "Method & assumptions");
     output = render_panel(&ctx, 460.0, &mut state, &mut panel, Vec::new());
     assert!(has_text(&output, OVERLAY_ASSUMPTIONS));
@@ -700,6 +751,44 @@ fn cas_panel_offers_dependency_controls_and_shows_bindings_assumptions_and_captu
     assert!(
         button_bounds(&output, "Add frozen copy").is_some(),
         "the frozen control survives a narrow panel"
+    );
+}
+
+fn assert_scene_actions_refused_with(state: &mut State, panel: &mut CasPanelState, expected: &str) {
+    let ctx = support::context();
+    ctx.enable_accesskit();
+    ctx.all_styles_mut(|style| style.animation_time = 0.0);
+    open_disclosure(&ctx, 460.0, state, panel, "More scene actions");
+    let output = render_panel(&ctx, 460.0, state, panel, Vec::new());
+    for label in ["Plot contours", "Add linked overlay", "Add frozen copy"] {
+        let bounds = button_bounds(&output, label)
+            .unwrap_or_else(|| panic!("{label} remains visible while disabled"));
+        let text = hover_text(&ctx, 460.0, state, panel, bounds.center());
+        assert!(
+            text.contains(expected),
+            "{label} explains the refusal with {expected:?}: {text:?}"
+        );
+    }
+}
+
+#[test]
+fn disabled_scene_actions_explain_the_sources_and_scalar_view_refusals() {
+    let mut sources_state = State::new(false);
+    sources_state.set_field_mode(FieldMode::Sources);
+    let mut sources_panel = scalar_panel("x*y");
+    assert_scene_actions_refused_with(
+        &mut sources_state,
+        &mut sources_panel,
+        "CAS edits the formula field; switch to Formula.",
+    );
+
+    let mut scalar_state = State::new(false);
+    scalar_state.set_plot_kind(PlotKind::Curve2D);
+    let mut scalar_view_panel = scalar_panel("x*y");
+    assert_scene_actions_refused_with(
+        &mut scalar_state,
+        &mut scalar_view_panel,
+        "CAS scene actions are vector-only; return to Vector field mode.",
     );
 }
 
