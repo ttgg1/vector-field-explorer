@@ -647,6 +647,30 @@ fn click_label(
     run_panel(ctx, panel, state, camera, pointer(rect.center(), false));
 }
 
+/// Select a Presets destination through the real selector.
+fn click_destination(
+    ctx: &egui::Context,
+    panel: &mut PresetPanel,
+    state: &mut State,
+    camera: &mut Camera,
+    destination: &str,
+) {
+    click_label(ctx, panel, state, camera, destination);
+}
+
+/// Select a destination, then click a control inside it.
+fn click_label_in(
+    ctx: &egui::Context,
+    panel: &mut PresetPanel,
+    state: &mut State,
+    camera: &mut Camera,
+    destination: &str,
+    label: &str,
+) {
+    click_destination(ctx, panel, state, camera, destination);
+    click_label(ctx, panel, state, camera, label);
+}
+
 #[test]
 fn search_narrows_the_library_case_insensitively_and_clearing_restores_it() {
     let ctx = render_context();
@@ -952,9 +976,10 @@ fn camera_presets_active_highlight_and_storage_note_still_render() {
     let mut state = State::new(false);
     let mut camera = Camera::default();
 
+    click_destination(&ctx, &mut panel, &mut state, &mut camera, "Camera views");
     let out = run_panel(&ctx, &mut panel, &mut state, &mut camera, Vec::new());
     for text in [
-        "Saved views",
+        "Camera views",
         "home",
         "active",
         "Save current view",
@@ -1035,6 +1060,8 @@ fn test_parameters(value: f64) -> ParameterSet {
 fn app_in(dir: &std::path::Path) -> VfApp {
     let mut app = VfApp::new();
     app.presets = panel_in(dir);
+    // The full-app frames below must not have the help overlay swallow clicks.
+    app.layout.help_visible = false;
     app
 }
 
@@ -1076,6 +1103,77 @@ fn click_app_label(ctx: &egui::Context, app: &mut VfApp, label: &str) {
     run_app_panel(ctx, app, pointer(rect.center(), false));
 }
 
+/// Select a destination, then click a control inside it, through the app's
+/// panel rendering and action-draining seam.
+fn click_app_label_in(ctx: &egui::Context, app: &mut VfApp, destination: &str, label: &str) {
+    click_app_label(ctx, app, destination);
+    click_app_label(ctx, app, label);
+}
+
+/// A full app frame at the given window width: this is the real Wide rail or
+/// Compact sheet path, not a direct call to the panel.
+fn app_frame_at(
+    ctx: &egui::Context,
+    app: &mut VfApp,
+    width: f32,
+    events: Vec<egui::Event>,
+) -> egui::FullOutput {
+    let mut native = eframe::Frame::_new_kittest();
+    let mut output = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(width, 900.0),
+            )),
+            events,
+            ..Default::default()
+        },
+        |ui| eframe::App::ui(app, ui, &mut native),
+    );
+    output.textures_delta.clear();
+    output
+}
+
+fn settle_app_at(ctx: &egui::Context, app: &mut VfApp, width: f32) -> egui::FullOutput {
+    for _ in 0..4 {
+        app_frame_at(ctx, app, width, Vec::new());
+    }
+    app_frame_at(ctx, app, width, Vec::new())
+}
+
+/// The rect of the control carrying `label` in the whole app frame. Buttons
+/// win over other roles so a panel title cannot shadow a tab or action.
+fn app_control_rect(output: &egui::FullOutput, label: &str) -> Option<egui::Rect> {
+    let update = output.platform_output.accesskit_update.as_ref()?;
+    update
+        .nodes
+        .iter()
+        .filter_map(|(_, node)| {
+            let matched = node.label() == Some(label) || node.value() == Some(label);
+            if !matched {
+                return None;
+            }
+            let bounds = node.bounds()?;
+            Some((
+                node.role() == egui::Role::Button,
+                egui::Rect::from_min_max(
+                    egui::pos2(bounds.x0 as f32, bounds.y0 as f32),
+                    egui::pos2(bounds.x1 as f32, bounds.y1 as f32),
+                ),
+            ))
+        })
+        .min_by(|a, b| b.0.cmp(&a.0))
+        .map(|(_, rect)| rect)
+}
+
+fn click_app_at(ctx: &egui::Context, app: &mut VfApp, width: f32, label: &str) {
+    let out = app_frame_at(ctx, app, width, Vec::new());
+    let rect = app_control_rect(&out, label)
+        .unwrap_or_else(|| panic!("missing clickable {label} in the real app frame"));
+    app_frame_at(ctx, app, width, pointer(rect.center(), true));
+    app_frame_at(ctx, app, width, pointer(rect.center(), false));
+}
+
 #[test]
 fn saving_a_scene_captures_view_parameters_and_camera() {
     let ctx = render_context();
@@ -1102,7 +1200,7 @@ fn saving_a_scene_captures_view_parameters_and_camera() {
     };
     app.presets.set_scene_name("scene one");
 
-    click_app_label(&ctx, &mut app, "Save current scene");
+    click_app_label_in(&ctx, &mut app, "Saved scenes", "Save current scene");
 
     let document = app
         .presets
@@ -1129,12 +1227,12 @@ fn duplicate_scene_names_are_rejected_with_a_message() {
     let dir = tempfile::tempdir().unwrap();
     let mut app = app_in(dir.path());
     app.presets.set_scene_name("home");
-    click_app_label(&ctx, &mut app, "Save current scene");
+    click_app_label_in(&ctx, &mut app, "Saved scenes", "Save current scene");
     assert_eq!(app.presets.scenes().scenes().len(), 1);
 
     app.state.set_formula("x - y".to_string());
     app.presets.set_scene_name("home");
-    click_app_label(&ctx, &mut app, "Save current scene");
+    click_app_label_in(&ctx, &mut app, "Saved scenes", "Save current scene");
 
     assert_eq!(
         app.presets.scenes().scenes().len(),
@@ -1183,7 +1281,7 @@ fn loading_a_scene_applies_view_and_parameters_without_touching_ui_preferences()
     let preset_ui_before = app.presets.expanded_state();
     let viewport_before = app.state.viewport_style;
 
-    click_app_label(&ctx, &mut app, "Load");
+    click_app_label_in(&ctx, &mut app, "Saved scenes", "Load");
 
     assert_eq!(app.state.formula, saved_view.formula);
     assert_eq!(
@@ -1233,7 +1331,7 @@ fn loading_a_scene_clamps_the_camera_to_live_limits() {
         .expect("scene stores");
     app.fly = Some(FlyCamera::default());
 
-    click_app_label(&ctx, &mut app, "Load");
+    click_app_label_in(&ctx, &mut app, "Saved scenes", "Load");
 
     assert_eq!(app.orbit.yaw, 0.4);
     assert_eq!(app.orbit.pitch, 1.55, "pitch clamps to the live limit");
@@ -1261,7 +1359,14 @@ fn deleting_a_scene_needs_a_confirmation_click() {
     let mut state = State::new(false);
     let mut camera = Camera::default();
 
-    click_label(&ctx, &mut panel, &mut state, &mut camera, "Delete");
+    click_label_in(
+        &ctx,
+        &mut panel,
+        &mut state,
+        &mut camera,
+        "Saved scenes",
+        "Delete",
+    );
     assert!(
         panel.scenes().get("gone").is_some(),
         "the first click only asks for confirmation"
@@ -1293,6 +1398,14 @@ fn portable_scene_text_round_trips_through_apply_text() {
     let mut state = State::new(false);
     let mut camera = Camera::default();
 
+    click_destination(&ctx, &mut panel, &mut state, &mut camera, "Saved scenes");
+    click_label(
+        &ctx,
+        &mut panel,
+        &mut state,
+        &mut camera,
+        "Portable scene collection",
+    );
     click_label(&ctx, &mut panel, &mut state, &mut camera, "Export text");
     assert!(
         !panel.scene_text().is_empty(),
@@ -1320,6 +1433,14 @@ fn invalid_portable_text_leaves_the_saved_scenes_untouched() {
     let mut state = State::new(false);
     let mut camera = Camera::default();
 
+    click_destination(&ctx, &mut panel, &mut state, &mut camera, "Saved scenes");
+    click_label(
+        &ctx,
+        &mut panel,
+        &mut state,
+        &mut camera,
+        "Portable scene collection",
+    );
     panel.set_scene_text("this is not scene JSON");
     click_label(&ctx, &mut panel, &mut state, &mut camera, "Apply text");
     assert!(
@@ -1353,7 +1474,7 @@ fn scene_name_rules_are_enforced_by_the_panel() {
     let mut app = app_in(dir.path());
 
     app.presets.set_scene_name("bad\u{0}name");
-    click_app_label(&ctx, &mut app, "Save current scene");
+    click_app_label_in(&ctx, &mut app, "Saved scenes", "Save current scene");
     assert!(
         app.presets.scenes().scenes().is_empty(),
         "a control character must not be stored"
@@ -1364,7 +1485,7 @@ fn scene_name_rules_are_enforced_by_the_panel() {
     );
 
     app.presets.set_scene_name("a".repeat(65));
-    click_app_label(&ctx, &mut app, "Save current scene");
+    click_app_label_in(&ctx, &mut app, "Saved scenes", "Save current scene");
     assert!(
         app.presets.scenes().scenes().is_empty(),
         "a 65-byte name must not be stored"
@@ -1386,6 +1507,7 @@ fn saved_scenes_load_from_the_preset_directory() {
     let mut panel = panel_in(dir.path());
     let mut state = State::new(false);
     let mut camera = Camera::default();
+    click_destination(&ctx, &mut panel, &mut state, &mut camera, "Saved scenes");
     let out = run_panel(&ctx, &mut panel, &mut state, &mut camera, Vec::new());
 
     assert!(
@@ -1405,7 +1527,7 @@ fn save_failures_surface_without_panicking() {
     let mut app = app_in(&dir);
     app.presets.set_scene_name("unwritable");
 
-    click_app_label(&ctx, &mut app, "Save current scene");
+    click_app_label_in(&ctx, &mut app, "Saved scenes", "Save current scene");
 
     assert!(
         app.presets.scenes().scenes().is_empty(),
@@ -1417,4 +1539,239 @@ fn save_failures_surface_without_panicking() {
     );
     let result = app.presets.insert_scene(document_named("unwritable"));
     assert!(result.is_err(), "the write failure is reported");
+}
+
+// Issue #322: Presets opens on searchable examples even when saved scenes and
+// camera views exist. Destinations are session-only; navigating them is not a
+// document edit.
+#[test]
+fn presets_examples_first_and_navigation_is_not_an_edit() {
+    let ctx = render_context();
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = app_in(dir.path());
+    app.presets
+        .insert_scene(document_named("seeded rotation scene"))
+        .expect("the seeded scene stores");
+    app.presets
+        .save_current(
+            "seeded camera view",
+            &Camera {
+                position: [2.0, 3.0],
+                scale: 0.75,
+            },
+        )
+        .expect("the seeded camera view stores");
+    app.state.set_formula("(x, y)".to_string());
+
+    // Wide rail: a fresh session opens on Examples, not the saved data.
+    let out = settle_app_at(&ctx, &mut app, 900.0);
+    assert!(has_text(&out, "Vortex"), "Examples is the fresh body");
+    assert!(
+        !has_text(&out, "seeded rotation scene"),
+        "a seeded saved scene does not change the initial destination"
+    );
+
+    // Search an existing rotation example.
+    app.presets.set_query("rotating field");
+    let out = app_frame_at(&ctx, &mut app, 900.0, Vec::new());
+    assert!(
+        has_text(&out, "Rotating field"),
+        "the example search finds a rotation row"
+    );
+    assert!(!has_text(&out, "Vortex"), "non-matching rows are hidden");
+
+    // A no-match query offers an explicit clear action.
+    app.presets.set_query("no-such-example-739");
+    app.presets.set_filters(PresetFilters {
+        dimension: Some(3),
+        animated: false,
+    });
+    let out = app_frame_at(&ctx, &mut app, 900.0, Vec::new());
+    assert!(has_text(&out, "No presets match"));
+    assert!(has_text(&out, "Clear search and filters"));
+    click_app_at(&ctx, &mut app, 900.0, "Clear search and filters");
+    assert_eq!(app.presets.query(), "", "clear resets the example query");
+    assert_eq!(
+        app.presets.filters(),
+        PresetFilters::default(),
+        "clear resets the example filters only"
+    );
+
+    // Keep a query and filter to check that navigating away preserves them.
+    app.presets.set_query("rotating");
+    app.presets.set_filters(PresetFilters {
+        dimension: Some(2),
+        animated: false,
+    });
+    let formula_before = app.state.formula.clone();
+    let history_before = app.history_len();
+
+    click_app_at(&ctx, &mut app, 900.0, "Saved scenes");
+    let out = app_frame_at(&ctx, &mut app, 900.0, Vec::new());
+    assert!(has_text(&out, "seeded rotation scene"));
+    assert!(
+        !has_text(&out, "Rotating field"),
+        "the example query does not filter or render in Saved scenes"
+    );
+    assert_eq!(app.state.formula, formula_before);
+    assert_eq!(
+        app.history_len(),
+        history_before,
+        "navigation is not an edit"
+    );
+
+    click_app_at(&ctx, &mut app, 900.0, "Camera views");
+    let out = app_frame_at(&ctx, &mut app, 900.0, Vec::new());
+    assert!(has_text(&out, "seeded camera view"));
+    assert!(
+        !has_text(&out, "seeded rotation scene"),
+        "the example query does not filter or render in Camera views"
+    );
+    assert_eq!(app.state.formula, formula_before);
+    assert_eq!(
+        app.history_len(),
+        history_before,
+        "navigation is not an edit"
+    );
+
+    click_app_at(&ctx, &mut app, 900.0, "Examples");
+    let out = app_frame_at(&ctx, &mut app, 900.0, Vec::new());
+    assert_eq!(
+        app.presets.query(),
+        "rotating",
+        "the query survives a visit"
+    );
+    assert_eq!(
+        app.presets.filters().dimension,
+        Some(2),
+        "the filters survive a visit"
+    );
+    assert!(has_text(&out, "Rotating field"));
+
+    // A non-default destination survives closing/reopening the wide panel and
+    // resizing between Wide and Compact.
+    click_app_at(&ctx, &mut app, 900.0, "Camera views");
+    app.layout.presets_expanded = false;
+    let _ = app_frame_at(&ctx, &mut app, 900.0, Vec::new());
+    app.layout.presets_expanded = true;
+    let out = settle_app_at(&ctx, &mut app, 900.0);
+    assert!(
+        has_text(&out, "seeded camera view"),
+        "the destination survives reopening"
+    );
+    assert!(!has_text(&out, "Rotating field"));
+
+    let _ = settle_app_at(&ctx, &mut app, 640.0);
+    click_app_at(&ctx, &mut app, 640.0, "Presets");
+    assert!(
+        app.sheet.is_open(),
+        "the Compact Presets tab opens the sheet"
+    );
+    assert_eq!(
+        app.presets.presets().len(),
+        1,
+        "the seeded camera view is still listed"
+    );
+    let out = settle_app_at(&ctx, &mut app, 640.0);
+    assert!(
+        has_text(&out, "Preset name"),
+        "the Compact sheet keeps the Camera views body selected"
+    );
+    assert!(
+        nodes(&out)
+            .iter()
+            .any(|node| node.label == "seeded camera view"),
+        "the Compact sheet lays out the seeded camera row"
+    );
+    assert!(!has_text(&out, "Rotating field"));
+
+    let out = settle_app_at(&ctx, &mut app, 900.0);
+    assert!(
+        has_text(&out, "seeded camera view"),
+        "the destination survives returning to Wide"
+    );
+    assert!(!has_text(&out, "Rotating field"));
+}
+
+// Issue #322: applying an example edits the document; loading a scene binds it;
+// importing a collection replaces scenes; a camera view never changes the
+// field model or its inputs.
+#[test]
+fn presets_actions_keep_scene_and_camera_scope() {
+    let ctx = render_context();
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = app_in(dir.path());
+    app.state.set_formula("(x, y)".to_string());
+    let _ = settle_app_at(&ctx, &mut app, 900.0);
+
+    // Apply the rotation example through the live panel; Undo restores the
+    // starting document. Search first so the row is on screen in the rail.
+    app.presets.set_query("rotating field");
+    let _ = settle_app_at(&ctx, &mut app, 900.0);
+    click_app_at(&ctx, &mut app, 900.0, "Rotating field");
+    assert_eq!(app.state.formula, "(-y, x)");
+    assert!(
+        app.history_len() >= 1,
+        "applying an example is a document edit"
+    );
+    assert!(
+        app.undo_document(&ctx),
+        "Undo restores the starting document"
+    );
+    assert_eq!(app.state.formula, "(x, y)");
+
+    // Load a seeded saved scene: its name is the active binding.
+    app.presets
+        .insert_scene(document_named("seeded scene"))
+        .expect("the scene stores");
+    app.presets
+        .save_current(
+            "seeded camera view",
+            &Camera {
+                position: [4.0, -2.0],
+                scale: 0.5,
+            },
+        )
+        .expect("the camera view stores");
+    click_app_at(&ctx, &mut app, 900.0, "Saved scenes");
+    click_app_at(&ctx, &mut app, 900.0, "Load");
+    let out = app_frame_at(&ctx, &mut app, 900.0, Vec::new());
+    assert_eq!(app.presets.active_scene(), Some("seeded scene"));
+    assert!(
+        has_text(&out, "seeded scene"),
+        "the visible scene name agrees with the active binding"
+    );
+
+    // Malformed portable text leaves the collection, binding and document
+    // untouched.
+    let scene_formula = app.state.formula.clone();
+    let scene_parameters = app.state.parameters.clone();
+    click_app_at(&ctx, &mut app, 900.0, "Portable scene collection");
+    app.presets
+        .set_scene_text("this is not portable scene JSON");
+    click_app_at(&ctx, &mut app, 900.0, "Apply text");
+    assert!(
+        app.presets.scenes().get("seeded scene").is_some(),
+        "malformed text does not replace the collection"
+    );
+    assert_eq!(app.presets.active_scene(), Some("seeded scene"));
+    assert_eq!(app.state.formula, scene_formula);
+    assert_eq!(app.state.parameters, scene_parameters);
+
+    // A camera view changes only the camera; field, parameters and the active
+    // saved scene stay put.
+    let formula_before_camera = app.state.formula.clone();
+    let parameters_before_camera = app.state.parameters.clone();
+    let scene_before_camera = app.presets.active_scene().map(str::to_owned);
+    click_app_at(&ctx, &mut app, 900.0, "Camera views");
+    click_app_at(&ctx, &mut app, 900.0, "seeded camera view");
+    let _ = app_frame_at(&ctx, &mut app, 900.0, Vec::new());
+    assert_eq!(app.camera.position, [4.0, -2.0]);
+    assert_eq!(app.camera.scale, 0.5);
+    assert_eq!(app.state.formula, formula_before_camera);
+    assert_eq!(app.state.parameters, parameters_before_camera);
+    assert_eq!(
+        app.presets.active_scene().map(str::to_owned),
+        scene_before_camera
+    );
 }

@@ -202,9 +202,28 @@ fn run_app_panel(
 }
 
 /// Click the `index`-th visible node carrying `label` (insertion order).
+///
+/// The scene controls moved under the Saved scenes destination; when the
+/// requested control is not in the current body, open that destination first.
 fn click_app_label_nth(ctx: &egui::Context, app: &mut VfApp, label: &str, index: usize) {
     let out = run_app_panel(ctx, app, Vec::new());
-    let rect = nodes_with_label(&out, label)
+    let mut rects = nodes_with_label(&out, label);
+    if rects.get(index).is_none()
+        && let Some(destination) = nodes_with_label(&out, "Saved scenes").first().copied()
+    {
+        run_app_panel(ctx, app, pointer(destination.center(), true));
+        run_app_panel(ctx, app, pointer(destination.center(), false));
+        let out = run_app_panel(ctx, app, Vec::new());
+        rects = nodes_with_label(&out, label);
+    }
+    // AccessKit node order is not the painted row order; use the visual
+    // top-to-bottom order the learner sees.
+    rects.sort_by(|a, b| {
+        a.top()
+            .total_cmp(&b.top())
+            .then(a.left().total_cmp(&b.left()))
+    });
+    let rect = rects
         .get(index)
         .copied()
         .unwrap_or_else(|| panic!("missing clickable {label} at index {index}"));
@@ -529,6 +548,11 @@ fn switching_between_original_and_copy_preserves_independent_state() {
     click_app_label_nth(&ctx, &mut app, "Load", 1);
     assert_eq!(app.state.formula, "x + y", "the copy of the original loads");
     assert_eq!(app.state.probe_surfaces().len(), 1);
+    assert_eq!(
+        app.presets.active_scene(),
+        Some("Experiment copy"),
+        "index 1 is the copy row"
+    );
 
     // Edit the copy: formula and its independent probe configuration.
     app.state.set_formula("2 * x".to_string());

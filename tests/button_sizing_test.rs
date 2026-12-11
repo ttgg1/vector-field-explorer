@@ -381,6 +381,14 @@ fn real_presets_actions_selectables_and_confirmation_buttons_fit() {
             for _ in 0..3 {
                 frame_at(&ctx, width, height, vec![], &mut draw);
             }
+            // The camera rows live in the Camera views destination now.
+            let out = frame_at(&ctx, width, height, vec![], &mut draw);
+            let camera_views = button(&out, "Camera views").center();
+            frame_at(&ctx, width, height, pointer(camera_views, true), &mut draw);
+            frame_at(&ctx, width, height, pointer(camera_views, false), &mut draw);
+            for _ in 0..3 {
+                frame_at(&ctx, width, height, vec![], &mut draw);
+            }
             let out = frame_at(&ctx, width, height, vec![], &mut draw);
             for label in [
                 "Reset view",
