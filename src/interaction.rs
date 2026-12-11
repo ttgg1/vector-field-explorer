@@ -513,8 +513,8 @@ impl Bindings {
         *self = Self::default_bindings();
     }
 
-    /// Prove the table is complete, duplicate-free and free of reserved and
-    /// browser-owned chords.
+    /// Prove the table is complete and duplicate-free, free of reserved and
+    /// browser-owned chords except the grandfathered shipped defaults.
     pub fn validate(&self) -> Result<(), String> {
         let mut seen = HashSet::with_capacity(REMAPPABLE_COUNT);
         for action in InteractionAction::REMAPPABLE {

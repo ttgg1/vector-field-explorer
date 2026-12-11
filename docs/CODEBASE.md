@@ -4011,13 +4011,20 @@ and `is_global`; `Bindings` with `default_bindings`, `chord`, `owner_of`,
 - Browser-owned chords are `Mod+W`, `Mod+T`, `Mod+N`, `Mod+Shift+W`,
   `Mod+Shift+I`, `Mod+Shift+J`, `Mod+Shift+K`, `Mod+Shift+C` and `Mod+Q`. The
   shipped `Mod+Q`, `Mod+Shift+C` and `Mod+Shift+S` defaults are grandfathered:
-  they stay bindable to Quit, Copy formula and Screenshot respectively, but are
-  refused for any other action.
-- `validate` proves all 19 actions are bound, no duplicate chord exists, and no
-  reserved or browser-owned chord is used. `sanitized` is total: trim/truncate
-  names to 48 bytes, clamp multipliers, reset non-finite values to `1.0`,
-  restore defaults for missing or invalid bindings and resolve duplicates; its
-  output always validates.
+  while Quit, Copy formula and Screenshot own them they stay protected for those
+  owners, and any other action that requests one gets a `Conflict(owner)`.
+  Another action can take one only through an explicit atomic Swap, which moves
+  the requester's previous chord to the legacy owner; once that owner vacates,
+  the chord may be reassigned normally.
+- `validate` still forbids every other browser-owned and reserved chord as well
+  as duplicate bindings: all 19 actions are bound, no duplicate chord exists,
+  and no reserved or browser-owned chord is used except the three grandfathered
+  shipped defaults. `sanitized` is total: trim/truncate names to 48 bytes, clamp
+  multipliers, reset non-finite values to `1.0`, restore defaults for missing or
+  invalid bindings and resolve duplicates; its output always validates.
+- On wasm, a browser that swallows a grandfathered chord may leave the action
+  that received it keyboard-unreachable after migration; the shipped owner stays
+  reachable through its own menu/action.
 - Documents are `deny_unknown_fields`, probe the version before parsing
   profiles, reject duplicate names and emit compact pinned JSON. Bindings are a
   stable action-id-keyed map. Imports are atomic on a library clone.
