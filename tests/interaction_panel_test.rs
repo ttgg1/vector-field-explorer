@@ -877,9 +877,8 @@ fn shortcut_capture_cannot_leak_out_of_its_row_or_tab() {
     assert_ne!(original, owner_chord);
     assert_ne!(free_chord, owner_chord);
 
-    // Screenshot's shipped Mod+Shift+S is grandfathered to Screenshot and can
-    // never migrate, so first move it to a transferable chord. The swap below
-    // then exercises the real atomic exchange without weakening validation.
+    // Start Screenshot on a plain free chord so this leak test exercises the
+    // ordinary atomic exchange rather than the dedicated grandfathered swap.
     h.click_nth_label("Rebind", remappable_index(screenshot));
     h.press(free_chord.key, egui_modifiers(free_chord.modifiers));
     h.release(free_chord.key, egui_modifiers(free_chord.modifiers));
@@ -1021,6 +1020,77 @@ fn shortcut_capture_cannot_leak_out_of_its_row_or_tab() {
         h.live.bindings.chord(owner),
         Some(free_chord),
         "resetting camera feel leaves the other chord intact"
+    );
+}
+
+#[test]
+fn grandfathered_chord_can_be_swapped_from_the_panel() {
+    let mut h = PanelHarness::new();
+    let screenshot = InteractionAction::Screenshot;
+    let add_particles = InteractionAction::AddParticles;
+    let grandfathered = chord(egui::Key::S, true, true, false);
+    let previous = h
+        .live
+        .bindings
+        .chord(add_particles)
+        .expect("Add particles starts bound");
+    assert_eq!(
+        h.live.bindings.chord(screenshot),
+        Some(grandfathered),
+        "Screenshot owns the shipped Mod+Shift+S default"
+    );
+
+    h.click_nth_label("Rebind", remappable_index(add_particles));
+    let out = h.press(grandfathered.key, egui_modifiers(grandfathered.modifiers));
+    h.release(grandfathered.key, egui_modifiers(grandfathered.modifiers));
+
+    assert_eq!(
+        h.live.bindings.chord(add_particles),
+        Some(previous),
+        "an unconfirmed conflict leaves the requester unchanged"
+    );
+    assert_eq!(
+        h.live.bindings.chord(screenshot),
+        Some(grandfathered),
+        "an unconfirmed conflict leaves the owner unchanged"
+    );
+    assert!(
+        h.panel.conflict.is_some(),
+        "the captured grandfathered chord awaits a decision"
+    );
+    let text = painted(&out);
+    assert!(
+        text.contains("Add particles") && text.contains("Screenshot"),
+        "the painted conflict names both actions:\n{text}"
+    );
+    assert!(
+        text.contains("Swap") && text.contains("Cancel"),
+        "the painted conflict offers Swap and Cancel:\n{text}"
+    );
+
+    let out = h.click_label("Swap");
+    assert_eq!(
+        h.live.bindings.chord(add_particles),
+        Some(grandfathered),
+        "Swap transfers the grandfathered chord to the requester"
+    );
+    assert_eq!(
+        h.live.bindings.chord(screenshot),
+        Some(previous),
+        "Swap moves the requester's previous chord to the legacy owner"
+    );
+    assert!(
+        h.live.bindings.validate().is_ok(),
+        "the swapped table still validates"
+    );
+    assert!(
+        h.panel.conflict.is_none(),
+        "resolving the conflict clears it"
+    );
+    assert!(
+        painted(&out).contains("Bound Add particles"),
+        "the resolved swap is reported:\n{}",
+        painted(&out)
     );
 }
 

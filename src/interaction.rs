@@ -385,8 +385,9 @@ fn default_chord(action: InteractionAction) -> KeyChord {
 /// The shipped default that owns a grandfathered chord, if any.
 ///
 /// `Mod+Q`, `Mod+Shift+C` and `Mod+Shift+S` shipped before this contract. They
-/// stay bindable to their original action (including on restore) but are
-/// refused for any other action.
+/// stay with their original action while it owns them; an explicit assignment
+/// elsewhere reports that owner as a conflict, and an explicit swap may
+/// transfer the chord once the owner vacates it.
 fn grandfathered_owner(chord: KeyChord) -> Option<InteractionAction> {
     if !chord.modifiers.command || chord.modifiers.alt {
         return None;
@@ -401,16 +402,15 @@ fn grandfathered_owner(chord: KeyChord) -> Option<InteractionAction> {
     }
 }
 
-/// Whether `chord` may bind `action`: reserved and browser chords are refused,
-/// except a grandfathered default chord bound to its original action.
-fn chord_allowed_for(action: InteractionAction, chord: KeyChord) -> bool {
+/// Whether `chord` may appear in a valid table. Reserved chords are always
+/// refused. Browser-owned chords are refused unless they are a grandfathered
+/// shipped default: those are legal while owned or after an explicit swap, and
+/// duplicate detection keeps one chord from binding two actions.
+fn chord_allowed_for(chord: KeyChord) -> bool {
     if chord.is_reserved_chord() {
         return false;
     }
-    match grandfathered_owner(chord) {
-        Some(owner) => owner == action,
-        None => !chord.is_browser_reserved(),
-    }
+    grandfathered_owner(chord).is_some() || !chord.is_browser_reserved()
 }
 
 /// Why a binding edit was refused.
@@ -487,9 +487,7 @@ impl Bindings {
                     return Err(BindError::Conflict(owner));
                 };
                 // Validate the reverse move before mutating either row: the
-                // displaced chord must also be legal for its new owner. A
-                // grandfathered chord (for example Screenshot's Mod+Shift+S)
-                // cannot migrate to another action.
+                // displaced chord must also be legal for its new owner.
                 Self::check_target(owner, replacement)?;
                 self.set(owner, replacement);
                 self.set(action, chord);
@@ -499,11 +497,14 @@ impl Bindings {
         Ok(())
     }
 
-    /// Restore `action`'s documented default chord. Reserved actions are left
-    /// untouched.
+    /// Restore `action`'s documented default chord, swapping atomically when
+    /// another action currently owns it. Reserved actions are left untouched.
     pub fn reset_action(&mut self, action: InteractionAction) {
         if action.remappable_index().is_some() {
-            self.set(action, default_chord(action));
+            // A migrated grandfathered default may belong to another action;
+            // swap it back instead of creating a duplicate. A partial table
+            // with nothing to swap keeps its current bindings.
+            let _ = self.replace(action, default_chord(action));
         }
     }
 
@@ -512,8 +513,8 @@ impl Bindings {
         *self = Self::default_bindings();
     }
 
-    /// Prove the table is complete, duplicate-free and free of reserved and
-    /// browser-owned chords.
+    /// Prove the table is complete and duplicate-free, free of reserved and
+    /// browser-owned chords except the grandfathered shipped defaults.
     pub fn validate(&self) -> Result<(), String> {
         let mut seen = HashSet::with_capacity(REMAPPABLE_COUNT);
         for action in InteractionAction::REMAPPABLE {
@@ -527,7 +528,7 @@ impl Bindings {
                     chord.label()
                 ));
             }
-            if !chord_allowed_for(action, chord) {
+            if !chord_allowed_for(chord) {
                 return Err(format!(
                     "{} uses the browser-owned chord {}",
                     action.label(),
@@ -567,7 +568,7 @@ impl Bindings {
         if chord.is_reserved_chord() {
             return Err(BindError::Reserved);
         }
-        if !chord_allowed_for(action, chord) {
+        if !chord_allowed_for(chord) {
             return Err(BindError::BrowserReserved);
         }
         Ok(())
@@ -592,7 +593,7 @@ impl Bindings {
         let mut bindings = self;
         for action in InteractionAction::REMAPPABLE {
             let invalid = match bindings.chord(action) {
-                Some(chord) => !chord_allowed_for(action, chord),
+                Some(chord) => !chord_allowed_for(chord),
                 None => true,
             };
             if invalid {
