@@ -5,10 +5,14 @@
 //! adds no physical case, quadrature or durable probe surface.
 
 use eframe::egui;
+use glam::Vec3;
 
 use crate::support;
 use vector_field_explorer::VfApp;
 use vector_field_explorer::maxwell::{MaxwellCase, MaxwellScene};
+use vector_field_explorer::maxwell_wave::WaveSpec;
+use vector_field_explorer::persistence::ViewRecord;
+use vector_field_explorer::scene_document::{SceneCamera, SceneDocument};
 use vector_field_explorer::source_scene::FieldMode;
 use vector_field_explorer::sources::FieldFamily;
 use vector_field_explorer::ui::gauss_shell::{
@@ -18,6 +22,7 @@ use vector_field_explorer::ui::griffiths::{
     GRIFFITHS_PICKER_TITLE, GRIFFITHS_SHELL_LABEL, GRIFFITHS_SHOW_HINT, GriffithsRoute,
 };
 use vector_field_explorer::ui::menu::MenuAction;
+use vector_field_explorer::ui::presets::PresetPanel;
 use vector_field_explorer::ui::shell_lesson::{
     SHELL_BOUNDARY_NOTE, SHELL_HINT, SHELL_PROMPT, SHELL_QUESTION, ShellFieldPrediction,
     ShellFluxPrediction, ShellLessonState,
@@ -393,6 +398,139 @@ fn back_exit_restores_the_starting_scene_and_keep_exploring_adopts_the_shell() {
         h.app.state.maxwell.case,
         MaxwellCase::HollowSphere,
         "Keep exploring adopts the shipped shell scene"
+    );
+}
+
+fn solenoid() -> MaxwellScene {
+    MaxwellScene {
+        case: MaxwellCase::Solenoid,
+        radius: 1.7,
+        ..MaxwellScene::default()
+    }
+}
+
+fn solenoid_wave() -> WaveSpec {
+    WaveSpec {
+        amplitude: 1.5,
+        wavelength: 2.0,
+        direction: Vec3::X,
+        polarization: Vec3::Y,
+        phase: 0.25,
+    }
+}
+
+/// Enter a Maxwell Solenoid and align the panel draft with that committed
+/// scene, matching the ordinary mode-entry path.
+fn enter_solenoid(h: &mut Harness) {
+    assert!(h.app.state.set_field_mode(FieldMode::Maxwell));
+    assert!(h.app.state.set_maxwell_scene(solenoid()));
+    assert!(h.app.state.set_maxwell_wave(Some(solenoid_wave())));
+    let state = h.app.state.clone();
+    h.app.maxwell.sync_from(&state);
+}
+
+fn assert_maxwell_panel_tracks_state(h: &Harness) {
+    assert_eq!(
+        h.app.maxwell.draft, h.app.state.maxwell,
+        "the Maxwell panel draft rebinds to the restored committed scene"
+    );
+    assert_eq!(
+        h.app.maxwell.wave,
+        h.app.state.maxwell_wave(),
+        "the Maxwell panel wave draft rebinds to the restored committed wave"
+    );
+}
+
+#[test]
+fn exit_restores_the_maxwell_panel_draft_to_the_solenoid_scene() {
+    let mut h = Harness::new(1200.0, 800.0);
+    h.idle();
+    enter_solenoid(&mut h);
+
+    h.app.start_griffiths_route(GriffithsRoute::Shell);
+    h.idle();
+    assert_eq!(
+        h.app.state.maxwell.case,
+        MaxwellCase::HollowSphere,
+        "the shell lesson replaces the committed scene"
+    );
+
+    h.app.exit_griffiths_lesson();
+    h.idle();
+    assert_eq!(
+        h.app.state.maxwell.case,
+        MaxwellCase::Solenoid,
+        "exit restores the pre-lesson Solenoid"
+    );
+    assert_maxwell_panel_tracks_state(&h);
+}
+
+#[test]
+fn resume_restores_the_maxwell_panel_draft_to_the_lesson_checkpoint() {
+    let mut h = Harness::new(1200.0, 800.0);
+    h.idle();
+    enter_solenoid(&mut h);
+
+    h.app.start_griffiths_route(GriffithsRoute::Shell);
+    h.idle();
+    h.app.explore_from_griffiths();
+    assert!(h.app.griffiths_exploration_active_for_test());
+
+    // Exploration edits the live Maxwell scene and panel draft after the
+    // checkpoint was captured.
+    let edited = MaxwellScene {
+        radius: 1.3,
+        ..MaxwellScene::default()
+    };
+    assert!(h.app.state.set_maxwell_scene(edited));
+    let state = h.app.state.clone();
+    h.app.maxwell.sync_from(&state);
+
+    h.app.resume_griffiths_checkpoint();
+    h.idle();
+    assert!(!h.app.griffiths_exploration_active_for_test());
+    assert_eq!(
+        h.app.state.maxwell.case,
+        MaxwellCase::HollowSphere,
+        "resume restores the checkpoint lesson scene"
+    );
+    assert_eq!(
+        h.app.state.maxwell.radius,
+        MaxwellScene::default().radius,
+        "resume restores the checkpoint radius, not the exploration edit"
+    );
+    assert_maxwell_panel_tracks_state(&h);
+}
+
+#[test]
+fn starting_a_lesson_captures_a_same_frame_scene_edit_before_flushing() {
+    let dir = tempfile::tempdir().expect("temporary preset dir");
+    let mut h = Harness::new(1200.0, 800.0);
+    h.app.presets =
+        PresetPanel::new_with_dir(dir.path().to_path_buf()).expect("panel with tempdir");
+    h.idle();
+    h.app.state.set_formula("x + y".to_owned());
+    let document = SceneDocument::capture(
+        "A",
+        ViewRecord::capture(&h.app.state),
+        h.app.state.parameters.clone(),
+        SceneCamera::default(),
+    );
+    h.app
+        .presets
+        .insert_scene(document.clone())
+        .expect("the scene saves");
+    h.app.presets.bind_active_scene(document);
+
+    // Edit the live document and start the lesson in the same frame: no idle
+    // pass or frame-end sync runs between the edit and the lesson's flush.
+    h.app.state.set_formula("y - x".to_owned());
+    h.app.start_griffiths_route(GriffithsRoute::Shell);
+
+    let saved = h.app.presets.scenes().get("A").expect("A survives");
+    assert_eq!(
+        saved.view.formula, "y - x",
+        "the pre-lesson scene captures the same-frame edit before flush"
     );
 }
 
