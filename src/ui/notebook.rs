@@ -11,8 +11,20 @@ use crate::notebook::{MAX_NOTEBOOK_ENTRIES, Notebook, NotebookEntry, compare};
 
 /// The section heading and accessibility label.
 pub const NOTEBOOK_TITLE: &str = "Experiment notebook";
-/// The capture button label.
+/// The disclosure that opens the capture form.
 pub const NOTEBOOK_CAPTURE_LABEL: &str = "Pin current reading";
+/// The explicit capture action inside the open form.
+pub const NOTEBOOK_PIN_ACTION_LABEL: &str = "Pin reading";
+/// The pinned-readings list heading; the live count follows it.
+pub const NOTEBOOK_PINNED_LABEL: &str = "Pinned readings";
+/// The per-entry details disclosure.
+pub const NOTEBOOK_DETAILS_LABEL: &str = "Details";
+/// Reminder that pins are immutable snapshots.
+pub const NOTEBOOK_SNAPSHOT_NOTE: &str =
+    "These pins are snapshots; live edits and later scene loads never update them.";
+/// Why capture is unavailable outside the Gauss-shell activity.
+pub const NOTEBOOK_CAPTURE_UNAVAILABLE: &str =
+    "Activate the Gauss-shell investigation first; a pin needs a live shell reading to capture.";
 /// The empty-state text.
 pub const NOTEBOOK_EMPTY: &str = "No pinned readings yet. Capture the current Gauss-shell reading to keep its scene and measurement.";
 /// The required scope help.
@@ -43,6 +55,8 @@ pub struct NotebookUiState {
     pub error: Option<String>,
     /// Whether the export/import disclosure is open.
     pub tools_open: bool,
+    /// Whether the capture form is open. Session-only; opening it never pins.
+    pub capture_open: bool,
     /// Whether the notebook section itself is expanded.
     pub open: bool,
 }
@@ -85,10 +99,11 @@ pub fn show(
         .open(Some(open))
         .show(ui, |ui| {
             ui.label(NOTEBOOK_HELP);
-            ui.small(format!(
-                "{} of {MAX_NOTEBOOK_ENTRIES} entries stored. Reopened automatically from saved settings.",
+            ui.strong(format!(
+                "{NOTEBOOK_PINNED_LABEL} ({} of {MAX_NOTEBOOK_ENTRIES})",
                 notebook.entries.len()
             ));
+            ui.small(NOTEBOOK_SNAPSHOT_NOTE);
             if let Some(error) = state.error.as_ref() {
                 ui.colored_label(ui.visuals().error_fg_color, error);
             }
@@ -96,36 +111,12 @@ pub fn show(
                 ui.label(message);
             }
 
-            ui.add(
-                egui::TextEdit::singleline(&mut state.prediction)
-                    .hint_text("Prediction for this measurement")
-                    .desired_width(if compact { ui.available_width() } else { 260.0 }),
-            )
-            .on_hover_text("Your prediction is copied into the pinned entry, not the live model");
-            ui.add(
-                egui::TextEdit::multiline(&mut state.note)
-                    .hint_text("Note (optional)")
-                    .desired_rows(2)
-                    .desired_width(if compact { ui.available_width() } else { 360.0 }),
-            )
-            .on_hover_text("Your note is copied into the pinned entry");
-
-            let capture = ui
-                .add_enabled(gauss_active, egui::Button::new(NOTEBOOK_CAPTURE_LABEL))
-                .on_hover_text(if gauss_active {
-                    "Snapshot the committed scene and the current Gauss-shell reading"
-                } else {
-                    "Activate the Gauss-shell investigation first"
-                });
-            if capture.clicked() {
-                action = Some(NotebookAction::Capture);
-            }
+            draw_capture_toggle(ui, state, gauss_active);
 
             if notebook.entries.is_empty() {
                 ui.label(NOTEBOOK_EMPTY);
             } else {
                 ui.separator();
-                ui.label("Pinned readings (snapshot at pin time)");
                 let entries = notebook.entries.clone();
                 for (index, entry) in entries.iter().enumerate() {
                     if draw_entry(ui, state, entry, index, compact, &mut action) {
@@ -141,6 +132,7 @@ pub fn show(
                 }
             }
 
+            draw_capture_form(ui, state, gauss_active, compact, &mut action);
             draw_comparison(ui, notebook, state);
             draw_tools(ui, notebook, state, compact);
         });
@@ -149,6 +141,57 @@ pub fn show(
     }
     state.open = open;
     action
+}
+
+fn draw_capture_toggle(ui: &mut egui::Ui, state: &mut NotebookUiState, gauss_active: bool) {
+    if !gauss_active {
+        ui.add_enabled(false, egui::Button::new(NOTEBOOK_CAPTURE_LABEL))
+            .on_disabled_hover_text(NOTEBOOK_CAPTURE_UNAVAILABLE);
+        ui.small(NOTEBOOK_CAPTURE_UNAVAILABLE);
+        return;
+    }
+    if ui
+        .selectable_label(state.capture_open, NOTEBOOK_CAPTURE_LABEL)
+        .on_hover_text("Open the prediction and note form; pinning stays an explicit action")
+        .clicked()
+    {
+        state.capture_open = !state.capture_open;
+    }
+}
+
+fn draw_capture_form(
+    ui: &mut egui::Ui,
+    state: &mut NotebookUiState,
+    gauss_active: bool,
+    compact: bool,
+    action: &mut Option<NotebookAction>,
+) {
+    if !gauss_active || !state.capture_open {
+        return;
+    }
+    egui::Frame::group(ui.style()).show(ui, |ui| {
+        ui.strong("Pin current reading");
+        ui.add(
+            egui::TextEdit::singleline(&mut state.prediction)
+                .hint_text("Prediction for this measurement")
+                .desired_width(if compact { ui.available_width() } else { 260.0 }),
+        )
+        .on_hover_text("Your prediction is copied into the pinned entry, not the live model");
+        ui.add(
+            egui::TextEdit::multiline(&mut state.note)
+                .hint_text("Note (optional)")
+                .desired_rows(2)
+                .desired_width(if compact { ui.available_width() } else { 360.0 }),
+        )
+        .on_hover_text("Your note is copied into the pinned entry");
+        if ui
+            .button(NOTEBOOK_PIN_ACTION_LABEL)
+            .on_hover_text("Snapshot the committed scene and the current Gauss-shell reading")
+            .clicked()
+        {
+            *action = Some(NotebookAction::Capture);
+        }
+    });
 }
 
 fn draw_entry(
@@ -161,47 +204,54 @@ fn draw_entry(
 ) -> bool {
     let mut remove = false;
     egui::Frame::group(ui.style()).show(ui, |ui| {
-        ui.strong(format!(
-            "#{} {}",
-            index + 1,
-            if entry.prediction.trim().is_empty() {
-                "(no prediction)"
-            } else {
-                entry.prediction.trim()
-            }
-        ));
-        if !entry.note.trim().is_empty() {
-            ui.label(entry.note.trim());
+        let prediction = entry.prediction.trim();
+        if prediction.is_empty() {
+            ui.strong(format!("#{}", index + 1));
+        } else {
+            ui.strong(format!("#{} {prediction}", index + 1));
         }
-        ui.label(entry.snapshot.geometry.text());
         ui.label(format!(
-            "{} · {} · {:.3} s",
-            entry.snapshot.family.label(),
-            entry.snapshot.value.text(),
-            entry.snapshot.time
+            "Gauss-shell flux · {}",
+            entry.snapshot.family.label()
         ));
-        ui.small(&entry.snapshot.method);
-        ui.small(&entry.snapshot.units);
+        ui.label(entry.snapshot.geometry.text());
+        ui.label(entry.snapshot.value.text());
+
         if compact {
             ui.vertical(|ui| {
-                entry_buttons(ui, state, &entry.id, action, &mut remove);
+                comparison_buttons(ui, state, &entry.id);
             });
         } else {
             ui.horizontal_wrapped(|ui| {
-                entry_buttons(ui, state, &entry.id, action, &mut remove);
+                comparison_buttons(ui, state, &entry.id);
             });
         }
+
+        egui::CollapsingHeader::new(NOTEBOOK_DETAILS_LABEL)
+            .id_salt(("notebook_details", entry.id.as_str()))
+            .show(ui, |ui| {
+                if !entry.note.trim().is_empty() {
+                    ui.label(entry.note.trim());
+                }
+                ui.label(format!("Captured at {:.3} s", entry.snapshot.time));
+                ui.small(&entry.snapshot.method);
+                ui.small(&entry.snapshot.units);
+                ui.small("Load scene restores the captured scene, shell and probe radius.");
+                if compact {
+                    ui.vertical(|ui| {
+                        details_buttons(ui, &entry.id, action, &mut remove);
+                    });
+                } else {
+                    ui.horizontal_wrapped(|ui| {
+                        details_buttons(ui, &entry.id, action, &mut remove);
+                    });
+                }
+            });
     });
     remove
 }
 
-fn entry_buttons(
-    ui: &mut egui::Ui,
-    state: &mut NotebookUiState,
-    id: &str,
-    action: &mut Option<NotebookAction>,
-    remove: &mut bool,
-) {
+fn comparison_buttons(ui: &mut egui::Ui, state: &mut NotebookUiState, id: &str) {
     let is_first = state.compare_first.as_deref() == Some(id);
     let is_second = state.compare_second.as_deref() == Some(id);
     if ui
@@ -222,6 +272,14 @@ fn entry_buttons(
         state.message = None;
         state.error = None;
     }
+}
+
+fn details_buttons(
+    ui: &mut egui::Ui,
+    id: &str,
+    action: &mut Option<NotebookAction>,
+    remove: &mut bool,
+) {
     if ui
         .button("Load scene")
         .on_hover_text("Restore this captured scene, shell and probe radius")
@@ -251,6 +309,16 @@ fn draw_comparison(ui: &mut egui::Ui, notebook: &Notebook, state: &NotebookUiSta
 
     ui.separator();
     ui.strong("Two-entry comparison");
+    ui.label(format!(
+        "A: {} — {}",
+        entry_name(notebook, first),
+        first.snapshot.value.text()
+    ));
+    ui.label(format!(
+        "B: {} — {}",
+        entry_name(notebook, second),
+        second.snapshot.value.text()
+    ));
     let result = compare(first, second);
     if result.changes.is_empty() {
         ui.label("No captured setting changed.");
@@ -298,6 +366,19 @@ fn draw_comparison(ui: &mut egui::Ui, notebook: &Notebook, state: &NotebookUiSta
         None => {
             ui.label("Flux comparison unavailable: one entry has no finite estimate.");
         }
+    }
+}
+
+fn entry_name(notebook: &Notebook, entry: &NotebookEntry) -> String {
+    let prediction = entry.prediction.trim();
+    let name = if prediction.is_empty() {
+        entry.id.as_str()
+    } else {
+        prediction
+    };
+    match notebook.entries.iter().position(|item| item.id == entry.id) {
+        Some(index) => format!("#{} {name}", index + 1),
+        None => name.to_owned(),
     }
 }
 
