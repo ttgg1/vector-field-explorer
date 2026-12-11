@@ -17,6 +17,8 @@ use crate::support;
 const DIPOLE: &str = "two equal and opposite charges separated by d along x";
 const WIDE: f32 = 980.0;
 const COMPACT: f32 = 280.0;
+/// The accessibility label egui gives the title-bar X of a floating window.
+const WINDOW_CLOSE_LABEL: &str = "Close window";
 
 fn parsed_state() -> PromptModelState {
     let mut state = PromptModelState {
@@ -513,6 +515,80 @@ fn help_opens_and_closes_by_pointer_while_preserving_the_prompt_and_model() {
     assert_eq!(state.model, before.model, "closing keeps the parsed model");
     assert_eq!(state.error, before.error, "closing keeps the error");
     assert_eq!(state.message, before.message, "closing keeps the message");
+
+    let toggle =
+        button_rect(&output, prompt_help::TOGGLE_LABEL).expect("the Help / Glossary control");
+    let _ = click(&ctx, &mut state, WIDE, toggle.center());
+    let output = idle(&ctx, &mut state, WIDE);
+
+    assert!(state.help_open, "the same toggle reopens the glossary");
+    assert!(
+        painted(&output, prompt_help::TITLE),
+        "the reopened glossary paints its window title"
+    );
+    assert_eq!(
+        paint_count(&output, prompt_help::TITLE),
+        1,
+        "reopening still paints exactly one floating window"
+    );
+    assert!(
+        window_rect(&ctx).is_some(),
+        "the reopened glossary floats in its own window"
+    );
+    assert_eq!(
+        state.input, before.input,
+        "reopening keeps the typed prompt"
+    );
+    assert_eq!(
+        state.model, before.model,
+        "reopening keeps the parsed model"
+    );
+    assert_eq!(state.error, before.error, "reopening keeps the error");
+    assert_eq!(state.message, before.message, "reopening keeps the message");
+}
+
+#[test]
+fn title_bar_close_dismisses_the_help_and_keeps_the_prompt() {
+    let ctx = support::context();
+    ctx.enable_accesskit();
+    ctx.all_styles_mut(|style| style.animation_time = 0.0);
+    let mut state = parsed_state();
+    state.error = Some("kept error".into());
+    state.message = Some("kept message".into());
+    state.help_open = true;
+    let before = state.clone();
+
+    let output = idle(&ctx, &mut state, WIDE);
+    assert!(
+        painted(&output, prompt_help::TITLE),
+        "the fixture starts with the glossary open"
+    );
+    let window = window_rect(&ctx).expect("the open glossary floats in its own window");
+
+    let title_bar_close =
+        button_rect(&output, WINDOW_CLOSE_LABEL).expect("the title-bar X close control");
+    assert!(
+        window.contains_rect(title_bar_close),
+        "the title-bar X at {title_bar_close:?} belongs to the floating window {window:?}"
+    );
+    let inner_close = button_rect(&output, prompt_help::CLOSE_LABEL).expect("the inner Close");
+    assert_ne!(
+        title_bar_close, inner_close,
+        "the title-bar X is a distinct control from the explicit inner Close button"
+    );
+
+    let _ = click(&ctx, &mut state, WIDE, title_bar_close.center());
+    let output = idle(&ctx, &mut state, WIDE);
+
+    assert!(!state.help_open, "the title-bar X dismisses the glossary");
+    assert!(
+        !painted(&output, prompt_help::TITLE),
+        "the dismissed glossary no longer paints"
+    );
+    assert_eq!(state.input, before.input, "the X keeps the typed prompt");
+    assert_eq!(state.model, before.model, "the X keeps the parsed model");
+    assert_eq!(state.error, before.error, "the X keeps the error");
+    assert_eq!(state.message, before.message, "the X keeps the message");
 }
 
 #[test]
