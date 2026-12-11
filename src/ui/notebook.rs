@@ -26,7 +26,7 @@ pub const NOTEBOOK_SNAPSHOT_NOTE: &str =
 pub const NOTEBOOK_CAPTURE_UNAVAILABLE: &str =
     "Activate the Gauss-shell investigation first; a pin needs a live shell reading to capture.";
 /// The empty-state text.
-pub const NOTEBOOK_EMPTY: &str = "No pinned readings yet. Capture the current Gauss-shell reading to keep its scene and measurement.";
+pub const NOTEBOOK_EMPTY: &str = "No pinned readings yet. Pin the current Gauss-shell reading to keep its scene and measurement.";
 /// The required scope help.
 pub const NOTEBOOK_HELP: &str = "A pinned entry keeps an immutable copy of the committed scene, shell and probe radius, time, parameters, method, status and units. Live edits and later scene loads never change it.";
 /// The largest accepted import/export text, in bytes.
@@ -170,7 +170,7 @@ fn draw_capture_form(
         return;
     }
     egui::Frame::group(ui.style()).show(ui, |ui| {
-        ui.strong("Pin current reading");
+        ui.strong("New pinned reading");
         ui.add(
             egui::TextEdit::singleline(&mut state.prediction)
                 .hint_text("Prediction for this measurement")

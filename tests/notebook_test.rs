@@ -22,7 +22,8 @@ use vector_field_explorer::sources::FieldFamily;
 use vector_field_explorer::ui::gauss_shell::{GaussShellReadingKind, compute_reading};
 use vector_field_explorer::ui::maxwell_panel::{self, MaxwellPanelAction, MaxwellPanelState};
 use vector_field_explorer::ui::notebook::{
-    NOTEBOOK_CAPTURE_LABEL, NOTEBOOK_EMPTY, NOTEBOOK_TITLE, NotebookAction,
+    NOTEBOOK_CAPTURE_LABEL, NOTEBOOK_EMPTY, NOTEBOOK_PIN_ACTION_LABEL, NOTEBOOK_TITLE,
+    NotebookAction,
 };
 use vector_field_explorer::viewmodel::State;
 
@@ -728,6 +729,59 @@ fn pin_current_through_the_panel(
         "only the explicit Pin action captures"
     );
     apply_notebook_action(app, action);
+}
+
+#[test]
+fn empty_state_uses_pin_vocabulary() {
+    assert!(
+        NOTEBOOK_EMPTY.contains("Pin the current Gauss-shell reading"),
+        "the empty state names the visible Pin action: {NOTEBOOK_EMPTY}"
+    );
+    assert!(
+        !NOTEBOOK_EMPTY.contains("Capture"),
+        "the empty state no longer says Capture: {NOTEBOOK_EMPTY}"
+    );
+}
+
+#[test]
+fn open_capture_form_does_not_duplicate_the_capture_label() {
+    let ctx = context();
+    let mut state = State::new(true);
+    state.set_field_mode(FieldMode::Maxwell);
+    assert!(state.set_maxwell_scene(hollow(1.0)));
+    state.refresh_maxwell_sampling();
+    let mut panel = MaxwellPanelState::default();
+    panel.sync_from(&state);
+    panel.gauss.activate(&state.maxwell);
+    assert!(panel.gauss.set_probe_radius(1.5));
+    panel.notebook_ui.open = true;
+    panel.notebook_ui.capture_open = true;
+
+    let (out, action) = panel_frame(
+        &ctx,
+        1200.0,
+        3000.0,
+        &mut state,
+        &mut panel,
+        false,
+        Vec::new(),
+    );
+    assert_eq!(action, None, "opening the capture form never captures");
+    let widget_nodes = nodes(&out);
+    let duplicates = labelled(&widget_nodes, NOTEBOOK_CAPTURE_LABEL);
+    assert_eq!(
+        duplicates.len(),
+        1,
+        "the capture toggle is the only node labelled {NOTEBOOK_CAPTURE_LABEL:?}"
+    );
+    assert!(
+        find(&widget_nodes, "New pinned reading").is_some(),
+        "the open form has its own heading"
+    );
+    assert!(
+        find(&widget_nodes, NOTEBOOK_PIN_ACTION_LABEL).is_some(),
+        "the open form offers the explicit pin action"
+    );
 }
 
 #[test]
