@@ -127,6 +127,57 @@ fn click_app_button(ctx: &egui::Context, app: &mut VfApp, label: &str) {
     );
 }
 
+fn disclosure_bounds(output: &egui::FullOutput, title: &str) -> Option<egui::Rect> {
+    output
+        .platform_output
+        .accesskit_update
+        .as_ref()?
+        .nodes
+        .iter()
+        .find_map(|(_, node)| {
+            (node.role() == egui::Role::DisclosureTriangle && node.label() == Some(title)).then(
+                || {
+                    node.bounds().map(|r| {
+                        egui::Rect::from_min_max(
+                            egui::pos2(r.x0 as f32, r.y0 as f32),
+                            egui::pos2(r.x1 as f32, r.y1 as f32),
+                        )
+                    })
+                },
+            )?
+        })
+}
+
+fn open_app_disclosure(ctx: &egui::Context, app: &mut VfApp, title: &str) {
+    let output = app_output(ctx, app, Vec::new());
+    let pos = disclosure_bounds(&output, title)
+        .unwrap_or_else(|| panic!("the shipped panel offers the {title:?} disclosure"))
+        .center();
+    app_output(
+        ctx,
+        app,
+        vec![
+            egui::Event::PointerMoved(pos),
+            egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ],
+    );
+    app_output(
+        ctx,
+        app,
+        vec![egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        }],
+    );
+}
+
 fn xy_slice(origin_z: f32) -> PlaneFrame {
     PlaneFrame {
         axis: PlaneAxis::Z,
@@ -391,6 +442,7 @@ fn cas_contour_plot_and_remove_keep_an_identical_manual_layer() {
     assert_eq!(app.state.scalar_contour_levels(), 3);
     assert_eq!(app.state.scalar_grid_side(), 24);
 
+    open_app_disclosure(&ctx, &mut app, "Scene overlays");
     click_app_button(&ctx, &mut app, &format!("Remove {id}"));
     assert!(app.state.overlays().is_empty());
     assert_eq!(app.state.plot.surface.source, expression);
@@ -454,6 +506,7 @@ fn cas_potential_draws_with_an_unavailable_manual_scalar_source() {
     let contour = app.state.overlays().as_slice()[0].id;
     let contour_lines = app.state.scalar_overlay_lines().len();
     assert!(contour_lines > 0);
+    open_app_disclosure(&ctx, &mut app, "More scene actions");
     click_app_button(&ctx, &mut app, "Add linked overlay");
     assert!(
         app.state.gradient.is_some(),
@@ -462,6 +515,7 @@ fn cas_potential_draws_with_an_unavailable_manual_scalar_source() {
     let combined = app.state.scalar_overlay_lines().len();
     assert!(combined > contour_lines, "both CAS scene layers are drawn");
 
+    open_app_disclosure(&ctx, &mut app, "Scene overlays");
     click_app_button(&ctx, &mut app, &format!("Remove {contour}"));
     assert_eq!(app.state.plot.surface.source, "z");
     assert!(!app.state.scalar_view_applicable());
@@ -599,6 +653,7 @@ fn each_cas_scene_action_is_one_undo_entry() {
         "the contour click is exactly one undo entry"
     );
 
+    open_app_disclosure(&ctx, &mut app, "More scene actions");
     click_app_button(&ctx, &mut app, "Add linked overlay");
     assert!(app.state.gradient.is_some(), "the overlay is installed");
     assert_eq!(app.state.plot.surface.source, before_source);

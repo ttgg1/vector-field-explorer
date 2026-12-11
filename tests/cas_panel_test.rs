@@ -20,9 +20,10 @@ struct PanelOutput {
     clip_rect: egui::Rect,
 }
 
-fn panel_frame(
+fn panel_frame_at(
     ctx: &egui::Context,
     width: f32,
+    height: f32,
     events: Vec<egui::Event>,
     state: &mut State,
     panel: &mut CasPanelState,
@@ -33,7 +34,7 @@ fn panel_frame(
         egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
                 egui::Pos2::ZERO,
-                egui::vec2(1000.0, 1200.0),
+                egui::vec2(1000.0, height),
             )),
             events,
             ..Default::default()
@@ -61,16 +62,28 @@ fn panel_frame(
     }
 }
 
-fn click_panel(
+fn panel_frame(
     ctx: &egui::Context,
     width: f32,
+    events: Vec<egui::Event>,
+    state: &mut State,
+    panel: &mut CasPanelState,
+) -> PanelOutput {
+    panel_frame_at(ctx, width, 1200.0, events, state, panel)
+}
+
+fn click_panel_at(
+    ctx: &egui::Context,
+    width: f32,
+    height: f32,
     pos: egui::Pos2,
     state: &mut State,
     panel: &mut CasPanelState,
 ) -> PanelOutput {
-    panel_frame(
+    panel_frame_at(
         ctx,
         width,
+        height,
         vec![
             egui::Event::PointerMoved(pos),
             egui::Event::PointerButton {
@@ -83,9 +96,10 @@ fn click_panel(
         state,
         panel,
     );
-    panel_frame(
+    panel_frame_at(
         ctx,
         width,
+        height,
         vec![egui::Event::PointerButton {
             pos,
             button: egui::PointerButton::Primary,
@@ -95,6 +109,61 @@ fn click_panel(
         state,
         panel,
     )
+}
+
+fn click_panel(
+    ctx: &egui::Context,
+    width: f32,
+    pos: egui::Pos2,
+    state: &mut State,
+    panel: &mut CasPanelState,
+) -> PanelOutput {
+    click_panel_at(ctx, width, 1200.0, pos, state, panel)
+}
+
+fn disclosure_bounds(output: &egui::PlatformOutput, title: &str) -> Option<egui::Rect> {
+    output
+        .accesskit_update
+        .as_ref()?
+        .nodes
+        .iter()
+        .find_map(|(_, node)| {
+            (node.role() == egui::Role::DisclosureTriangle && node.label() == Some(title)).then(
+                || {
+                    node.bounds().map(|r| {
+                        egui::Rect::from_min_max(
+                            egui::pos2(r.x0 as f32, r.y0 as f32),
+                            egui::pos2(r.x1 as f32, r.y1 as f32),
+                        )
+                    })
+                },
+            )?
+        })
+}
+
+fn open_disclosure_at(
+    ctx: &egui::Context,
+    width: f32,
+    height: f32,
+    state: &mut State,
+    panel: &mut CasPanelState,
+    title: &str,
+) -> PanelOutput {
+    let output = panel_frame_at(ctx, width, height, vec![], state, panel);
+    let bounds = disclosure_bounds(&output.platform_output, title)
+        .unwrap_or_else(|| panic!("the {title:?} disclosure header is visible"));
+    click_panel_at(ctx, width, height, bounds.center(), state, panel);
+    panel_frame_at(ctx, width, height, vec![], state, panel)
+}
+
+fn open_disclosure(
+    ctx: &egui::Context,
+    width: f32,
+    state: &mut State,
+    panel: &mut CasPanelState,
+    title: &str,
+) -> PanelOutput {
+    open_disclosure_at(ctx, width, 6000.0, state, panel, title)
 }
 
 fn open_panel(
@@ -539,6 +608,8 @@ fn failed_recomputation_invalid_shapes_and_unsupported_input_preserve_the_plot()
 
 #[test]
 fn scalar_and_reset_scratch_never_change_the_plot() {
+    let ctx = crate::support::context();
+    ctx.enable_accesskit();
     let mut state = State::new(false);
     state.dirty = false;
     let before = evidence(&state);
@@ -549,12 +620,20 @@ fn scalar_and_reset_scratch_never_change_the_plot() {
     assert_eq!(eval_scalar(panel.copy_text().unwrap(), 2.0, 3.0), 3.0);
     assert!(!panel.apply(&mut state, 2));
     assert_eq!(evidence(&state), before);
-    panel.variable = Variable::T;
-    panel.reset();
+
+    let output = open_panel(&ctx, 460.0, &mut state, &mut panel);
+    assert!(
+        button_bounds(&output.platform_output, "Reset").is_none(),
+        "Reset stays behind the Scratch & reset disclosure"
+    );
+    let output = open_disclosure(&ctx, 460.0, &mut state, &mut panel, "Scratch & reset");
+    let reset = button_bounds(&output.platform_output, "Reset").expect("real Reset button");
+    click_panel_at(&ctx, 460.0, 6000.0, reset.center(), &mut state, &mut panel);
+
     assert_eq!(panel.input, "x");
     assert_eq!(panel.operation, Operation::Differentiate);
     assert_eq!(panel.variable, Variable::X);
-    assert!(panel.preview.is_none());
+    assert!(panel.preview.is_none(), "reset clears the scratch preview");
     assert!(panel.error.is_none());
     assert_eq!(evidence(&state), before);
     panel.refresh(2);
@@ -611,6 +690,50 @@ fn labeled_bounds(output: &egui::PlatformOutput, label: &str) -> Option<egui::Re
         })
 }
 
+fn text_input_bounds(output: &egui::PlatformOutput, value: &str) -> Option<egui::Rect> {
+    output
+        .accesskit_update
+        .as_ref()?
+        .nodes
+        .iter()
+        .find_map(|(_, node)| {
+            (matches!(
+                node.role(),
+                egui::Role::TextInput | egui::Role::MultilineTextInput
+            ) && node.value() == Some(value))
+            .then(|| {
+                node.bounds().map(|r| {
+                    egui::Rect::from_min_max(
+                        egui::pos2(r.x0 as f32, r.y0 as f32),
+                        egui::pos2(r.x1 as f32, r.y1 as f32),
+                    )
+                })
+            })?
+        })
+}
+
+fn node_bounds_with_text(output: &egui::PlatformOutput, text: &str) -> Option<egui::Rect> {
+    output
+        .accesskit_update
+        .as_ref()?
+        .nodes
+        .iter()
+        .find_map(|(_, node)| {
+            ([node.label(), node.value()]
+                .into_iter()
+                .flatten()
+                .any(|value| value == text))
+            .then(|| {
+                node.bounds().map(|r| {
+                    egui::Rect::from_min_max(
+                        egui::pos2(r.x0 as f32, r.y0 as f32),
+                        egui::pos2(r.x1 as f32, r.y1 as f32),
+                    )
+                })
+            })?
+        })
+}
+
 fn has_text(output: &egui::PlatformOutput, text: &str) -> bool {
     output
         .accesskit_update
@@ -658,8 +781,9 @@ fn actual_section_copies_scalar_has_no_apply_and_shows_inline_failure() {
     assert!(button_bounds(&output.platform_output, "Replace field").is_none());
     assert!(button_bounds(&output.platform_output, "Copy").is_none());
     assert_eq!(evidence(&state), before);
+    let output = open_disclosure(&ctx, 460.0, &mut state, &mut panel, "Scratch & reset");
     let reset = button_bounds(&output.platform_output, "Reset").unwrap();
-    click_panel(&ctx, 460.0, reset.center(), &mut state, &mut panel);
+    click_panel_at(&ctx, 460.0, 6000.0, reset.center(), &mut state, &mut panel);
     assert_eq!(panel.input, "x");
     assert!(panel.error.is_none());
     assert_eq!(evidence(&state), before);
@@ -1023,8 +1147,23 @@ fn test_cas_panel_shows_a_preview_for_a_scalar_result() {
         ResultKind::Scalar
     );
     assert!(
+        panel.preview_texture().is_none(),
+        "the closed Scalar preview disclosure does not compute a texture"
+    );
+    assert!(
+        !has_text(&output.platform_output, "Normalized teaching preview"),
+        "the closed Scalar preview disclosure paints nothing"
+    );
+    let output = open_disclosure(
+        &ctx,
+        460.0,
+        &mut state,
+        &mut panel,
+        "Scalar preview (optional)",
+    );
+    assert!(
         panel.preview_texture().is_some(),
-        "a scalar result uploads and caches a preview texture"
+        "opening Scalar preview uploads and caches a texture"
     );
     assert!(
         has_text(&output.platform_output, "Normalized teaching preview"),
@@ -1043,6 +1182,13 @@ fn test_cas_panel_hides_the_preview_for_a_vector_result() {
     panel.input = "(x, x*y)".into();
     panel.operation = Operation::Curl;
     let _ = open_panel(&ctx, 460.0, &mut state, &mut panel);
+    let _ = open_disclosure(
+        &ctx,
+        460.0,
+        &mut state,
+        &mut panel,
+        "Scalar preview (optional)",
+    );
     assert!(
         panel.preview_texture().is_some(),
         "the scalar result first caches a preview"
@@ -1065,6 +1211,265 @@ fn test_cas_panel_hides_the_preview_for_a_vector_result() {
 }
 
 #[test]
+fn analytic_result_and_contours_lead_the_panel() {
+    use vector_field_explorer::scalar_analysis::NATIVE_SYMBOLIC_NOTE;
+
+    let ctx = crate::support::context();
+    ctx.enable_accesskit();
+    ctx.all_styles_mut(|style| style.animation_time = 0.0);
+    let mut state = State::new(false);
+    let mut panel = CasPanelState::default();
+    panel.input = "x^2".into();
+    panel.typeset_output = false;
+    let output = open_panel(&ctx, 460.0, &mut state, &mut panel);
+    let expected = panel.copy_text().expect("scalar result").to_owned();
+
+    let title = node_bounds_with_text(&output.platform_output, "Result — Scalar")
+        .expect("visible scalar result title");
+    let expression = text_input_bounds(&output.platform_output, &expected)
+        .expect("visible linear result expression");
+    let copy = button_bounds(&output.platform_output, "Copy").expect("visible Copy");
+    let contours =
+        button_bounds(&output.platform_output, "Plot contours").expect("visible Plot contours");
+    assert!(title.top() < expression.top(), "title leads the expression");
+    assert!(
+        expression.top() < copy.top(),
+        "the expression leads Copy: expression {expression:?}, Copy {copy:?}"
+    );
+    assert!(
+        copy.top() < contours.top(),
+        "Copy leads Plot contours: Copy {copy:?}, contours {contours:?}"
+    );
+
+    assert!(
+        !has_text(&output.platform_output, "Analytic symbolic result"),
+        "Result details is closed by default"
+    );
+    assert!(
+        !has_text(&output.platform_output, "Normalized teaching preview"),
+        "Scalar preview is closed by default"
+    );
+    assert!(
+        button_bounds(&output.platform_output, "Add linked overlay").is_none(),
+        "More scene actions is closed by default"
+    );
+    assert!(
+        !has_text(&output.platform_output, "No CAS overlays yet."),
+        "Scene overlays is closed by default"
+    );
+    assert!(
+        !has_text(&output.platform_output, NATIVE_SYMBOLIC_NOTE),
+        "Method & assumptions is closed by default"
+    );
+    assert!(
+        button_bounds(&output.platform_output, "Reset").is_none(),
+        "Scratch & reset is closed by default"
+    );
+
+    let output = open_disclosure(&ctx, 460.0, &mut state, &mut panel, "Result details");
+    assert!(has_text(
+        &output.platform_output,
+        "Analytic symbolic result"
+    ));
+
+    let output = open_disclosure(
+        &ctx,
+        460.0,
+        &mut state,
+        &mut panel,
+        "Scalar preview (optional)",
+    );
+    assert!(has_text(
+        &output.platform_output,
+        "Normalized teaching preview"
+    ));
+    assert!(panel.preview_texture().is_some());
+
+    let output = open_disclosure(&ctx, 460.0, &mut state, &mut panel, "More scene actions");
+    assert!(button_bounds(&output.platform_output, "Add linked overlay").is_some());
+    assert!(button_bounds(&output.platform_output, "Add frozen copy").is_some());
+
+    let output = open_disclosure(&ctx, 460.0, &mut state, &mut panel, "Scene overlays");
+    assert!(has_text(&output.platform_output, "No CAS overlays yet."));
+
+    let output = open_disclosure(&ctx, 460.0, &mut state, &mut panel, "Method & assumptions");
+    assert!(has_text(&output.platform_output, NATIVE_SYMBOLIC_NOTE));
+
+    let output = open_disclosure(&ctx, 460.0, &mut state, &mut panel, "Scratch & reset");
+    assert!(button_bounds(&output.platform_output, "Reset").is_some());
+}
+
+#[test]
+fn differentiation_notation_decorates_the_plain_input() {
+    let ctx = crate::support::context();
+    ctx.enable_accesskit();
+    ctx.all_styles_mut(|style| style.animation_time = 0.0);
+    let mut state = State::new(false);
+    let mut panel = CasPanelState::default();
+    panel.input = "x^2".into();
+    let output = open_panel(&ctx, 460.0, &mut state, &mut panel);
+    assert!(has_text(&output.platform_output, "d/dx"));
+    assert!(
+        text_input_bounds(&output.platform_output, "x^2").is_some(),
+        "the input stays a plain editable text field"
+    );
+
+    let y = labeled_bounds(&output.platform_output, "y").expect("real y variable control");
+    let output = click_panel_at(&ctx, 460.0, 6000.0, y.center(), &mut state, &mut panel);
+    assert_eq!(
+        panel.variable,
+        Variable::Y,
+        "the real variable control switches"
+    );
+    assert!(has_text(&output.platform_output, "d/dy"));
+    assert!(!has_text(&output.platform_output, "d/dx"));
+    assert!(
+        text_input_bounds(&output.platform_output, "x^2").is_some(),
+        "switching the variable never rewrites the input"
+    );
+
+    panel.operation = Operation::Gradient;
+    panel.refresh(2);
+    let output = panel_frame(&ctx, 460.0, vec![], &mut state, &mut panel);
+    assert!(!has_text(&output.platform_output, "d/dx"));
+    assert!(!has_text(&output.platform_output, "d/dy"));
+    assert!(
+        text_input_bounds(&output.platform_output, "x^2").is_some(),
+        "Gradient removes the prefix without rewriting the input"
+    );
+}
+
+#[test]
+fn vector_result_keeps_replace_field_visible_and_scalar_actions_scoped() {
+    let ctx = crate::support::context();
+    ctx.enable_accesskit();
+    ctx.all_styles_mut(|style| style.animation_time = 0.0);
+    let mut state = State::new(false);
+    let mut panel = CasPanelState::default();
+    panel.input = "x*y".into();
+    panel.operation = Operation::Gradient;
+    let output = open_panel(&ctx, 460.0, &mut state, &mut panel);
+    assert!(has_text(&output.platform_output, "Result — Vector"));
+    assert!(
+        button_bounds(&output.platform_output, "Replace field").is_some(),
+        "Replace field stays visible outside Result details"
+    );
+    assert!(button_bounds(&output.platform_output, "Plot contours").is_none());
+    assert!(button_bounds(&output.platform_output, "Add linked overlay").is_none());
+    assert!(button_bounds(&output.platform_output, "Add frozen copy").is_none());
+    assert!(
+        disclosure_bounds(&output.platform_output, "More scene actions").is_none(),
+        "a vector result has no scalar scene actions"
+    );
+
+    let ctx = crate::support::context();
+    ctx.enable_accesskit();
+    ctx.all_styles_mut(|style| style.animation_time = 0.0);
+    let mut state = State::new(false);
+    let mut panel = CasPanelState::default();
+    panel.input = "(x, x*y)".into();
+    panel.operation = Operation::Curl;
+    let output = open_panel(&ctx, 460.0, &mut state, &mut panel);
+    assert!(has_text(&output.platform_output, "Result — Scalar"));
+    assert!(button_bounds(&output.platform_output, "Plot contours").is_some());
+    assert!(button_bounds(&output.platform_output, "Replace field").is_none());
+    assert!(button_bounds(&output.platform_output, "Add linked overlay").is_none());
+    assert!(button_bounds(&output.platform_output, "Add frozen copy").is_none());
+    let output = open_disclosure(&ctx, 460.0, &mut state, &mut panel, "More scene actions");
+    assert!(button_bounds(&output.platform_output, "Add linked overlay").is_some());
+    assert!(button_bounds(&output.platform_output, "Add frozen copy").is_some());
+}
+
+#[test]
+fn compact_and_wide_open_disclosures_stay_inside_the_panel() {
+    use vector_field_explorer::scalar_analysis::NATIVE_SYMBOLIC_NOTE;
+
+    for width in [layout::MIN_PANEL_WIDTH, layout::MAX_PANEL_WIDTH] {
+        let ctx = crate::support::context();
+        ctx.enable_accesskit();
+        ctx.all_styles_mut(|style| style.animation_time = 0.0);
+        let mut state = State::new(false);
+        let mut panel = CasPanelState::default();
+        panel.input = "x^2".into();
+        let _ = open_panel(&ctx, width, &mut state, &mut panel);
+        for title in [
+            "Result details",
+            "Scalar preview (optional)",
+            "More scene actions",
+            "Scene overlays",
+            "Method & assumptions",
+            "Scratch & reset",
+        ] {
+            let _ = open_disclosure_at(&ctx, width, 6000.0, &mut state, &mut panel, title);
+        }
+        let output = panel_frame_at(&ctx, width, 6000.0, vec![], &mut state, &mut panel);
+
+        assert!(has_text(
+            &output.platform_output,
+            "Analytic symbolic result"
+        ));
+        assert!(has_text(
+            &output.platform_output,
+            "Normalized teaching preview"
+        ));
+        assert!(has_text(&output.platform_output, NATIVE_SYMBOLIC_NOTE));
+        assert!(button_bounds(&output.platform_output, "Add linked overlay").is_some());
+        assert!(button_bounds(&output.platform_output, "Reset").is_some());
+        assert!(panel.preview_texture().is_some());
+
+        let panel_rect = output.panel_rect;
+        for (_, node) in output
+            .platform_output
+            .accesskit_update
+            .as_ref()
+            .into_iter()
+            .flat_map(|update| update.nodes.iter())
+        {
+            if !matches!(
+                node.role(),
+                egui::Role::Button
+                    | egui::Role::CheckBox
+                    | egui::Role::ComboBox
+                    | egui::Role::DisclosureTriangle
+                    | egui::Role::TextInput
+                    | egui::Role::MultilineTextInput
+                    | egui::Role::Label
+            ) {
+                continue;
+            }
+            let Some(bounds) = node.bounds() else {
+                continue;
+            };
+            let rect = egui::Rect::from_min_max(
+                egui::pos2(bounds.x0 as f32, bounds.y0 as f32),
+                egui::pos2(bounds.x1 as f32, bounds.y1 as f32),
+            );
+            assert!(
+                rect.min.x >= panel_rect.min.x - 1.0 && rect.max.x <= panel_rect.max.x + 1.0,
+                "{:?} {:?} escapes the {width}-point panel: {rect:?} in {panel_rect:?}",
+                node.role(),
+                node.label()
+            );
+            assert!(rect.width() > 0.0 && rect.height() > 0.0);
+        }
+        for shape in &output.shapes {
+            let rect = shape.shape.visual_bounding_rect();
+            if rect.width() <= 0.0 {
+                continue;
+            }
+            assert!(
+                rect.min.x >= panel_rect.min.x - 1.0 && rect.max.x <= panel_rect.max.x + 1.0,
+                "painted content escapes the {width}-point panel: {rect:?} in {panel_rect:?}"
+            );
+            assert!(
+                rect.width() <= panel_rect.width() + 1.0,
+                "painted content is wider than the {width}-point panel: {rect:?}"
+            );
+        }
+    }
+}
+
+#[test]
 fn typeset_toggle_changes_the_painted_result_for_a_supported_expression() {
     let ctx = crate::support::context();
     ctx.enable_accesskit();
@@ -1075,12 +1480,18 @@ fn typeset_toggle_changes_the_painted_result_for_a_supported_expression() {
     let mut output = open_panel(&ctx, 460.0, &mut state, &mut panel);
     assert!(panel.typeset_output);
     assert!(
+        checkbox_bounds(&output.platform_output, "Typeset result").is_none(),
+        "the Typeset toggle stays in Result details"
+    );
+    output = open_disclosure(&ctx, 460.0, &mut state, &mut panel, "Result details");
+    assert!(
         has_katex_text(&output.shapes),
         "a supported expression is painted with a KaTeX face"
     );
     let toggle = checkbox_bounds(&output.platform_output, "Typeset result")
         .expect("Typeset result toggle is exposed");
-    output = click_panel(&ctx, 460.0, toggle.center(), &mut state, &mut panel);
+    let _ = click_panel_at(&ctx, 460.0, 6000.0, toggle.center(), &mut state, &mut panel);
+    output = panel_frame_at(&ctx, 460.0, 6000.0, vec![], &mut state, &mut panel);
     assert!(!panel.typeset_output, "the toggle changes the setting");
     assert!(
         !has_katex_text(&output.shapes),

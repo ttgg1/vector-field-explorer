@@ -716,6 +716,59 @@ fn accesskit_rect(output: &egui::FullOutput, label: &str) -> Option<egui::Rect> 
     })
 }
 
+fn disclosure_rect(output: &egui::FullOutput, label: &str) -> Option<egui::Rect> {
+    output
+        .platform_output
+        .accesskit_update
+        .as_ref()?
+        .nodes
+        .iter()
+        .find_map(|(_, node)| {
+            (node.role() == egui::Role::DisclosureTriangle && node.label() == Some(label)).then(
+                || {
+                    node.bounds().map(|bounds| {
+                        egui::Rect::from_min_max(
+                            egui::pos2(bounds.x0 as f32, bounds.y0 as f32),
+                            egui::pos2(bounds.x1 as f32, bounds.y1 as f32),
+                        )
+                    })
+                },
+            )?
+        })
+}
+
+fn open_disclosure(ctx: &egui::Context, app: &mut VfApp, label: &str) {
+    let output = frame_height(ctx, app, Vec::new(), 6000.0);
+    let pos = disclosure_rect(&output, label)
+        .unwrap_or_else(|| panic!("the CAS panel offers the {label:?} disclosure"))
+        .center();
+    let _ = frame_height(
+        ctx,
+        app,
+        vec![
+            egui::Event::PointerMoved(pos),
+            egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ],
+        6000.0,
+    );
+    let _ = frame_height(
+        ctx,
+        app,
+        vec![egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        }],
+        6000.0,
+    );
+}
+
 fn has_text(output: &egui::FullOutput, text: &str) -> bool {
     output
         .platform_output
@@ -745,6 +798,7 @@ fn panel_previews_an_action_then_commits_it_once_on_apply() {
     let original = app.state.formula.clone();
     settled(&ctx, &mut app);
 
+    open_disclosure(&ctx, &mut app, "Prompt actions");
     let mut output = frame_height(&ctx, &mut app, Vec::new(), 6000.0);
     for _ in 0..3 {
         output = frame_height(&ctx, &mut app, Vec::new(), 6000.0);

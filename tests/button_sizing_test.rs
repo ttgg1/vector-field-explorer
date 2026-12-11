@@ -80,6 +80,28 @@ fn button(output: &egui::FullOutput, label: &str) -> egui::Rect {
         .unwrap_or_else(|| panic!("missing real button {label}"))
 }
 
+fn disclosure(output: &egui::FullOutput, label: &str) -> egui::Rect {
+    output
+        .platform_output
+        .accesskit_update
+        .as_ref()
+        .unwrap()
+        .nodes
+        .iter()
+        .find_map(|(_, node)| {
+            (node.role() == egui::Role::DisclosureTriangle && node.label() == Some(label)).then(
+                || {
+                    let b = node.bounds().expect("disclosure bounds");
+                    egui::Rect::from_min_max(
+                        egui::pos2(b.x0 as f32, b.y0 as f32),
+                        egui::pos2(b.x1 as f32, b.y1 as f32),
+                    )
+                },
+            )
+        })
+        .unwrap_or_else(|| panic!("missing disclosure {label}"))
+}
+
 fn assert_text_fits(output: &egui::FullOutput, label: &str, compact: bool) -> egui::Rect {
     let rect = button(output, label);
     assert_text_in_rect(output, label, rect, compact);
@@ -427,9 +449,36 @@ fn real_cas_buttons_and_selector_fit_supported_fonts_and_compact_floor() {
                 frame(&ctx, compact, vec![], &mut draw);
             }
             let out = frame(&ctx, compact, vec![], &mut draw);
-            for label in ["Reset", "Copy", "x", "y", "z", "t"] {
+            for label in ["Copy", "x", "y", "z", "t"] {
                 assert_text_fits(&out, label, compact);
             }
+            let scratch = disclosure(&out, "Scratch & reset").center();
+            let _ = frame(
+                &ctx,
+                compact,
+                vec![
+                    egui::Event::PointerMoved(scratch),
+                    egui::Event::PointerButton {
+                        pos: scratch,
+                        button: egui::PointerButton::Primary,
+                        pressed: true,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+                &mut draw,
+            );
+            let out = frame(
+                &ctx,
+                compact,
+                vec![egui::Event::PointerButton {
+                    pos: scratch,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+                &mut draw,
+            );
+            assert_text_fits(&out, "Reset", compact);
             let combo = out
                 .platform_output
                 .accesskit_update
