@@ -1,9 +1,10 @@
 //! The Interaction panel (issue #88 slice A2b).
 //!
-//! Exposes the pure A1 interaction model: one row per remappable action with a
-//! rebind capture mode and an atomic conflict replace, the camera-feel
+//! Exposes the pure A1 interaction model: searchable shortcut rows with a
+//! rebind capture mode and an atomic conflict swap, the camera-feel
 //! multipliers and invert flags, and the built-in/user profile library with
-//! portable import/export. Every edit commits directly to the live
+//! portable import/export. The three destinations and the search query are
+//! session-only; a fresh panel opens on Shortcuts. Every edit commits directly to the live
 //! [`InteractionProfile`], so the existing settings save persists it; panel
 //! drafts and messages are session-only. Input routing is slice A3 and is not
 //! touched here.
@@ -23,7 +24,33 @@ const PROFILE_NAME_FIELD_ID: &str = "interaction_panel.profile_name";
 /// Stable id for the import field, guarded the same way as the name field.
 const IMPORT_FIELD_ID: &str = "interaction_panel.import_text";
 
-/// A captured chord that another action already owns, waiting for Replace or
+/// Stable id for the shortcut search field. Capture must ignore keys while this
+/// field owns the keyboard, and the session-only query filters the rows.
+const SEARCH_FIELD_ID: &str = "interaction_panel.search";
+
+/// The three Interaction destinations. Session-only: a fresh panel opens on
+/// [`Self::Shortcuts`] and no choice is persisted.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum InteractionDestination {
+    #[default]
+    Shortcuts,
+    CameraFeel,
+    Profiles,
+}
+
+impl InteractionDestination {
+    const ALL: [Self; 3] = [Self::Shortcuts, Self::CameraFeel, Self::Profiles];
+
+    const fn label(self) -> &'static str {
+        match self {
+            Self::Shortcuts => "Shortcuts",
+            Self::CameraFeel => "Camera feel",
+            Self::Profiles => "Profiles",
+        }
+    }
+}
+
+/// A captured chord that another action already owns, waiting for Swap or
 /// Cancel.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PendingConflict {
@@ -54,6 +81,10 @@ pub struct InteractionPanel {
     pub pending_delete: Option<String>,
     /// The unresolved captured-chord conflict, if any.
     pub conflict: Option<PendingConflict>,
+    /// The section currently shown. Session-only.
+    destination: InteractionDestination,
+    /// The session-only shortcut search query.
+    search: String,
 }
 
 impl InteractionPanel {
@@ -71,7 +102,9 @@ impl InteractionPanel {
             ui.spacing_mut().item_spacing.y = crate::ui::layout::COMPACT_ITEM_SPACING;
         }
 
-        self.handle_capture(ui, live);
+        if self.destination == InteractionDestination::Shortcuts {
+            self.handle_capture(ui, live);
+        }
 
         ui.heading("Interaction");
         ui.label("Bindings and camera feel apply immediately to the live profile; edits save with the settings.");
@@ -79,9 +112,36 @@ impl InteractionPanel {
             ui.label(message);
         }
 
-        self.bindings_section(ui, live);
-        self.camera_feel_section(ui, live);
-        self.profiles_section(ui, live, profiles);
+        self.destination_bar(ui);
+        match self.destination {
+            InteractionDestination::Shortcuts => self.bindings_section(ui, live),
+            InteractionDestination::CameraFeel => self.camera_feel_section(ui, live),
+            InteractionDestination::Profiles => self.profiles_section(ui, live, profiles),
+        }
+    }
+
+    fn destination_bar(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal_wrapped(|ui| {
+            for destination in InteractionDestination::ALL {
+                let selected = self.destination == destination;
+                if ui
+                    .add(egui::Button::selectable(selected, destination.label()))
+                    .clicked()
+                {
+                    self.change_destination(destination);
+                }
+            }
+        });
+    }
+
+    /// Switch sections. Leaving Shortcuts drops any armed capture or pending
+    /// conflict so a hidden shortcut state cannot consume a key.
+    fn change_destination(&mut self, destination: InteractionDestination) {
+        if self.destination == destination {
+            return;
+        }
+        self.cancel_capture();
+        self.destination = destination;
     }
 
     /// Enter capture mode for `action`. A later key press is assigned through
@@ -127,7 +187,8 @@ impl InteractionPanel {
                     owner,
                 });
                 self.message = Some(format!(
-                    "{} is already used by {}. Choose Replace to swap both bindings, or Cancel.",
+                    "{} cannot use {} because {} already owns it. Choose Swap to exchange both bindings, or Cancel.",
+                    action.label(),
                     chord.label(),
                     owner.label()
                 ));
@@ -341,9 +402,24 @@ impl InteractionPanel {
     fn bindings_section(&mut self, ui: &mut egui::Ui, live: &mut InteractionProfile) {
         ui.separator();
         ui.label(egui::RichText::new("Bindings").strong());
+        ui.horizontal_wrapped(|ui| {
+            let label = ui.label("Search shortcuts");
+            ui.add(
+                egui::TextEdit::singleline(&mut self.search)
+                    .id(egui::Id::unique(SEARCH_FIELD_ID))
+                    .hint_text("Search by action or chord")
+                    .desired_width(260.0),
+            )
+            .labelled_by(label.id);
+        });
 
+        let mut any_match = false;
         for action in InteractionAction::REMAPPABLE {
             let chord = live.bindings.chord(action);
+            if !self.matches_search(action.label(), chord) {
+                continue;
+            }
+            any_match = true;
             ui.horizontal_wrapped(|ui| {
                 ui.label(action.label());
                 ui.weak(
@@ -369,19 +445,48 @@ impl InteractionPanel {
             });
         }
 
+        for action in [
+            InteractionAction::Dismiss,
+            InteractionAction::Undo,
+            InteractionAction::Redo,
+        ] {
+            let chord = reserved_chord(action);
+            if !self.matches_search(action.label(), chord) {
+                continue;
+            }
+            any_match = true;
+            ui.horizontal_wrapped(|ui| {
+                ui.label(action.label());
+                ui.weak(chord.map(|chord| chord.label()).unwrap_or_default());
+                ui.weak("(reserved)");
+            });
+        }
+
+        if !any_match {
+            ui.label("No shortcuts match the search.");
+            if ui
+                .button("Clear search")
+                .on_hover_text("Show every shortcut again")
+                .clicked()
+            {
+                self.search.clear();
+            }
+        }
+
         if let Some(conflict) = self.conflict {
             ui.group(|ui| {
                 ui.colored_label(
                     ui.visuals().warn_fg_color,
                     format!(
-                        "{} is already used by {}.",
+                        "{} cannot use {} because {} already owns it.",
+                        conflict.action.label(),
                         conflict.chord.label(),
                         conflict.owner.label()
                     ),
                 );
                 ui.horizontal_wrapped(|ui| {
                     if ui
-                        .button("Replace")
+                        .button("Swap")
                         .on_hover_text("Swap the two chords so both actions stay bound")
                         .clicked()
                     {
@@ -397,22 +502,16 @@ impl InteractionPanel {
                 });
             });
         }
+    }
 
-        for action in [
-            InteractionAction::Dismiss,
-            InteractionAction::Undo,
-            InteractionAction::Redo,
-        ] {
-            ui.horizontal_wrapped(|ui| {
-                ui.label(action.label());
-                ui.weak(
-                    reserved_chord(action)
-                        .map(|chord| chord.label())
-                        .unwrap_or_default(),
-                );
-                ui.weak("(reserved)");
-            });
+    /// Whether `label` or `chord` contains the current case-insensitive query.
+    fn matches_search(&self, label: &str, chord: Option<KeyChord>) -> bool {
+        let query = self.search.trim().to_lowercase();
+        if query.is_empty() {
+            return true;
         }
+        label.to_lowercase().contains(&query)
+            || chord.is_some_and(|chord| chord.label().to_lowercase().contains(&query))
     }
 
     fn camera_feel_section(&mut self, ui: &mut egui::Ui, live: &mut InteractionProfile) {
@@ -573,6 +672,7 @@ fn text_field_has_focus(ui: &egui::Ui) -> bool {
     ui.memory(|memory| memory.focused()).is_some_and(|focused| {
         focused == egui::Id::unique(PROFILE_NAME_FIELD_ID)
             || focused == egui::Id::unique(IMPORT_FIELD_ID)
+            || focused == egui::Id::unique(SEARCH_FIELD_ID)
     })
 }
 

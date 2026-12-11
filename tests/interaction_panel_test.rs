@@ -221,6 +221,16 @@ impl PanelHarness {
             modifiers,
         }])
     }
+
+    fn release(&mut self, key: egui::Key, modifiers: egui::Modifiers) {
+        self.frame(vec![egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: false,
+            repeat: false,
+            modifiers,
+        }]);
+    }
 }
 
 fn render_panel(panel: &mut InteractionPanel, live: &mut InteractionProfile) -> egui::FullOutput {
@@ -346,7 +356,7 @@ fn rebinding_captures_modifier_chords_and_escape_cancels() {
 }
 
 #[test]
-fn rebinding_to_an_in_use_chord_offers_replace_and_swaps_atomically() {
+fn rebinding_to_an_in_use_chord_offers_swap_and_swaps_atomically() {
     let mut h = PanelHarness::new();
     h.click_nth_label("Rebind", 0);
     let out = h.press(egui::Key::P, egui::Modifiers::COMMAND);
@@ -367,21 +377,21 @@ fn rebinding_to_an_in_use_chord_offers_replace_and_swaps_atomically() {
         "the conflict names the owning action:\n{text}"
     );
     assert!(
-        text.contains("Replace") && text.contains("Cancel"),
-        "the conflict offers Replace and Cancel:\n{text}"
+        text.contains("Swap") && text.contains("Cancel"),
+        "the conflict offers Swap and Cancel:\n{text}"
     );
 
-    let out = h.click_label("Replace");
+    let out = h.click_label("Swap");
 
     assert_eq!(
         h.live.bindings.chord(InteractionAction::ToggleControls),
         Some(command(egui::Key::P)),
-        "Replace takes the requested chord"
+        "Swap takes the requested chord"
     );
     assert_eq!(
         h.live.bindings.chord(InteractionAction::TogglePresets),
         Some(command(egui::Key::B)),
-        "Replace swaps the previous chord to the owner, keeping both bound"
+        "Swap moves the previous chord to the owner, keeping both bound"
     );
     assert_eq!(h.panel.conflict, None, "the conflict is resolved");
     assert!(
@@ -468,7 +478,7 @@ fn reset_action_restores_the_documented_default() {
 #[test]
 fn camera_feel_edits_clamp_apply_and_reset() {
     let mut h = PanelHarness::new();
-    let out = h.idle();
+    let out = h.click_label("Camera feel");
     let text = painted(&out);
     for label in [
         "Orbit sensitivity",
@@ -544,6 +554,7 @@ fn applying_a_user_profile_replaces_bindings_and_feel_only() {
         .assign(InteractionAction::ToggleControls, plain(egui::Key::J))
         .expect("J is free");
     h.profiles = ProfileLibrary::new(vec![work.clone()]).expect("the profile is valid");
+    h.click_label("Profiles");
 
     let out = h.click_nth_label("Apply", 1);
 
@@ -574,6 +585,7 @@ fn applying_a_user_profile_replaces_bindings_and_feel_only() {
 #[test]
 fn saving_a_profile_validates_the_name_and_replaces_in_place() {
     let mut h = PanelHarness::new();
+    h.click_label("Profiles");
     h.panel.profile_name = "   ".to_owned();
     let out = h.click_label("Save current interaction");
     assert!(h.profiles.is_empty(), "an empty name never saves");
@@ -625,6 +637,7 @@ fn saving_a_profile_validates_the_name_and_replaces_in_place() {
 #[test]
 fn restoring_defaults_repairs_a_damaged_live_record() {
     let mut h = PanelHarness::new();
+    h.click_label("Profiles");
     h.live.bindings = serde_json::from_str(
         r#"{"quit":{"key":"Q","modifiers":{"command":true,"shift":false,"alt":false}}}"#,
     )
@@ -653,6 +666,7 @@ fn restoring_defaults_repairs_a_damaged_live_record() {
 #[test]
 fn import_export_round_trip_reports_new_profiles() {
     let mut h = PanelHarness::new();
+    h.click_label("Profiles");
     let alpha = InteractionProfile {
         name: "Alpha".to_owned(),
         ..InteractionProfile::default()
@@ -728,6 +742,285 @@ fn import_export_round_trip_reports_new_profiles() {
     assert!(
         !text.contains("no new profiles"),
         "an empty document is not painted as a replacement:\n{text}"
+    );
+}
+
+#[test]
+fn shortcuts_search_by_name_and_key_in_both_layouts() {
+    for route in [Route::Wide, Route::Compact] {
+        let mut h = RouteHarness::new(route);
+        let before = h.app.interaction.bindings.clone();
+
+        let out = h.idle();
+        let text = painted(&out);
+        assert!(
+            text.contains("Search shortcuts") || text.contains("Search by action or chord"),
+            "{route:?} opens on Shortcuts:\n{text}"
+        );
+        assert!(
+            !text.contains("Orbit sensitivity"),
+            "{route:?} shows only the selected section:\n{text}"
+        );
+
+        set_search(&mut h, "sCrEeNsHoT");
+        let out = h.idle();
+        let text = painted(&out);
+        assert!(
+            text.contains("Screenshot"),
+            "{route:?} finds Screenshot by a mixed-case name:\n{text}"
+        );
+        assert_eq!(
+            button_rects(&out, "Rebind").len(),
+            1,
+            "{route:?} leaves only the matching row's Rebind:\n{text}"
+        );
+
+        let screenshot_chord = h
+            .app
+            .interaction
+            .bindings
+            .chord(InteractionAction::Screenshot)
+            .expect("Screenshot is bound by default");
+        set_search(&mut h, &screenshot_chord.label());
+        let text = painted(&h.idle());
+        assert!(
+            text.contains("Screenshot"),
+            "{route:?} finds Screenshot by its displayed chord {}:\n{text}",
+            screenshot_chord.label()
+        );
+
+        set_search(&mut h, "mod+shift+z");
+        let out = h.idle();
+        let text = painted(&out);
+        assert!(
+            text.contains("Redo") && text.contains("Mod+Shift+Z"),
+            "{route:?} finds the fixed Redo chord:\n{text}"
+        );
+        assert!(
+            text.contains("(reserved)"),
+            "{route:?} keeps the fixed row visibly read-only:\n{text}"
+        );
+        assert_eq!(
+            button_rects(&out, "Rebind").len(),
+            0,
+            "{route:?} offers no Rebind on a fixed row"
+        );
+        assert_eq!(
+            button_rects(&out, "Reset action").len(),
+            0,
+            "{route:?} offers no Reset action on a fixed row"
+        );
+
+        set_search(&mut h, "no such shortcut");
+        let out = h.idle();
+        let text = painted(&out);
+        assert!(
+            text.contains("No shortcuts match"),
+            "{route:?} reports no matches:\n{text}"
+        );
+        h.click_label("Clear search");
+        let text = painted(&h.idle());
+        assert!(
+            !text.contains("No shortcuts match"),
+            "{route:?} clears the query after Clear search:\n{text}"
+        );
+        assert!(
+            text.contains("Search by action or chord"),
+            "{route:?} shows the empty search field again:\n{text}"
+        );
+
+        set_search(&mut h, "sCrEeNsHoT");
+        h.click_label("Camera feel");
+        let text = painted(&h.idle());
+        assert!(
+            text.contains("Orbit sensitivity"),
+            "{route:?} reaches camera feel in one click:\n{text}"
+        );
+        assert_eq!(
+            button_rects(&h.idle(), "Rebind").len(),
+            0,
+            "{route:?} renders one section at a time"
+        );
+        h.resize();
+        let text = painted(&h.idle());
+        assert!(
+            text.contains("Orbit sensitivity"),
+            "{route:?} keeps its destination across a resize:\n{text}"
+        );
+
+        h.click_label("Shortcuts");
+        let text = painted(&h.idle());
+        assert!(
+            text.contains("Screenshot"),
+            "{route:?} keeps the search query across navigation and resize:\n{text}"
+        );
+        assert_eq!(
+            button_rects(&h.idle(), "Rebind").len(),
+            1,
+            "{route:?} still shows only the searched row"
+        );
+        assert_eq!(
+            h.app.interaction.bindings, before,
+            "{route:?} navigation and search never change bindings"
+        );
+    }
+}
+
+#[test]
+fn shortcut_capture_cannot_leak_out_of_its_row_or_tab() {
+    let mut h = PanelHarness::new();
+    let screenshot = InteractionAction::Screenshot;
+    let owner = InteractionAction::TogglePresets;
+    let original = h.live.bindings.chord(screenshot).expect("bound");
+    let owner_chord = h.live.bindings.chord(owner).expect("bound");
+    let free_chord = plain(egui::Key::J);
+    assert_ne!(original, owner_chord);
+    assert_ne!(free_chord, owner_chord);
+
+    // Screenshot's shipped Mod+Shift+S is grandfathered to Screenshot and can
+    // never migrate, so first move it to a transferable chord. The swap below
+    // then exercises the real atomic exchange without weakening validation.
+    h.click_nth_label("Rebind", remappable_index(screenshot));
+    h.press(free_chord.key, egui_modifiers(free_chord.modifiers));
+    h.release(free_chord.key, egui_modifiers(free_chord.modifiers));
+    assert_eq!(
+        h.live.bindings.chord(screenshot),
+        Some(free_chord),
+        "the first real Rebind gives Screenshot a transferable chord"
+    );
+
+    h.click_nth_label("Rebind", remappable_index(screenshot));
+    let out = h.press(owner_chord.key, egui_modifiers(owner_chord.modifiers));
+    h.release(owner_chord.key, egui_modifiers(owner_chord.modifiers));
+    assert_eq!(
+        h.live.bindings.chord(screenshot),
+        Some(free_chord),
+        "an unresolved conflict changes nothing for the initiating action"
+    );
+    assert_eq!(
+        h.live.bindings.chord(owner),
+        Some(owner_chord),
+        "an unresolved conflict changes nothing for the owner"
+    );
+    let text = painted(&out);
+    assert!(
+        text.contains("Screenshot") && text.contains("Presets panel"),
+        "the conflict names both actions:\n{text}"
+    );
+    assert!(
+        text.contains("Swap") && text.contains("Cancel"),
+        "the conflict offers Swap and Cancel:\n{text}"
+    );
+    assert!(
+        !text.contains("Replace"),
+        "the atomic action is labelled Swap:\n{text}"
+    );
+
+    h.click_label("Cancel");
+    assert_eq!(h.live.bindings.chord(screenshot), Some(free_chord));
+    assert_eq!(h.live.bindings.chord(owner), Some(owner_chord));
+
+    h.click_nth_label("Rebind", remappable_index(screenshot));
+    assert_eq!(
+        h.panel.capturing,
+        Some(screenshot),
+        "the second Rebind starts capture"
+    );
+    h.press(owner_chord.key, egui_modifiers(owner_chord.modifiers));
+    h.release(owner_chord.key, egui_modifiers(owner_chord.modifiers));
+    assert!(
+        h.panel.conflict.is_some(),
+        "the second capture awaits a conflict decision"
+    );
+    h.click_label("Swap");
+    assert_eq!(
+        h.live.bindings.chord(screenshot),
+        Some(owner_chord),
+        "Swap takes the requested chord"
+    );
+    assert_eq!(
+        h.live.bindings.chord(owner),
+        Some(free_chord),
+        "Swap moves the previous chord to the owner atomically"
+    );
+    assert!(h.live.bindings.validate().is_ok());
+
+    h.click_nth_label("Rebind", remappable_index(screenshot));
+    h.press(egui::Key::Escape, egui::Modifiers::NONE);
+    h.release(egui::Key::Escape, egui::Modifiers::NONE);
+    assert_eq!(h.live.bindings.chord(screenshot), Some(owner_chord));
+    assert_eq!(h.live.bindings.chord(owner), Some(free_chord));
+
+    let search = search_field_center(&h.idle()).expect("the search field is painted");
+    h.click(search);
+    h.idle();
+    h.panel.begin_capture(screenshot);
+    h.frame(vec![
+        key_event(egui::Key::J, egui::Modifiers::NONE),
+        egui::Event::Text("j".to_owned()),
+    ]);
+    h.release(egui::Key::J, egui::Modifiers::NONE);
+    assert_eq!(
+        h.panel.capturing,
+        Some(screenshot),
+        "typing in the focused search field leaves capture armed"
+    );
+    assert_eq!(
+        h.live.bindings.chord(screenshot),
+        Some(owner_chord),
+        "typing in search never binds a chord"
+    );
+    assert_eq!(h.live.bindings.chord(owner), Some(free_chord));
+    h.panel.cancel_capture();
+    h.frame(vec![key_event(egui::Key::A, egui::Modifiers::COMMAND)]);
+    h.frame(vec![key_event(egui::Key::Backspace, egui::Modifiers::NONE)]);
+    h.release(egui::Key::A, egui::Modifiers::COMMAND);
+    h.release(egui::Key::Backspace, egui::Modifiers::NONE);
+
+    h.click_nth_label("Rebind", remappable_index(screenshot));
+    h.click_label("Camera feel");
+    assert_eq!(
+        h.panel.capturing, None,
+        "leaving Shortcuts cancels an unfinished capture"
+    );
+    h.press(egui::Key::J, egui::Modifiers::NONE);
+    h.release(egui::Key::J, egui::Modifiers::NONE);
+    assert_eq!(h.live.bindings.chord(screenshot), Some(owner_chord));
+    assert_eq!(h.live.bindings.chord(owner), Some(free_chord));
+
+    h.click_label("Shortcuts");
+    h.click_nth_label("Rebind", remappable_index(screenshot));
+    h.press(free_chord.key, egui_modifiers(free_chord.modifiers));
+    h.release(free_chord.key, egui_modifiers(free_chord.modifiers));
+    assert!(h.panel.conflict.is_some());
+    h.click_label("Profiles");
+    assert_eq!(
+        h.panel.conflict, None,
+        "leaving Shortcuts cancels an unfinished conflict"
+    );
+    h.press(egui::Key::J, egui::Modifiers::NONE);
+    h.release(egui::Key::J, egui::Modifiers::NONE);
+    assert_eq!(h.live.bindings.chord(screenshot), Some(owner_chord));
+    assert_eq!(h.live.bindings.chord(owner), Some(free_chord));
+
+    h.click_label("Shortcuts");
+    assert_eq!(h.panel.capturing, None);
+    assert_eq!(
+        h.panel.conflict, None,
+        "revisiting Shortcuts has no conflict"
+    );
+
+    h.click_label("Camera feel");
+    h.click_label("Reset camera feel");
+    assert_eq!(
+        h.live.bindings.chord(screenshot),
+        Some(owner_chord),
+        "resetting camera feel leaves the swapped chord intact"
+    );
+    assert_eq!(
+        h.live.bindings.chord(owner),
+        Some(free_chord),
+        "resetting camera feel leaves the other chord intact"
     );
 }
 
@@ -863,6 +1156,7 @@ fn collapsing_the_wide_panel_cancels_capture() {
 #[test]
 fn typing_in_the_focused_name_field_during_capture_never_binds() {
     let mut h = PanelHarness::new();
+    h.click_label("Profiles");
     let field = text_input_center(&h.idle()).expect("the profile-name field is painted");
     h.click(field);
     h.idle();
@@ -876,6 +1170,7 @@ fn typing_in_the_focused_name_field_during_capture_never_binds() {
         key_event(egui::Key::J, egui::Modifiers::NONE),
         egui::Event::Text("j".to_owned()),
     ]);
+    h.release(egui::Key::J, egui::Modifiers::NONE);
 
     assert_eq!(
         h.panel.profile_name, "j",
@@ -965,6 +1260,153 @@ fn view_menu_offers_the_interaction_panel_and_displays_its_shortcut() {
     );
 }
 
+fn remappable_index(action: InteractionAction) -> usize {
+    InteractionAction::REMAPPABLE
+        .iter()
+        .position(|candidate| *candidate == action)
+        .expect("the action is remappable")
+}
+
+fn egui_modifiers(modifiers: ChordModifiers) -> egui::Modifiers {
+    let mut result = egui::Modifiers::NONE;
+    if modifiers.command {
+        result = result.plus(egui::Modifiers::COMMAND);
+    }
+    if modifiers.shift {
+        result = result.plus(egui::Modifiers::SHIFT);
+    }
+    if modifiers.alt {
+        result = result.plus(egui::Modifiers::ALT);
+    }
+    result
+}
+
+fn search_field_center(output: &egui::FullOutput) -> Option<egui::Pos2> {
+    let update = output.platform_output.accesskit_update.as_ref()?;
+    update
+        .nodes
+        .iter()
+        .filter_map(|(_, node)| {
+            if node.role() != egui::Role::TextInput {
+                return None;
+            }
+            if node.label() != Some("Search shortcuts")
+                && node.placeholder() != Some("Search by action or chord")
+            {
+                return None;
+            }
+            let bounds = node.bounds()?;
+            Some(egui::pos2(
+                ((bounds.x0 + bounds.x1) / 2.0) as f32,
+                ((bounds.y0 + bounds.y1) / 2.0) as f32,
+            ))
+        })
+        .next_back()
+}
+
+#[derive(Debug, Clone, Copy)]
+enum Route {
+    Wide,
+    Compact,
+}
+
+struct RouteHarness {
+    ctx: egui::Context,
+    app: VfApp,
+    route: Route,
+    size: egui::Vec2,
+    time: f64,
+}
+
+impl RouteHarness {
+    fn new(route: Route) -> Self {
+        let size = match route {
+            Route::Wide => egui::vec2(1400.0, 900.0),
+            Route::Compact => egui::vec2(600.0, 1300.0),
+        };
+        let mut h = Self {
+            ctx: context(),
+            app: VfApp::new(),
+            route,
+            size,
+            time: 0.0,
+        };
+        if matches!(route, Route::Wide) {
+            h.app.layout.interaction_expanded = true;
+        }
+        h.app.layout.help_visible = false;
+        for _ in 0..3 {
+            h.idle();
+        }
+        if matches!(route, Route::Compact) {
+            let interaction =
+                button_center(&h.idle(), "Interaction").expect("the Interaction tab is drawn");
+            h.click(interaction);
+            h.idle();
+            assert_eq!(
+                h.app.sheet,
+                SheetState::Interaction,
+                "the compact Interaction tab opens its sheet"
+            );
+        }
+        h
+    }
+
+    fn frame(&mut self, events: Vec<egui::Event>) -> egui::FullOutput {
+        let mut native = eframe::Frame::_new_kittest();
+        let mut output = self.ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, self.size)),
+                time: Some(self.time),
+                predicted_dt: 1.0 / 60.0,
+                events,
+                ..Default::default()
+            },
+            |ui| eframe::App::ui(&mut self.app, ui, &mut native),
+        );
+        self.time += 1.0 / 60.0;
+        output.textures_delta.clear();
+        output
+    }
+
+    fn idle(&mut self) -> egui::FullOutput {
+        self.frame(Vec::new())
+    }
+
+    fn click(&mut self, pos: egui::Pos2) {
+        self.frame(pointer(pos, true));
+        self.frame(pointer(pos, false));
+    }
+
+    fn click_label(&mut self, label: &str) -> egui::FullOutput {
+        let out = self.idle();
+        let pos = nth_button_center(&out, label, 0)
+            .unwrap_or_else(|| panic!("the {label} button is painted"));
+        self.click(pos);
+        self.idle()
+    }
+
+    fn resize(&mut self) {
+        self.size = match self.route {
+            Route::Wide => egui::vec2(1200.0, 700.0),
+            Route::Compact => egui::vec2(700.0, 1100.0),
+        };
+        self.idle();
+    }
+}
+
+fn set_search(h: &mut RouteHarness, text: &str) {
+    if !h.ctx.text_edit_focused() {
+        let pos = search_field_center(&h.idle()).expect("the search field is painted");
+        h.click(pos);
+        h.idle();
+    }
+    h.frame(vec![key_event(egui::Key::A, egui::Modifiers::COMMAND)]);
+    h.frame(vec![key_event(egui::Key::Backspace, egui::Modifiers::NONE)]);
+    h.frame(vec![egui::Event::Text(text.to_owned())]);
+    h.idle();
+}
+
 fn run_app_frame(
     ctx: &egui::Context,
     app: &mut VfApp,
@@ -1009,6 +1451,7 @@ fn button_center(output: &egui::FullOutput, label: &str) -> Option<egui::Pos2> {
             return None;
         }
         let bounds = node.bounds()?;
+        eprintln!("search node bounds {bounds:?}");
         Some(egui::pos2(
             ((bounds.x0 + bounds.x1) / 2.0) as f32,
             ((bounds.y0 + bounds.y1) / 2.0) as f32,
@@ -1024,6 +1467,7 @@ fn text_input_center(output: &egui::FullOutput) -> Option<egui::Pos2> {
             return None;
         }
         let bounds = node.bounds()?;
+        eprintln!("search node bounds {bounds:?}");
         Some(egui::pos2(
             ((bounds.x0 + bounds.x1) / 2.0) as f32,
             ((bounds.y0 + bounds.y1) / 2.0) as f32,
