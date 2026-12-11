@@ -591,6 +591,42 @@ fn click(
     );
 }
 
+fn disclosure_bounds(output: &egui::FullOutput, title: &str) -> Option<egui::Rect> {
+    output
+        .platform_output
+        .accesskit_update
+        .as_ref()?
+        .nodes
+        .iter()
+        .find_map(|(_, node)| {
+            (node.role() == egui::Role::DisclosureTriangle && node.label() == Some(title)).then(
+                || {
+                    node.bounds().map(|r| {
+                        egui::Rect::from_min_max(
+                            egui::pos2(r.x0 as f32, r.y0 as f32),
+                            egui::pos2(r.x1 as f32, r.y1 as f32),
+                        )
+                    })
+                },
+            )?
+        })
+}
+
+fn open_disclosure(
+    ctx: &egui::Context,
+    width: f32,
+    state: &mut State,
+    panel: &mut CasPanelState,
+    title: &str,
+) {
+    let output = render_panel(ctx, width, state, panel, Vec::new());
+    let pos = disclosure_bounds(&output, title)
+        .unwrap_or_else(|| panic!("the {title:?} disclosure header is visible"))
+        .center();
+    click(ctx, width, state, panel, pos);
+    let _ = render_panel(ctx, width, state, panel, Vec::new());
+}
+
 #[test]
 fn cas_panel_offers_dependency_controls_and_shows_bindings_assumptions_and_captures() {
     let ctx = support::context();
@@ -603,14 +639,24 @@ fn cas_panel_offers_dependency_controls_and_shows_bindings_assumptions_and_captu
     state.set_formula("(0, 0)".into());
     let mut panel = scalar_panel("x*y");
 
-    let mut output = render_panel(&ctx, 460.0, &mut state, &mut panel, Vec::new());
     for _ in 0..3 {
-        output = render_panel(&ctx, 460.0, &mut state, &mut panel, Vec::new());
+        let _ = render_panel(&ctx, 460.0, &mut state, &mut panel, Vec::new());
     }
+    let mut output = render_panel(&ctx, 460.0, &mut state, &mut panel, Vec::new());
+    assert!(
+        !has_text(&output, "Expression:"),
+        "Result details is closed by default"
+    );
+    open_disclosure(&ctx, 460.0, &mut state, &mut panel, "Result details");
+    output = render_panel(&ctx, 460.0, &mut state, &mut panel, Vec::new());
     assert!(has_text(&output, "Expression:"));
     assert!(has_text(&output, "Bindings:"));
     assert!(has_text(&output, "d = 1"));
+    open_disclosure(&ctx, 460.0, &mut state, &mut panel, "Method & assumptions");
+    output = render_panel(&ctx, 460.0, &mut state, &mut panel, Vec::new());
     assert!(has_text(&output, OVERLAY_ASSUMPTIONS));
+    open_disclosure(&ctx, 460.0, &mut state, &mut panel, "More scene actions");
+    output = render_panel(&ctx, 460.0, &mut state, &mut panel, Vec::new());
     let linked = button_bounds(&output, "Add linked overlay")
         .expect("the linked overlay control is offered");
     let frozen =
@@ -621,13 +667,14 @@ fn cas_panel_offers_dependency_controls_and_shows_bindings_assumptions_and_captu
     assert!(state.gradient.is_some(), "the linked overlay is rendered");
     let linked_index = 0;
 
-    let output = render_panel(&ctx, 460.0, &mut state, &mut panel, Vec::new());
+    output = render_panel(&ctx, 460.0, &mut state, &mut panel, Vec::new());
     let frozen = button_bounds(&output, "Add frozen copy")
         .map(|rect| rect.center())
         .unwrap_or(frozen.center());
     click(&ctx, 460.0, &mut state, &mut panel, frozen);
     assert_eq!(state.overlays().len(), 2);
 
+    open_disclosure(&ctx, 460.0, &mut state, &mut panel, "Scene overlays");
     let output = render_panel(&ctx, 460.0, &mut state, &mut panel, Vec::new());
     assert!(has_text(&output, "Linked"), "linked is visibly labelled");
     assert!(has_text(&output, "Frozen"), "frozen is visibly labelled");
@@ -668,10 +715,8 @@ fn removing_the_drawn_linked_overlay_through_the_panel_clears_the_gradient() {
     state.set_formula("(0, 0)".into());
     let mut panel = scalar_panel("x*y");
 
-    let mut output = render_panel(&ctx, 460.0, &mut state, &mut panel, Vec::new());
-    for _ in 0..3 {
-        output = render_panel(&ctx, 460.0, &mut state, &mut panel, Vec::new());
-    }
+    open_disclosure(&ctx, 460.0, &mut state, &mut panel, "More scene actions");
+    let output = render_panel(&ctx, 460.0, &mut state, &mut panel, Vec::new());
     let add = button_bounds(&output, "Add linked overlay")
         .expect("the linked overlay control is offered");
     click(&ctx, 460.0, &mut state, &mut panel, add.center());
@@ -679,6 +724,7 @@ fn removing_the_drawn_linked_overlay_through_the_panel_clears_the_gradient() {
     assert!(state.gradient.is_some(), "the linked overlay is drawn");
     let id = state.overlays().as_slice()[0].id;
 
+    open_disclosure(&ctx, 460.0, &mut state, &mut panel, "Scene overlays");
     let output = render_panel(&ctx, 460.0, &mut state, &mut panel, Vec::new());
     assert!(
         has_text(&output, "Drawn now"),
@@ -724,6 +770,7 @@ fn removing_a_frozen_copy_keeps_the_linked_gradient_and_removal_reaches_the_cap_
     state.set_formula("(0, 0)".into());
     let mut panel = scalar_panel("x*y");
 
+    open_disclosure(&ctx, 460.0, &mut state, &mut panel, "More scene actions");
     let mut output = render_panel(&ctx, 460.0, &mut state, &mut panel, Vec::new());
     let add_linked = button_bounds(&output, "Add linked overlay")
         .expect("the linked overlay control is offered");
@@ -735,6 +782,7 @@ fn removing_a_frozen_copy_keeps_the_linked_gradient_and_removal_reaches_the_cap_
     assert_eq!(state.overlays().len(), 2);
     assert!(state.gradient.is_some());
 
+    open_disclosure(&ctx, 460.0, &mut state, &mut panel, "Scene overlays");
     let frozen_id = state.overlays().as_slice()[1].id;
     let output = render_panel(&ctx, 460.0, &mut state, &mut panel, Vec::new());
     let remove_frozen = button_bounds(&output, &format!("Remove {frozen_id}"))
@@ -785,6 +833,7 @@ fn a_missing_parameter_overlay_is_shown_as_unavailable_in_the_panel() {
         .expect("the record exists even with a missing parameter");
     assert!(state.resolve_overlay(id).is_err());
 
+    open_disclosure(&ctx, 460.0, &mut state, &mut panel, "Scene overlays");
     let output = render_panel(&ctx, 460.0, &mut state, &mut panel, Vec::new());
     assert!(
         has_text(&output, "Unavailable:"),
@@ -858,6 +907,36 @@ fn click_app_button(ctx: &egui::Context, app: &mut VfApp, label: &str) {
     );
 }
 
+fn open_app_disclosure(ctx: &egui::Context, app: &mut VfApp, title: &str) {
+    let output = app_output(ctx, app, Vec::new());
+    let pos = disclosure_bounds(&output, title)
+        .unwrap_or_else(|| panic!("the shipped panel offers the {title:?} disclosure"))
+        .center();
+    app_output(
+        ctx,
+        app,
+        vec![
+            egui::Event::PointerMoved(pos),
+            egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ],
+    );
+    app_output(
+        ctx,
+        app,
+        vec![egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        }],
+    );
+}
+
 #[test]
 fn the_overlay_layer_labels_do_not_claim_an_unshipped_physics_model() {
     assert_eq!(OverlayLayer::PotentialField.label(), "E = -∇V");
@@ -900,6 +979,7 @@ fn adding_and_removing_a_cas_overlay_is_one_document_edit() {
     }
     let base = app.history_len();
 
+    open_app_disclosure(&ctx, &mut app, "More scene actions");
     click_app_button(&ctx, &mut app, "Add linked overlay");
     assert_eq!(app.state.overlays().len(), 1);
     assert_eq!(
@@ -912,6 +992,7 @@ fn adding_and_removing_a_cas_overlay_is_one_document_edit() {
 
     // Remove the same overlay through the panel; the row and its drawing must
     // both be reversible by ordinary Undo, not just the gradient setting.
+    open_app_disclosure(&ctx, &mut app, "Scene overlays");
     click_app_button(&ctx, &mut app, &format!("Remove {id}"));
     assert!(
         app.state.overlays().is_empty(),
@@ -1067,6 +1148,7 @@ fn removing_a_contour_overlay_removes_its_drawing() {
     let id = state.overlays().as_slice()[0].id;
     assert!(!state.scalar_overlay_lines().is_empty());
 
+    open_disclosure(&ctx, 460.0, &mut state, &mut panel, "Scene overlays");
     let output = render_panel(&ctx, 460.0, &mut state, &mut panel, Vec::new());
     let remove = button_bounds(&output, &format!("Remove {id}"))
         .expect("the contour overlay has a Remove control");

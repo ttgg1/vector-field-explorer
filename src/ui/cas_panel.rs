@@ -704,7 +704,6 @@ fn show_overlays(ui: &mut egui::Ui, state: &mut State) {
     if state.overlays().is_empty() {
         return;
     }
-    ui.separator();
     ui.label(format!(
         "CAS overlays ({}/{MAX_OVERLAYS})",
         state.overlays().len()
@@ -815,20 +814,8 @@ fn show_enabled(
     let sources_mode = state.field_mode == FieldMode::Sources;
     let dimension = cas_dimension(state);
     panel.refresh(dimension);
-    let reset = ui
-        .button("Reset")
-        .on_hover_text("Clear CAS scratch state without changing the plotted field")
-        .clicked();
-    ui.label("Input (scalar or vector)");
-    let input_width = ui.available_width();
-    let changed = ui
-        .add(egui::TextEdit::singleline(&mut panel.input).desired_width(input_width))
-        .on_hover_text(
-            "Enter a scalar or vector formula, or an action such as \
-             `domain 2, 2, 2`, `density 20`, `colors turbo magnitude linear`, \
-             `camera fit` or `pause`",
-        )
-        .changed();
+
+    // Operation first, so the result is read before the scratch controls.
     ui.label("Operation");
     egui::ComboBox::from_id_salt("cas_operation")
         .selected_text(panel.operation.label())
@@ -863,27 +850,54 @@ fn show_enabled(
             }
         });
     }
+
+    // The differentiation prefix decorates the same plain editable input; it
+    // never rewrites or typesets the text the user is editing.
+    ui.label("Input (scalar or vector)");
+    let mut changed = false;
+    ui.horizontal_wrapped(|ui| {
+        if panel.operation == Operation::Differentiate {
+            ui.strong(format!("d/d{}", panel.variable.label()))
+                .on_hover_text("Notation for the selected variable; the input text is unchanged");
+        }
+        changed = ui
+            .add(egui::TextEdit::singleline(&mut panel.input).desired_width(ui.available_width()))
+            .on_hover_text(
+                "Enter a scalar or vector formula, or an action such as \
+                 `domain 2, 2, 2`, `density 20`, `colors turbo magnitude linear`, \
+                 `camera fit` or `pause`",
+            )
+            .changed();
+    });
     if changed {
         panel.last_request = None;
     }
     panel.refresh(dimension);
-    ui.small(NATIVE_SYMBOLIC_NOTE);
-    ui.small(ANALYTIC_DIPOLE_ROUTE_NOTE);
+
     let mut apply_action = None;
     let mut scene_target = None;
     let mut add_frozen = false;
+    let mut reset = false;
+
+    // Parse errors, action messages and CAS errors stay visible regardless of
+    // which disclosure is open.
     if let Some(error) = &panel.action_error {
         ui.colored_label(ui.visuals().error_fg_color, format!("Error: {error}"));
     }
     if let Some(action) = panel.action.clone() {
-        ui.label(format!("Preview — {}", cas_actions::preview(&action)));
-        if ui
-            .button("Apply action")
-            .on_hover_text("Apply this one validated action as a single undoable edit")
-            .clicked()
-        {
-            apply_action = Some(action);
-        }
+        egui::CollapsingHeader::new("Prompt actions")
+            .id_salt("cas_prompt_actions")
+            .default_open(false)
+            .show(ui, |ui| {
+                ui.label(format!("Preview — {}", cas_actions::preview(&action)));
+                if ui
+                    .button("Apply action")
+                    .on_hover_text("Apply this one validated action as a single undoable edit")
+                    .clicked()
+                {
+                    apply_action = Some(action.clone());
+                }
+            });
     }
     if let Some(rejection) = &panel.action_rejection {
         ui.colored_label(
@@ -894,7 +908,10 @@ fn show_enabled(
     if let Some(message) = &panel.action_message {
         ui.label(format!("Applied: {message}"));
     }
-    ui.label(format!("Dimension: {}D (current app mode)", dimension));
+    if let Some(err) = &panel.error {
+        ui.colored_label(ui.visuals().error_fg_color, format!("Error: {err}"));
+    }
+
     let vector_mode = state.is_vector_mode();
     if let Some(p) = panel.preview.clone() {
         ui.label(format!(
@@ -906,19 +923,6 @@ fn show_enabled(
             }
         ))
         .on_hover_text("Result kind is determined by the operation, not component count");
-        ui.small(panel.preview_provenance());
-        ui.small(panel.preview_valid_region(state));
-        ui.small(format!("Expression: {}", p.formula));
-        ui.small(format!("Bindings: {}", bindings_summary(&state.parameters)));
-        ui.small(OVERLAY_ASSUMPTIONS);
-        if let Some(error) = &panel.scene_error {
-            ui.colored_label(ui.visuals().error_fg_color, format!("Scene: {error}"));
-        }
-        if let Some(message) = &panel.scene_message {
-            ui.label(format!("Scene: {message}"));
-        }
-        ui.checkbox(&mut panel.typeset_output, "Typeset result")
-            .on_hover_text("Show this result as typeset math when the expression is supported");
         if panel.typeset_output {
             let tex = crate::cas_tex::linear_to_tex(&p.formula);
             crate::ui::math_view::paint_tex_or_linear(ui, tex.as_deref(), &p.formula);
@@ -956,67 +960,106 @@ fn show_enabled(
                 }
             }
         });
-        if p.kind == ResultKind::Scalar {
-            show_scalar_preview(ui, state, panel, &p.formula);
-            ui.horizontal_wrapped(|ui| {
-                let scene_ready = !sources_mode && vector_mode;
-                let contours = ui
-                    .add_enabled(
-                        scene_ready,
-                        egui::Button::new(SceneTarget::Contours.label()),
-                    )
+
+        // Everything explanatory is available, but the result stays scannable.
+        egui::CollapsingHeader::new("Result details")
+            .id_salt("cas_result_details")
+            .default_open(false)
+            .show(ui, |ui| {
+                ui.label(format!("Dimension: {}D (current app mode)", dimension));
+                ui.small(panel.preview_provenance());
+                ui.small(panel.preview_valid_region(state));
+                ui.small(format!("Expression: {}", p.formula));
+                ui.small(format!("Bindings: {}", bindings_summary(&state.parameters)));
+                ui.small(OVERLAY_ASSUMPTIONS);
+                ui.checkbox(&mut panel.typeset_output, "Typeset result")
                     .on_hover_text(
-                        "Plot this analytic result as contours on the active slice; the CAS \
-                         input and manual scalar view stay unchanged",
+                        "Show this result as typeset math when the expression is supported",
                     );
-                let contours = if scene_ready {
-                    contours
-                } else {
-                    contours.on_disabled_hover_text(
-                        "switch to the Formula vector view to plot on the scene",
-                    )
-                };
-                if contours.clicked() {
-                    scene_target = Some(SceneTarget::Contours);
-                }
-                let overlay = ui
-                    .add_enabled(
-                        scene_ready,
-                        egui::Button::new(SceneTarget::PotentialField.label()),
-                    )
-                    .on_hover_text(
-                        "Overlay E = -∇V from this potential without replacing the scalar \
-                         source; arrows point downhill",
-                    );
-                let overlay = if scene_ready {
-                    overlay
-                } else {
-                    overlay.on_disabled_hover_text(
-                        "switch to the Formula vector view to overlay on the scene",
-                    )
-                };
-                if overlay.clicked() {
-                    scene_target = Some(SceneTarget::PotentialField);
-                }
-                let frozen = ui
-                    .add_enabled(scene_ready, egui::Button::new("Add frozen copy"))
-                    .on_hover_text(
-                        "Copy this analytic result with the current parameters, slice and time; \
-                         later parameter changes leave the frozen copy unchanged",
-                    );
-                let frozen = if scene_ready {
-                    frozen
-                } else {
-                    frozen.on_disabled_hover_text(
-                        "switch to the Formula vector view to copy the result",
-                    )
-                };
-                if frozen.clicked() {
-                    add_frozen = true;
-                }
             });
+
+        if p.kind == ResultKind::Scalar {
+            let scene_ready = !sources_mode && vector_mode;
+            let contours = ui
+                .add_enabled(
+                    scene_ready,
+                    egui::Button::new(egui::RichText::new(SceneTarget::Contours.label()).strong()),
+                )
+                .on_hover_text(
+                    "Plot this analytic result as contours on the active slice; the CAS \
+                     input and manual scalar view stay unchanged",
+                );
+            let contours = if scene_ready {
+                contours
+            } else {
+                contours.on_disabled_hover_text(
+                    "switch to the Formula vector view to plot on the scene",
+                )
+            };
+            if contours.clicked() {
+                scene_target = Some(SceneTarget::Contours);
+            }
+            egui::CollapsingHeader::new("More scene actions")
+                .id_salt("cas_more_scene_actions")
+                .default_open(false)
+                .show(ui, |ui| {
+                    let overlay = ui
+                        .add_enabled(
+                            scene_ready,
+                            egui::Button::new(SceneTarget::PotentialField.label()),
+                        )
+                        .on_hover_text(
+                            "Overlay E = -∇V from this potential without replacing the scalar \
+                             source; arrows point downhill",
+                        );
+                    let overlay = if scene_ready {
+                        overlay
+                    } else {
+                        overlay.on_disabled_hover_text(
+                            "switch to the Formula vector view to overlay on the scene",
+                        )
+                    };
+                    if overlay.clicked() {
+                        scene_target = Some(SceneTarget::PotentialField);
+                    }
+                    let frozen = ui
+                        .add_enabled(scene_ready, egui::Button::new("Add frozen copy"))
+                        .on_hover_text(
+                            "Copy this analytic result with the current parameters, slice and \
+                             time; later parameter changes leave the frozen copy unchanged",
+                        );
+                    let frozen = if scene_ready {
+                        frozen
+                    } else {
+                        frozen.on_disabled_hover_text(
+                            "switch to the Formula vector view to copy the result",
+                        )
+                    };
+                    if frozen.clicked() {
+                        add_frozen = true;
+                    }
+                });
+        }
+
+        // Scene feedback from an action stays beside the controls that caused it.
+        if let Some(error) = &panel.scene_error {
+            ui.colored_label(ui.visuals().error_fg_color, format!("Scene: {error}"));
+        }
+        if let Some(message) = &panel.scene_message {
+            ui.label(format!("Scene: {message}"));
+        }
+
+        if p.kind == ResultKind::Scalar {
+            // Building the heatmap is deferred until the user asks for it.
+            egui::CollapsingHeader::new("Scalar preview (optional)")
+                .id_salt("cas_scalar_preview")
+                .default_open(false)
+                .show(ui, |ui| {
+                    show_scalar_preview(ui, state, panel, &p.formula);
+                });
         }
     }
+
     if let Some(target) = scene_target {
         match panel.apply_scene(state, dimension, target) {
             Ok(_) => panel.scene_error = None,
@@ -1029,7 +1072,27 @@ fn show_enabled(
             Err(error) => panel.scene_error = Some(error),
         }
     }
-    show_overlays(ui, state);
+
+    egui::CollapsingHeader::new("Scene overlays")
+        .id_salt("cas_scene_overlays")
+        .default_open(false)
+        .show(ui, |ui| {
+            if state.overlays().is_empty() {
+                ui.small("No CAS overlays yet.");
+            } else {
+                show_overlays(ui, state);
+            }
+        });
+
+    egui::CollapsingHeader::new("Method & assumptions")
+        .id_salt("cas_method_assumptions")
+        .default_open(false)
+        .show(ui, |ui| {
+            ui.small(NATIVE_SYMBOLIC_NOTE);
+            ui.small(ANALYTIC_DIPOLE_ROUTE_NOTE);
+            ui.small(OVERLAY_ASSUMPTIONS);
+        });
+
     // Vector results and structured errors keep the text-only output; drop any
     // texture left by a previous scalar preview.
     if !panel
@@ -1051,11 +1114,19 @@ fn show_enabled(
     {
         ui.label("CAS apply is vector-only; return to Vector field mode to apply this result.");
     }
-    if let Some(err) = &panel.error {
-        ui.colored_label(ui.visuals().error_fg_color, format!("Error: {err}"));
-    }
+
+    egui::CollapsingHeader::new("Scratch & reset")
+        .id_salt("cas_scratch_reset")
+        .default_open(false)
+        .show(ui, |ui| {
+            reset = ui
+                .button("Reset")
+                .on_hover_text("Clear CAS scratch state without changing the plotted field")
+                .clicked();
+        });
     if reset {
         panel.reset();
     }
+
     apply_action
 }

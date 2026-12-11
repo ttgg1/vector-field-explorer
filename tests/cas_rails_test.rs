@@ -17,12 +17,15 @@ impl Harness {
         Self { ctx, app, width }
     }
     fn frame(&mut self, events: Vec<egui::Event>) -> egui::FullOutput {
+        self.frame_height(1000.0, events)
+    }
+    fn frame_height(&mut self, height: f32, events: Vec<egui::Event>) -> egui::FullOutput {
         let mut frame = eframe::Frame::_new_kittest();
         let mut out = self.ctx.run_ui(
             egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
                     egui::Pos2::ZERO,
-                    egui::vec2(self.width, 1000.0),
+                    egui::vec2(self.width, height),
                 )),
                 events,
                 ..Default::default()
@@ -33,22 +36,40 @@ impl Harness {
         out
     }
     fn idle(&mut self) -> egui::FullOutput {
+        self.idle_height(1000.0)
+    }
+    fn idle_height(&mut self, height: f32) -> egui::FullOutput {
         for _ in 0..3 {
-            self.frame(vec![]);
+            self.frame_height(height, vec![]);
         }
-        self.frame(vec![])
+        self.frame_height(height, vec![])
     }
     fn click(&mut self, pos: egui::Pos2) -> egui::FullOutput {
-        self.frame(pointer(pos, true));
-        self.frame(pointer(pos, false))
+        self.click_height(1000.0, pos)
+    }
+    fn click_height(&mut self, height: f32, pos: egui::Pos2) -> egui::FullOutput {
+        self.frame_height(height, pointer(pos, true));
+        self.frame_height(height, pointer(pos, false))
     }
     fn pick(&mut self, label: &str) -> egui::FullOutput {
-        let out = self.idle();
-        self.click(
+        self.pick_height(1000.0, label)
+    }
+    fn pick_height(&mut self, height: f32, label: &str) -> egui::FullOutput {
+        let out = self.idle_height(height);
+        self.click_height(
+            height,
             bounds(&out, label)
                 .unwrap_or_else(|| panic!("missing widget {label}"))
                 .center(),
         )
+    }
+    fn pick_disclosure(&mut self, label: &str) -> egui::FullOutput {
+        let height = 6000.0;
+        let out = self.idle_height(height);
+        let pos = disclosure_bounds(&out, label)
+            .unwrap_or_else(|| panic!("missing disclosure {label}"))
+            .center();
+        self.click_height(height, pos)
     }
     fn rail(&mut self, label: &str) -> egui::Rect {
         let out = self.idle();
@@ -66,6 +87,24 @@ fn pointer(pos: egui::Pos2, pressed: bool) -> Vec<egui::Event> {
         },
     ]
 }
+fn disclosure_bounds(out: &egui::FullOutput, label: &str) -> Option<egui::Rect> {
+    out.platform_output
+        .accesskit_update
+        .as_ref()?
+        .nodes
+        .iter()
+        .find_map(|(_, n)| {
+            (n.role() == egui::Role::DisclosureTriangle && n.label() == Some(label)).then(|| {
+                n.bounds().map(|r| {
+                    egui::Rect::from_min_max(
+                        egui::pos2(r.x0 as f32, r.y0 as f32),
+                        egui::pos2(r.x1 as f32, r.y1 as f32),
+                    )
+                })
+            })?
+        })
+}
+
 fn bounds(out: &egui::FullOutput, label: &str) -> Option<egui::Rect> {
     out.platform_output
         .accesskit_update
@@ -179,7 +218,8 @@ fn cas_preview_survives_panel_and_layout_changes() {
     h.app.controls.density = 37;
     h.app.layout.controls_expanded = false;
     menu(&mut h, "View", "Toggle CAS");
-    h.pick("Reset");
+    h.pick_disclosure("Scratch & reset");
+    h.pick_height(6000.0, "Reset");
     assert_eq!(h.app.cas.input, "x");
     assert_ne!(h.app.cas.copy_text(), Some(preview.as_str()));
     assert_eq!(h.app.controls.density, 37);
