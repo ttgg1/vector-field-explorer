@@ -1451,7 +1451,6 @@ fn button_center(output: &egui::FullOutput, label: &str) -> Option<egui::Pos2> {
             return None;
         }
         let bounds = node.bounds()?;
-        eprintln!("search node bounds {bounds:?}");
         Some(egui::pos2(
             ((bounds.x0 + bounds.x1) / 2.0) as f32,
             ((bounds.y0 + bounds.y1) / 2.0) as f32,
@@ -1467,7 +1466,6 @@ fn text_input_center(output: &egui::FullOutput) -> Option<egui::Pos2> {
             return None;
         }
         let bounds = node.bounds()?;
-        eprintln!("search node bounds {bounds:?}");
         Some(egui::pos2(
             ((bounds.x0 + bounds.x1) / 2.0) as f32,
             ((bounds.y0 + bounds.y1) / 2.0) as f32,
