@@ -641,6 +641,67 @@ fn render_overlay_texts(bindings: &Bindings, mode_3d: bool) -> Vec<String> {
     })
 }
 
+fn painted_text_positions(output: &egui::FullOutput) -> Vec<(String, egui::Pos2)> {
+    fn collect(shape: &egui::Shape, out: &mut Vec<(String, egui::Pos2)>) {
+        match shape {
+            egui::Shape::Text(text) => {
+                out.push((text.galley.text().to_owned(), text.pos));
+            }
+            egui::Shape::Vec(shapes) => {
+                for shape in shapes {
+                    collect(shape, out);
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    for clipped in &output.shapes {
+        collect(&clipped.shape, &mut out);
+    }
+    out
+}
+
+#[test]
+fn the_overlay_stays_anchored_instead_of_expanding_across_the_sidebar() {
+    let ctx = egui::Context::default();
+    ctx.enable_accesskit();
+    ctx.all_styles_mut(|style| style.animation_time = 0.0);
+    let anchor = egui::pos2(314.0, 953.0);
+    let bindings = Bindings::default_bindings();
+    let raw = || egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(1280.0, 1000.0),
+        )),
+        ..Default::default()
+    };
+    let mut output = ctx.run_ui(raw(), |ui| {
+        show_with_bindings(ui.ctx(), anchor, true, &bindings);
+    });
+    output.textures_delta.clear();
+    for _ in 0..3 {
+        let mut next = ctx.run_ui(raw(), |ui| {
+            show_with_bindings(ui.ctx(), anchor, true, &bindings);
+        });
+        next.textures_delta.clear();
+        output = next;
+    }
+    let positions = painted_text_positions(&output);
+    assert!(
+        positions.iter().any(|(text, _)| text == "Mouse & keyboard"),
+        "the overlay is painted: {positions:?}"
+    );
+    for (text, pos) in positions {
+        assert!(
+            pos.x >= anchor.x,
+            "the overlay must stay anchored at x={} instead of shifting across the sidebar; {text:?} was painted at x={}",
+            anchor.x,
+            pos.x,
+        );
+    }
+}
+
 fn assert_listed(surface: &str, texts: &[String], expected: &str) {
     assert!(
         texts.iter().any(|text| text == expected),

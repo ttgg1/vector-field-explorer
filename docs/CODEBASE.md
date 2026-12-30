@@ -7324,10 +7324,13 @@ window.
 - Headings and rows use pinned sizes/colours; the window heading is the theme's
   strong colour, the overlay heading is fixed light grey.
 - The formula hint is not an input row.
+- The overlay header uses its natural content width so the padded overlay
+  stays anchored inside the viewport instead of expanding across the sidebar.
 
-**Pinned by.** `tests/help_overlay_test.rs` (19 tests):
+**Pinned by.** `tests/help_overlay_test.rs` (20 tests):
 `the_overlay_and_window_share_one_table`,
 `the_overlay_shows_only_the_active_view_and_global`,
+`the_overlay_stays_anchored_instead_of_expanding_across_the_sidebar`,
 `every_binding_is_listed_exactly_once_in_its_group`,
 `undo_and_redo_rows_use_the_menu_shortcut_labels`,
 `undo_and_redo_are_listed_in_both_help_surfaces`,
@@ -8408,7 +8411,7 @@ lines: 715 are executed on this platform (714 in the suite plus the isolated
 | Streamlines | `streamlines_test.rs` | 19 |
 | Screenshot | `screenshot_test.rs` | 19 |
 | Particle playback/clock | `particle_playback_test.rs` | 17 |
-| Help overlay | `help_overlay_test.rs` | 14 |
+| Help overlay | `help_overlay_test.rs` | 20 |
 | Layout | `layout_test.rs` | 14 |
 | Top bar | `top_bar_test.rs` | 14 |
 | Saved views | `ui_preset_test.rs` | 13 |
