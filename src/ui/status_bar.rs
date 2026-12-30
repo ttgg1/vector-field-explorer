@@ -29,8 +29,11 @@ const RECEIPT_UNDO_LABEL: &str = "Undo";
 pub struct ResetReceipt {
     /// Concise summary of what the reset changed and preserved.
     pub summary: String,
-    /// The history label `Undo` reverts, or `None` for the runtime-only reset.
+    /// The history label shown as the Undo hover hint, when undoable.
     pub undo_label: Option<String>,
+    /// Stable history-entry id `Undo` targets. `None` when the reset changed
+    /// no document entry (runtime/CAS-only or non-undoable simulation).
+    pub undo_token: Option<u64>,
 }
 
 /// Parse-error colour, matching the old status bar's red.
@@ -222,13 +225,15 @@ pub fn format_status(status: &StatusBarState, mask: StatsMask) -> String {
 /// so truncation never pushes the interactive button outside the panel clip.
 fn receipt_message(ui: &mut egui::Ui, receipt: &ResetReceipt, undo_clicked: &mut bool) {
     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-        if let Some(label) = &receipt.undo_label
-            && ui
-                .button(RECEIPT_UNDO_LABEL)
-                .on_hover_text(format!("Undo {label}"))
-                .clicked()
-        {
-            *undo_clicked = true;
+        if receipt.undo_token.is_some() {
+            let button = ui.button(RECEIPT_UNDO_LABEL);
+            let clicked = match receipt.undo_label.as_deref() {
+                Some(label) => button.on_hover_text(format!("Undo {label}")).clicked(),
+                None => button.clicked(),
+            };
+            if clicked {
+                *undo_clicked = true;
+            }
         }
         ui.add(egui::Label::new(egui::RichText::new(&receipt.summary).weak()).truncate())
             .on_hover_text(receipt.summary.as_str());
@@ -282,6 +287,11 @@ pub fn show(ui: &mut egui::Ui, status: &StatusBarState, mode: LayoutMode) -> boo
     let mask = visible_stats(width);
     let text = format_status(status, mask);
     let mut undo_clicked = false;
+    let receipt = status
+        .parse_message
+        .is_empty()
+        .then_some(status.receipt.as_ref())
+        .flatten();
 
     if mode == LayoutMode::Compact {
         // Phone/compact: the message and the full masked readout do not fit on
@@ -291,14 +301,9 @@ pub fn show(ui: &mut egui::Ui, status: &StatusBarState, mode: LayoutMode) -> boo
         // button stays reachable above the readout.
         let (timing, composition) = status_lines(&text);
         ui.vertical(|ui| {
-            let receipt_visible = status.parse_message.is_empty() && status.receipt.is_some();
-            if status.parse_message.is_empty()
-                && let Some(receipt) = &status.receipt
-            {
+            if let Some(receipt) = receipt {
                 ui.horizontal(|ui| receipt_message(ui, receipt, &mut undo_clicked));
-            }
-            ui.horizontal(|ui| {
-                if receipt_visible {
+                ui.horizontal(|ui| {
                     ui.weak(egui::RichText::new(timing).size(COMPACT_STATS_SIZE));
                     if !composition.is_empty() {
                         ui.add(
@@ -308,25 +313,25 @@ pub fn show(ui: &mut egui::Ui, status: &StatusBarState, mode: LayoutMode) -> boo
                             .truncate(),
                         );
                     }
-                } else {
+                });
+            } else {
+                ui.horizontal(|ui| {
                     status_message(ui, status);
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.weak(egui::RichText::new(timing).size(COMPACT_STATS_SIZE));
                     });
+                });
+                if !composition.is_empty() {
+                    ui.add(
+                        egui::Label::new(egui::RichText::new(composition).size(COMPACT_STATS_SIZE))
+                            .truncate(),
+                    );
                 }
-            });
-            if !composition.is_empty() && !receipt_visible {
-                ui.add(
-                    egui::Label::new(egui::RichText::new(composition).size(COMPACT_STATS_SIZE))
-                        .truncate(),
-                );
             }
         });
     } else {
         ui.horizontal(|ui| {
-            if status.parse_message.is_empty()
-                && let Some(receipt) = &status.receipt
-            {
+            if let Some(receipt) = receipt {
                 receipt_message(ui, receipt, &mut undo_clicked);
             } else {
                 status_message(ui, status);

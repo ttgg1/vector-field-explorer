@@ -2643,16 +2643,17 @@ impl VfApp {
             }
         }
 
-        // A reset receipt offers Undo only while the named entry is still the
-        // next undo target; a later edit or history move invalidates it.
+        // A reset receipt's Undo targets one recorded history entry by stable id.
+        // Keep it available while that entry remains anywhere in the undo stack
+        // (an uncommitted typing session may commit above it before the click
+        // resolves); a later history move that removes it invalidates it.
         let stale_receipt = self.status.receipt.as_ref().is_some_and(|receipt| {
             receipt
-                .undo_label
-                .as_deref()
-                .is_some_and(|label| self.history.undo_label() != Some(label))
+                .undo_token
+                .is_some_and(|token| !self.history.can_undo_to(token))
         });
         if stale_receipt {
-            self.status.receipt = None;
+            self.clear_reset_receipt();
         }
         if self.status.receipt != self.receipt_seen {
             self.receipt_seen = self.status.receipt.clone();
@@ -2664,23 +2665,29 @@ impl VfApp {
             }
             advance_receipt(&mut self.status.receipt, self.receipt_elapsed);
             if self.status.receipt.is_none() {
-                self.receipt_seen = None;
+                self.clear_reset_receipt();
             }
         } else if self.receipt_seen.is_some() {
-            self.receipt_seen = None;
-            self.receipt_elapsed = 0.0;
+            self.clear_reset_receipt();
         }
 
+        let undo_token = self
+            .status
+            .receipt
+            .as_ref()
+            .and_then(|receipt| receipt.undo_token);
         let status_response = egui::Panel::bottom("status_bar").show(ui, |ui| {
             crate::ui::status_bar::show(ui, &self.status, self.layout_mode)
         });
         let undo_clicked = status_response.inner;
         self.record_tour_panel(PanelId::StatusBar, status_response.response.rect);
         if undo_clicked {
-            self.status.receipt = None;
-            self.receipt_seen = None;
-            self.receipt_elapsed = 0.0;
-            let _ = self.undo_document(ui.ctx());
+            if let Some(token) = undo_token
+                && !self.undo_reset_receipt(ui.ctx(), token)
+            {
+                log::warn!("reset receipt Undo could not find its history entry");
+            }
+            self.clear_reset_receipt();
         }
 
         // Ticket 53: compact bottom chrome registers after the status bar and

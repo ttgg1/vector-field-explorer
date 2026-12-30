@@ -391,6 +391,7 @@ fn advance_receipt_expires_after_its_lifetime() {
     let receipt = ResetReceipt {
         summary: "Reset done".to_owned(),
         undo_label: Some("reset all controls".to_owned()),
+        undo_token: Some(1),
     };
     let mut live = Some(receipt);
     for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, -1.0] {
@@ -412,29 +413,50 @@ fn advance_receipt_expires_after_its_lifetime() {
 struct Harness {
     ctx: egui::Context,
     status: StatusBarState,
+    mode: LayoutMode,
+    width: f32,
+    last_undo_clicked: bool,
 }
 
 impl Harness {
     fn new(status: StatusBarState) -> Self {
+        Self::with_mode(status, LayoutMode::Wide, 960.0)
+    }
+
+    fn with_mode(status: StatusBarState, mode: LayoutMode, width: f32) -> Self {
         let ctx = egui::Context::default();
         ctx.enable_accesskit();
-        Self { ctx, status }
+        Self {
+            ctx,
+            status,
+            mode,
+            width,
+            last_undo_clicked: false,
+        }
     }
 
     fn frame(&mut self) -> egui::FullOutput {
+        self.frame_with_events(Vec::new())
+    }
+
+    fn frame_with_events(&mut self, events: Vec<egui::Event>) -> egui::FullOutput {
         let input = egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
                 egui::pos2(0.0, 0.0),
-                egui::vec2(960.0, 600.0),
+                egui::vec2(self.width, 600.0),
             )),
+            events,
             ..Default::default()
         };
         let status = &self.status;
+        let mode = self.mode;
+        let mut undo_clicked = false;
         let mut output = self.ctx.run_ui(input, |ui| {
             egui::Panel::bottom("status_bar").show(ui, |ui| {
-                vector_field_explorer::ui::status_bar::show(ui, status, LayoutMode::Wide);
+                undo_clicked = vector_field_explorer::ui::status_bar::show(ui, status, mode);
             });
         });
+        self.last_undo_clicked = undo_clicked;
         output.textures_delta.clear();
         output
     }
@@ -443,18 +465,141 @@ impl Harness {
         // The first frame publishes nodes; the second settles label updates.
         self.frame();
         let output = self.frame();
-        let Some(update) = output.platform_output.accesskit_update.as_ref() else {
-            return Vec::new();
-        };
-        update
-            .nodes
-            .iter()
-            .flat_map(|(_, node)| {
-                [node.label().map(str::to_owned), node.value().map(str::to_owned)]
-            })
-            .flatten()
+        nodes(&output)
+            .into_iter()
+            .filter_map(|node| node.label)
             .collect()
     }
+}
+
+fn nodes(output: &egui::FullOutput) -> Vec<LabelNode> {
+    let Some(update) = output.platform_output.accesskit_update.as_ref() else {
+        return Vec::new();
+    };
+    update
+        .nodes
+        .iter()
+        .filter_map(|(_, node)| {
+            let label = node.label().or(node.value()).map(str::to_owned)?;
+            let bounds = node.bounds()?;
+            Some(LabelNode {
+                role: node.role(),
+                label: Some(label),
+                rect: egui::Rect::from_min_max(
+                    egui::pos2(bounds.x0 as f32, bounds.y0 as f32),
+                    egui::pos2(bounds.x1 as f32, bounds.y1 as f32),
+                ),
+            })
+        })
+        .collect()
+}
+
+struct LabelNode {
+    role: egui::Role,
+    label: Option<String>,
+    rect: egui::Rect,
+}
+
+fn receipt(summary: &str, undo_token: Option<u64>) -> ResetReceipt {
+    ResetReceipt {
+        summary: summary.to_owned(),
+        undo_label: undo_token.map(|_| "reset all controls".to_owned()),
+        undo_token,
+    }
+}
+
+#[test]
+fn status_bar_receipt_renders_parse_priority_compact_and_undo_signal() {
+    // Parse error wins over a reset receipt and hides its Undo affordance.
+    let mut error = Harness::new(StatusBarState {
+        parse_message: "bad formula".to_owned(),
+        receipt: Some(receipt("Display controls reset receipt", Some(7))),
+        ..StatusBarState::default()
+    });
+    let labels = error.labels();
+    assert!(labels.iter().any(|label| label.contains("bad formula")));
+    assert!(
+        !labels
+            .iter()
+            .any(|label| label.contains("Display controls reset receipt")),
+        "a parse error suppresses the receipt: {labels:?}"
+    );
+    assert!(
+        !labels.iter().any(|label| label == "Undo"),
+        "a parse error hides the receipt Undo button: {labels:?}"
+    );
+
+    // Compact mode gives the receipt its own row above the readout and keeps
+    // Undo inside the 360 pt panel.
+    let summary = "Display controls reset: density, colour/range, domain, arrows.";
+    let mut compact = Harness::with_mode(
+        StatusBarState {
+            fps: 60.0,
+            frame_ms: 16.7,
+            arrow_count: 12,
+            receipt: Some(receipt(summary, Some(7))),
+            ..StatusBarState::default()
+        },
+        LayoutMode::Compact,
+        360.0,
+    );
+    compact.frame();
+    let out = compact.frame();
+    let compact_nodes = nodes(&out);
+    let receipt_node = compact_nodes
+        .iter()
+        .find(|node| node.label.as_deref() == Some(summary))
+        .expect("compact renders the receipt summary");
+    let undo_node = compact_nodes
+        .iter()
+        .find(|node| node.label.as_deref() == Some("Undo") && node.role == egui::Role::Button)
+        .expect("compact renders the receipt Undo button");
+    let stats = compact_nodes
+        .iter()
+        .find(|node| {
+            node.label
+                .as_deref()
+                .is_some_and(|label| label.contains("fps"))
+        })
+        .expect("compact keeps the timing readout below the receipt");
+    assert!(receipt_node.rect.left() >= 0.0 && receipt_node.rect.right() <= 360.0);
+    assert!(undo_node.rect.left() >= 0.0 && undo_node.rect.right() <= 360.0);
+    assert!(
+        receipt_node.rect.bottom() <= stats.rect.top() + 1.0,
+        "the compact receipt occupies its own row above the readout"
+    );
+
+    // Headless click on the wide receipt Undo returns the interaction signal.
+    let mut wide = Harness::new(StatusBarState {
+        receipt: Some(receipt("Display controls reset receipt", Some(7))),
+        ..StatusBarState::default()
+    });
+    wide.frame();
+    let out = wide.frame();
+    let undo = nodes(&out)
+        .into_iter()
+        .find(|node| node.label.as_deref() == Some("Undo") && node.role == egui::Role::Button)
+        .expect("wide receipt renders Undo")
+        .rect;
+    let _ = wide.frame_with_events(vec![
+        egui::Event::PointerMoved(undo.center()),
+        egui::Event::PointerButton {
+            pos: undo.center(),
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: egui::Modifiers::NONE,
+        },
+    ]);
+    let _ = wide.frame_with_events(vec![egui::Event::PointerButton {
+        pos: undo.center(),
+        button: egui::PointerButton::Primary,
+        pressed: false,
+        modifiers: egui::Modifiers::NONE,
+    }]);
+    assert!(
+        wide.last_undo_clicked,
+        "status_bar::show returns true when Undo is clicked"
+    );
 }
 
 #[test]

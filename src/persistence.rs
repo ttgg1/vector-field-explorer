@@ -1546,6 +1546,11 @@ impl ViewRecord {
         } else {
             FieldMode::Formula
         });
+        // Scalar plot kinds are selectable after entering any adapter, so
+        // restore the saved kind after the mode settles instead of letting the
+        // mode-entry default coerce an Ode/Materials/Maxwell scalar view back
+        // to VectorField.
+        state.set_plot_kind(self.plot_kind);
         // The probe family is document state restored directly at the startup
         // seam, after the mode so availability can be checked against it. A
         // missing, corrupt or mode-unavailable token falls back to electric

@@ -244,6 +244,17 @@ impl VfApp {
         // An explicit history command ends an open typing session first, then
         // applies undo/redo to the committed entry.
         self.end_formula_edit_session(ctx);
+        let moved = self.apply_history_step(redo);
+        if moved {
+            self.clear_reset_receipt();
+        }
+        moved
+    }
+
+    /// One undo or redo step against the committed history. Cancels any open
+    /// pointer transaction, applies the snapshot and refreshes the baseline so
+    /// the driver does not record the move as a new edit.
+    fn apply_history_step(&mut self, redo: bool) -> bool {
         // An undo/redo is not part of an open gesture.
         self.history.cancel();
         let current = capture_document(&self.state, &self.orbit);
@@ -256,10 +267,45 @@ impl VfApp {
             return false;
         };
         self.apply_snapshot(&next);
-        // Applying restores the document; refresh the baseline so the driver
-        // does not record the undo itself as a new edit.
         self.last_committed = capture_document(&self.state, &self.orbit);
         true
+    }
+
+    /// Undo the exact reset entry named by a receipt token. Any uncommitted
+    /// formula typing session is committed first, then the typing entry and the
+    /// target reset entry are undone together so the receipt reverts the reset
+    /// instead of only undoing the just-typed formula.
+    pub(super) fn undo_reset_receipt(&mut self, ctx: &egui::Context, token: u64) -> bool {
+        if !self.history.can_undo_to(token) {
+            return false;
+        }
+        ctx.memory_mut(|memory| memory.stop_text_input());
+        self.finish_formula_edit_session();
+        if !self.history.can_undo_to(token) {
+            self.clear_reset_receipt();
+            return false;
+        }
+        let mut moved = false;
+        while self.history.can_undo_to(token) {
+            if !self.apply_history_step(false) {
+                break;
+            }
+            moved = true;
+        }
+        self.clear_reset_receipt();
+        moved && !self.history.can_undo_to(token)
+    }
+
+    pub(super) fn clear_reset_receipt(&mut self) {
+        self.status.receipt = None;
+        self.receipt_seen = None;
+        self.receipt_elapsed = 0.0;
+    }
+
+    fn show_reset_receipt(&mut self, receipt: ResetReceipt) {
+        self.status.receipt = Some(receipt);
+        self.receipt_seen = None;
+        self.receipt_elapsed = 0.0;
     }
 
     fn apply_snapshot(&mut self, snapshot: &EditSnapshot) {
@@ -283,9 +329,7 @@ impl VfApp {
         // The snapshot restores the exact camera pose with its domain; skip the
         // frame's domain-follow recentre once so it cannot overwrite the pose.
         self.preserve_camera_domain = Some(self.state.domain);
-        self.status.receipt = None;
-        self.receipt_seen = None;
-        self.receipt_elapsed = 0.0;
+        self.clear_reset_receipt();
     }
 
     /// Record the current document as one named entry when it differs from the
@@ -318,32 +362,33 @@ impl VfApp {
         if !scope.records_history() {
             self.finish_formula_edit_session();
             self.reset_simulation();
-            self.announce_reset(MenuAction::ResetSimulation, false);
+            self.set_reset_receipt(MenuAction::ResetSimulation, false, false);
             return;
         }
         let before = self.begin_reset();
-        let action = match scope {
-            EditScope::Color => MenuAction::ResetColorScope,
-            EditScope::Camera => MenuAction::ResetCamera,
-            EditScope::All => MenuAction::ResetDocument,
-            EditScope::Simulation => unreachable!("handled above by records_history"),
-        };
-        match scope {
+        let fly_before = self.fly.is_some() || self.fly_keys.movement_held();
+        let preset_before = self.presets.active_name().is_some();
+        let (action, outside_changed) = match scope {
             EditScope::Color => {
                 self.state.reset_color_scope();
                 // The sidebar mirror is applied after the menu; reset it too so
                 // the stale mapping cannot repaint what we just cleared.
                 self.controls.reset_coloring();
+                (MenuAction::ResetColorScope, false)
             }
             EditScope::Camera => {
                 menu::reset_camera_pose(&mut self.orbit, &mut self.camera, &mut self.fly);
                 self.fly_keys.clear();
                 self.presets.clear_active();
+                (MenuAction::ResetCamera, fly_before || preset_before)
             }
-            EditScope::All => self.reset_all_document(),
+            EditScope::All => {
+                self.reset_all_document();
+                (MenuAction::ResetDocument, fly_before)
+            }
             EditScope::Simulation => unreachable!("handled above by records_history"),
-        }
-        self.record_reset(before, action);
+        };
+        self.record_reset(before, action, outside_changed);
     }
 
     /// Reset only the sidebar's view/display controls; durable scenes, plot
@@ -351,23 +396,30 @@ impl VfApp {
     /// The capture features reset off, so a live particle cloud clears when
     /// the next simulation frame sees the particle toggle off. The domain reset
     /// preserves the camera pose through the frame's domain-follow step. A
-    /// no-op reset leaves the saved-scene binding and history alone.
+    /// no-op reset leaves the saved-scene binding and history alone; a
+    /// fly-only reset still publishes a no-undo receipt.
     pub fn reset_all_controls(&mut self) {
         let before = self.begin_reset();
+        let fly_before = self.fly.is_some() || self.fly_keys.movement_held();
         self.controls = Controls::new();
         self.fly = None;
         self.fly_keys.clear();
         sidebar::apply_display(&mut self.state, &mut self.controls);
         self.preserve_camera_domain = Some(self.state.domain);
-        self.record_reset(before, MenuAction::ResetAllControls);
+        self.record_reset(before, MenuAction::ResetAllControls, fly_before);
     }
 
     /// Clear durable mode scenes, plot state and the native CAS session,
     /// returning to Formula while keeping formula, parameters, camera (and
     /// fly mode), controls, clock and runtime simulation. A no-op reset leaves
-    /// the saved-scene binding and history alone.
+    /// the saved-scene binding and history alone; a CAS-only reset still
+    /// publishes a no-undo receipt.
     pub fn reset_workspace(&mut self) {
         let before = self.begin_reset();
+        #[cfg(not(target_arch = "wasm32"))]
+        let cas_before = self.cas.differs_from_default();
+        #[cfg(target_arch = "wasm32")]
+        let cas_before = false;
         self.reset_plot_state();
         self.state.reset_sources();
         self.state.reset_induction();
@@ -378,7 +430,7 @@ impl VfApp {
         #[cfg(not(target_arch = "wasm32"))]
         self.cas.reset();
         self.bar.text = self.state.active_source().to_string();
-        self.record_reset(before, MenuAction::ResetWorkspace);
+        self.record_reset(before, MenuAction::ResetWorkspace, cas_before);
     }
 
     /// Close any open formula-editing session and capture the live document
@@ -392,8 +444,10 @@ impl VfApp {
     /// Record one explicit reset transaction and keep the baseline current.
     /// The saved scene is unbound only when the document actually changed (so a
     /// no-op reset neither unbinds nor records undo), and before the next frame
-    /// sync can write the reset document under the old scene's name.
-    fn record_reset(&mut self, before: EditSnapshot, action: MenuAction) {
+    /// sync can write the reset document under the old scene's name. A change
+    /// confined to stated non-document scope (CAS or fly) publishes a no-undo
+    /// receipt; a true no-op publishes none and clears any stale receipt.
+    fn record_reset(&mut self, before: EditSnapshot, action: MenuAction, outside_changed: bool) {
         let after = capture_document(&self.state, &self.orbit);
         if after != before {
             let saved_scene_unbound = self.presets.active_scene().is_some();
@@ -404,27 +458,43 @@ impl VfApp {
             let label = menu::reset_history_label(action)
                 .expect("a document-changing reset action has a history label");
             self.history.record_named(before, &after, label);
-            self.announce_reset(action, saved_scene_unbound);
+            self.set_reset_receipt(action, saved_scene_unbound, true);
+        } else if outside_changed {
+            self.set_reset_receipt(action, false, false);
         } else {
-            self.status.receipt = None;
-            self.receipt_seen = None;
-            self.receipt_elapsed = 0.0;
+            self.clear_reset_receipt();
         }
         self.last_committed = after;
     }
 
-    /// Publish the post-action reset receipt with an Undo affordance only for
-    /// document-changing resets (runtime-only simulation has no history entry).
-    fn announce_reset(&mut self, action: MenuAction, saved_scene_unbound: bool) {
-        let Some(summary) = menu::reset_receipt_text(action, saved_scene_unbound) else {
+    /// Publish the post-action reset receipt. Document-changing resets carry
+    /// the recorded entry id/token so Undo targets that exact entry even across
+    /// an intervening typing session; runtime/CAS-only resets have no Undo.
+    fn set_reset_receipt(
+        &mut self,
+        action: MenuAction,
+        saved_scene_unbound: bool,
+        document_changed: bool,
+    ) {
+        let Some(summary) = menu::reset_receipt_text(action, saved_scene_unbound, document_changed)
+        else {
             return;
         };
-        self.status.receipt = Some(ResetReceipt {
+        let undo_token = if document_changed {
+            self.history.undo_id()
+        } else {
+            None
+        };
+        let undo_label = if document_changed {
+            menu::reset_history_label(action).map(str::to_owned)
+        } else {
+            None
+        };
+        self.show_reset_receipt(ResetReceipt {
             summary,
-            undo_label: menu::reset_history_label(action).map(str::to_owned),
+            undo_label,
+            undo_token,
         });
-        self.receipt_seen = None;
-        self.receipt_elapsed = 0.0;
     }
 
     /// Runtime-only reset: fresh simulation clock (time 0, playing, 1x),

@@ -45,24 +45,20 @@ const PLOT_KINDS: [PlotKind; 3] = [
     PlotKind::Surface3D,
 ];
 
-/// Every reachable field-mode × plot-kind combination. Ode, Materials and
-/// Maxwell are vector-viewport modes: their entry seam restores the vector
-/// kind because a scalar kind would hide their scenes.
+/// Every field-mode × plot-kind combination, all 18 of them. Entering Ode,
+/// Materials or Maxwell from a scalar view defaults to VectorField, but the
+/// always-present plot-kind selector can switch to Curve2D/Surface3D afterwards
+/// while preserving the active adapter.
 fn mode_kind_cases() -> Vec<(FieldMode, PlotKind)> {
     MODES
         .into_iter()
-        .flat_map(|mode| {
-            let kinds: &[PlotKind] = match mode {
-                FieldMode::Formula | FieldMode::Sources | FieldMode::Induction => &PLOT_KINDS,
-                FieldMode::Ode | FieldMode::Materials | FieldMode::Maxwell => &PLOT_KINDS[..1],
-            };
-            kinds.iter().copied().map(move |kind| (mode, kind))
-        })
+        .flat_map(|mode| PLOT_KINDS.map(move |kind| (mode, kind)))
         .collect()
 }
 
-/// Enter a field mode and then select the requested plot kind. Setting the
-/// kind after the mode keeps every documented mode/kind case reachable even
+/// Enter a field mode and then select the requested plot kind through the same
+/// `set_plot_kind` call the always-present plot-kind selector makes. Setting
+/// the kind after the mode keeps all 18 mode/kind combinations reachable even
 /// for modes whose entry path defaults to the vector view.
 fn prepare_mode_kind(app: &mut VfApp, mode: FieldMode, kind: PlotKind) {
     app.state.set_field_mode(mode);
@@ -163,6 +159,48 @@ fn menu_action(ctx: &egui::Context, app: &mut VfApp, group: &str, item: &str) {
     let item =
         labelled_rect(&out, item).unwrap_or_else(|| panic!("the {group:?} menu paints {item:?}"));
     click(ctx, app, item.center());
+}
+
+fn text_input_rect(output: &egui::FullOutput, value: &str) -> Option<egui::Rect> {
+    let update = output.platform_output.accesskit_update.as_ref()?;
+    update.nodes.iter().find_map(|(_, node)| {
+        if node.role() != egui::Role::TextInput || node.value() != Some(value) {
+            return None;
+        }
+        let bounds = node.bounds()?;
+        Some(egui::Rect::from_min_max(
+            egui::pos2(bounds.x0 as f32, bounds.y0 as f32),
+            egui::pos2(bounds.x1 as f32, bounds.y1 as f32),
+        ))
+    })
+}
+
+fn focus_formula_field(ctx: &egui::Context, app: &mut VfApp) {
+    let out = settle(ctx, app);
+    let field = text_input_rect(&out, app.state.active_source())
+        .expect("the formula bar exposes its active text field");
+    click(ctx, app, field.center());
+}
+
+fn replace_selected_text(text: &str) -> Vec<egui::Event> {
+    vec![
+        egui::Event::ModifiersChanged(egui::Modifiers::COMMAND),
+        egui::Event::Key {
+            key: egui::Key::A,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::COMMAND,
+        },
+        egui::Event::Text(text.to_owned()),
+        egui::Event::Key {
+            key: egui::Key::A,
+            physical_key: None,
+            pressed: false,
+            repeat: false,
+            modifiers: egui::Modifiers::COMMAND,
+        },
+    ]
 }
 
 /// Run two frames so transition-owned camera mirrors and clock time settle
@@ -1138,6 +1176,10 @@ fn noop_document_resets_keep_saved_scene_binding_and_record_nothing() {
             history,
             "{action_kind:?}: a no-op reset records no undo entry"
         );
+        assert!(
+            app.status.receipt.is_none(),
+            "{action_kind:?}: a no-op reset publishes no receipt and clears any stale one"
+        );
         idle(&ctx, &mut app);
         assert_eq!(app.presets.active_scene(), Some("Saved experiment"));
         assert_eq!(
@@ -1173,7 +1215,8 @@ fn reset_receipts_name_the_scope_and_match_undo_availability() {
             .expect("reset publishes a receipt");
         assert_eq!(
             receipt.summary,
-            menu::reset_receipt_text(reset_action, false).expect("reset has receipt text"),
+            menu::reset_receipt_text(reset_action, false, undoable)
+                .expect("reset has receipt text"),
             "{reset_action:?}"
         );
         if undoable {
@@ -1183,6 +1226,10 @@ fn reset_receipts_name_the_scope_and_match_undo_availability() {
                 receipt.undo_label.as_deref(),
                 Some(label),
                 "{reset_action:?}"
+            );
+            assert!(
+                receipt.undo_token.is_some(),
+                "{reset_action:?}: receipt targets its recorded history entry"
             );
             assert_eq!(app.next_undo_label(), Some(label), "{reset_action:?}");
             assert_eq!(
@@ -1221,6 +1268,167 @@ fn reset_receipts_name_the_scope_and_match_undo_availability() {
             .as_ref()
             .is_some_and(|receipt| receipt.summary.ends_with("Saved scene unbound.")),
         "receipt discloses the saved-scene unbind"
+    );
+}
+
+#[test]
+fn non_document_reset_scope_changes_publish_receipt_without_document_undo() {
+    let ctx = support::context();
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let mut app = VfApp::new();
+        app.cas.input = "z^2".into();
+        settle(&ctx, &mut app);
+        let history = app.history_len();
+
+        action(&ctx, &mut app, MenuAction::ResetWorkspace);
+
+        assert_eq!(app.cas.input, "x", "workspace reset clears the CAS session");
+        assert_eq!(
+            app.history_len(),
+            history,
+            "CAS is outside the document snapshot, so no undo entry is recorded"
+        );
+        let receipt = app
+            .status
+            .receipt
+            .as_ref()
+            .expect("a CAS-only workspace reset publishes a receipt");
+        assert_eq!(receipt.undo_label, None, "no document entry to undo");
+        assert_eq!(receipt.undo_token, None, "no document entry to undo");
+        assert!(
+            receipt
+                .summary
+                .ends_with("Document unchanged; no undo entry."),
+            "receipt states the document was unchanged: {}",
+            receipt.summary
+        );
+    }
+
+    for reset_action in [
+        MenuAction::ResetAllControls,
+        MenuAction::ResetCamera,
+        MenuAction::ResetDocument,
+    ] {
+        let mut app = VfApp::new();
+        app.fly = Some(FlyCamera::default());
+        let history = app.history_len();
+
+        action(&ctx, &mut app, reset_action);
+
+        assert!(
+            app.fly.is_none(),
+            "{reset_action:?}: the stated fly-mode scope is cleared"
+        );
+        assert_eq!(
+            app.history_len(),
+            history,
+            "{reset_action:?}: fly is runtime state and records no document undo"
+        );
+        let receipt = app
+            .status
+            .receipt
+            .as_ref()
+            .unwrap_or_else(|| panic!("{reset_action:?}: fly-only reset publishes a receipt"));
+        assert_eq!(receipt.undo_label, None, "{reset_action:?}");
+        assert_eq!(receipt.undo_token, None, "{reset_action:?}");
+        assert!(
+            receipt
+                .summary
+                .ends_with("Document unchanged; no undo entry."),
+            "{reset_action:?}: {}",
+            receipt.summary
+        );
+    }
+}
+
+#[test]
+fn receipt_undo_reverts_reset_after_uncommitted_formula_typing() {
+    let ctx = support::context();
+    ctx.enable_accesskit();
+    let mut app = VfApp::new();
+    app.layout.help_visible = false;
+    dirty_document(&mut app);
+    prepare_mode_kind(&mut app, FieldMode::Formula, PlotKind::VectorField);
+    settle(&ctx, &mut app);
+
+    let starting = app.capture_document_for_test();
+    let starting_domain = app.state.domain;
+    let starting_density = app.state.density;
+    let starting_formula = app.state.formula.clone();
+    let history = app.history_len();
+
+    action(&ctx, &mut app, MenuAction::ResetAllControls);
+    settle(&ctx, &mut app);
+    assert_eq!(app.history_len(), history + 1);
+    assert!(app.status.receipt.is_some());
+
+    focus_formula_field(&ctx, &mut app);
+    let _ = frame_events(&ctx, &mut app, replace_selected_text("(x, y, z + 1)"));
+    assert_eq!(app.state.formula, "(x, y, z + 1)");
+    assert_eq!(
+        app.history_len(),
+        history + 1,
+        "typing stays in the open formula session until committed"
+    );
+
+    let out = settle(&ctx, &mut app);
+    assert!(
+        app.status.receipt.is_some(),
+        "the active typing session keeps the reset receipt available"
+    );
+    let undo = labelled_rect(&out, "Undo")
+        .expect("the receipt still offers Undo while the formula session is open");
+
+    click(&ctx, &mut app, undo.center());
+    let _ = settle(&ctx, &mut app);
+
+    assert_eq!(app.state.domain, starting_domain, "reset was undone");
+    assert_eq!(app.state.density, starting_density, "reset was undone");
+    assert_eq!(
+        app.state.formula, starting_formula,
+        "receipt Undo restores the starting experiment, not just the typing preview"
+    );
+    assert_eq!(app.capture_document_for_test(), starting);
+    assert!(app.status.receipt.is_none(), "Undo clears the receipt");
+}
+
+#[test]
+fn reset_document_through_a_real_frame_restores_document_and_camera() {
+    let ctx = support::context();
+    ctx.enable_accesskit();
+    let mut app = VfApp::new();
+    app.layout.help_visible = false;
+    dirty_document(&mut app);
+    prepare_mode_kind(&mut app, FieldMode::Formula, PlotKind::VectorField);
+    settle(&ctx, &mut app);
+
+    let starting = app.capture_document_for_test();
+    let starting_orbit = app.orbit;
+    let starting_camera = camera_pose(&app.camera);
+    let history = app.history_len();
+
+    menu_action(&ctx, &mut app, "Edit", "Reset document");
+    let out = settle(&ctx, &mut app);
+
+    assert_eq!(app.state.field_mode, FieldMode::Formula);
+    assert_eq!(app.state.domain, Domain::default());
+    assert_eq!(app.state.formula, State::new(false).formula);
+    assert_eq!(app.orbit, OrbitCamera::default());
+    assert_eq!(camera_pose(&app.camera), camera_pose(&Camera::default()));
+    assert!(app.fly.is_none());
+    assert_eq!(app.history_len(), history + 1, "one undo entry");
+    assert_eq!(app.next_undo_label(), Some("reset document"));
+    let undo = labelled_rect(&out, "Undo").expect("the Reset document receipt offers Undo");
+
+    click(&ctx, &mut app, undo.center());
+    let _ = settle(&ctx, &mut app);
+    assert_eq!(app.capture_document_for_test(), starting);
+    assert_eq!(app.orbit, starting_orbit, "Undo restores the starting view");
+    assert_eq!(
+        camera_pose(&app.camera),
+        starting_camera,
+        "Undo restores the starting 2D camera mirror"
     );
 }
 

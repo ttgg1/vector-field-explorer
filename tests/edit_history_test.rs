@@ -72,6 +72,35 @@ fn redo_returns_the_value_that_was_undone() {
 }
 
 #[test]
+fn entry_ids_stay_stable_across_undo_redo_and_later_edits() {
+    let mut history = EditHistory::new();
+    assert_eq!(history.undo_id(), None);
+    assert!(history.record(1u32, &2));
+    let first = history.undo_id().expect("first entry has an id");
+    assert!(history.can_undo_to(first));
+    assert!(history.record(2, &3));
+    let second = history.undo_id().expect("second entry has a distinct id");
+    assert_ne!(first, second);
+
+    assert_eq!(history.undo(3), Some(2));
+    assert_eq!(history.undo_id(), Some(first));
+    assert!(history.can_undo_to(first));
+    assert_eq!(history.undo(2), Some(1));
+    assert_eq!(history.undo_id(), None);
+    assert!(!history.can_undo_to(first));
+
+    assert_eq!(history.redo(1), Some(2));
+    assert_eq!(history.undo_id(), Some(first), "redo restores the same id");
+    assert_eq!(history.redo(2), Some(3));
+    assert_eq!(history.undo_id(), Some(second));
+
+    assert!(history.record(3, &4));
+    let third = history.undo_id().expect("new entry id");
+    assert!(third != first && third != second);
+    assert!(history.can_undo_to(first), "older entries stay reachable");
+}
+
+#[test]
 fn a_new_record_drops_the_redo_tail() {
     let mut history = EditHistory::new();
     assert!(history.record(1u32, &2));

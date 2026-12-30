@@ -295,12 +295,15 @@ fn streamlines_changed(before: &ViewRecord, after: &ViewRecord) -> bool {
         || before.seed_layout != after.seed_layout
 }
 
-/// One undo-stack entry: the snapshot and the label of the edit it belongs to.
+/// One undo-stack entry: the snapshot, label and stable edit identity.
 ///
 /// A past entry stores the pre-edit snapshot together with the edit's label. A
-/// future (redo) entry stores the post-edit snapshot with the same label.
+/// future (redo) entry stores the post-edit snapshot with the same label. The
+/// id travels with the edit across undo/redo so callers can target one entry
+/// without matching display prose.
 #[derive(Debug, Clone, PartialEq)]
 struct Entry<S> {
+    id: u64,
     snapshot: S,
     label: String,
 }
@@ -310,7 +313,8 @@ struct Entry<S> {
 /// The undo stack is capped at [`MAX_HISTORY`]; recording past the cap evicts
 /// the oldest entry. The redo stack never outgrows the undo stack. Each entry
 /// carries the human label of the edit that produced it, so the next undo and
-/// redo can be named without a second history.
+/// redo can be named without a second history. Each recorded edit also gets a
+/// monotonic id kept stable across undo/redo.
 #[derive(Debug, Clone, PartialEq)]
 pub struct EditHistory<S> {
     /// Pre-edit snapshots for each recorded edit, oldest first.
@@ -319,6 +323,8 @@ pub struct EditHistory<S> {
     future: Vec<Entry<S>>,
     /// The pre-edit snapshot of the open transaction, if any.
     pending: Option<S>,
+    /// Next id assigned to a newly recorded edit.
+    next_id: u64,
 }
 
 impl<S: Clone + PartialEq> EditHistory<S> {
@@ -328,6 +334,7 @@ impl<S: Clone + PartialEq> EditHistory<S> {
             past: Vec::new(),
             future: Vec::new(),
             pending: None,
+            next_id: 1,
         }
     }
 
@@ -359,6 +366,19 @@ impl<S: Clone + PartialEq> EditHistory<S> {
     /// The label of the next undo, when one is available.
     pub fn undo_label(&self) -> Option<&str> {
         self.past.last().map(|entry| entry.label.as_str())
+    }
+
+    /// The stable id of the next undo entry, when one is available.
+    pub fn undo_id(&self) -> Option<u64> {
+        self.past.last().map(|entry| entry.id)
+    }
+
+    /// Whether `id` is still present in the undo stack, not only at its top.
+    ///
+    /// A reset receipt uses this to stay actionable after an uncommitted
+    /// typing session commits above its target entry.
+    pub fn can_undo_to(&self, id: u64) -> bool {
+        self.past.iter().any(|entry| entry.id == id)
     }
 
     /// The label of the next redo, when one is available.
@@ -407,7 +427,13 @@ impl<S: Clone + PartialEq> EditHistory<S> {
         if &before == after {
             return false;
         }
-        self.push_past(before, label.into());
+        let id = self.next_id;
+        self.next_id = self.next_id.wrapping_add(1);
+        self.push_past(Entry {
+            id,
+            snapshot: before,
+            label: label.into(),
+        });
         self.future.clear();
         true
     }
@@ -441,6 +467,7 @@ impl<S: Clone + PartialEq> EditHistory<S> {
     pub fn undo(&mut self, current: S) -> Option<S> {
         let entry = self.past.pop()?;
         self.future.push(Entry {
+            id: entry.id,
             snapshot: current,
             label: entry.label.clone(),
         });
@@ -452,7 +479,11 @@ impl<S: Clone + PartialEq> EditHistory<S> {
     /// redo.
     pub fn redo(&mut self, current: S) -> Option<S> {
         let entry = self.future.pop()?;
-        self.push_past(current, entry.label.clone());
+        self.push_past(Entry {
+            id: entry.id,
+            snapshot: current,
+            label: entry.label.clone(),
+        });
         Some(entry.snapshot)
     }
 
@@ -464,11 +495,11 @@ impl<S: Clone + PartialEq> EditHistory<S> {
     }
 
     /// Push onto the bounded undo stack, evicting the oldest entry when full.
-    fn push_past(&mut self, snapshot: S, label: String) {
+    fn push_past(&mut self, entry: Entry<S>) {
         if self.past.len() >= MAX_HISTORY {
             self.past.remove(0);
         }
-        self.past.push(Entry { snapshot, label });
+        self.past.push(entry);
     }
 }
 

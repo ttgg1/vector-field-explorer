@@ -384,7 +384,7 @@ fn reset_menu_scopes_are_described_before_activation() {
     let expected: [(MenuAction, &str); 6] = [
         (
             MenuAction::ResetColorScope,
-            "Resets only the colour mapping: palette, ramp, scale, quantity and range. A real reset leaves the active saved scene's content untouched and unbinds it; keeps formula, parameters, density, domain, overlays/probes, mode scenes, plot state, camera and clock. One undoable step.",
+            "Resets only the colour mapping: palette, ramp, scale, quantity and range. A real reset leaves the active saved scene's content untouched and unbinds it; keeps formula, parameters, density, domain, overlays/probes, mode scenes, plot state, camera and clock. A document change is one undoable step; a no-op changes nothing and records no undo.",
         ),
         (
             MenuAction::ResetSimulation,
@@ -392,19 +392,19 @@ fn reset_menu_scopes_are_described_before_activation() {
         ),
         (
             MenuAction::ResetAllControls,
-            "Resets view/display controls: density, colour mapping/range, domain, arrows, grid/axes, streamline and particle settings, left-click action, fly mode and scalar grid/contours. Leaves formula, parameters, mode scenes, plot state, overlays/probes, CAS, camera pose, clock and click seeds intact; a real reset unbinds any active saved scene without changing it. Resetting particles off clears the live particle cloud. One undoable step.",
+            "Resets view/display controls: density, colour mapping/range, domain, arrows, grid/axes, streamline and particle settings, left-click action, fly mode and scalar grid/contours. Leaves formula, parameters, mode scenes, plot state, overlays/probes, CAS, camera pose, clock and click seeds intact; a real reset unbinds any active saved scene without changing it. Resetting particles off clears the live particle cloud. A document change is one undoable step; a no-op or fly-only reset records no document undo.",
         ),
         (
             MenuAction::ResetWorkspace,
-            "Clears durable mode scenes (Sources, Induction, ODE, Materials, Maxwell), plot state and the native CAS session, returning to Formula. Keeps formula, parameters, display controls, camera pose and fly mode, clock, simulation time, runtime simulation, overlays and probes intact; a real reset unbinds any active saved scene without changing it. One undoable document step; undo restores the document but CAS stays cleared.",
+            "Clears durable mode scenes (Sources, Induction, ODE, Materials, Maxwell), plot state and the native CAS session, returning to Formula. Keeps formula, parameters, display controls, camera pose and fly mode, clock, simulation time, runtime simulation, overlays and probes intact; a real reset unbinds any active saved scene without changing it. A document change is one undoable document step; undo restores the document but CAS stays cleared. CAS clearing is not undoable, and a CAS-only or no-op reset records no document undo.",
         ),
         (
             MenuAction::ResetDocument,
-            "Resets the whole document: all mode scenes, formula, parameters, overlays/probes, camera pose and fly mode, display controls and plot state. Preserves the CAS session, clock, simulation time and click seeds; a real reset unbinds any active saved scene without changing it. Resetting particles/streamlines off clears the live particle cloud. One undoable step.",
+            "Resets the whole document: all mode scenes, formula, parameters, overlays/probes, camera pose and fly mode, display controls and plot state. Preserves the CAS session, clock, simulation time and click seeds; a real reset unbinds any active saved scene without changing it. Resetting particles/streamlines off clears the live particle cloud. A document change is one undoable step; a no-op or fly-only reset records no document undo.",
         ),
         (
             MenuAction::ResetCamera,
-            "Resets the orbit/2D camera pose to its default and leaves fly mode. Leaves the document, plot state and saved scene content intact; a real reset unbinds any active saved scene. One undoable step.",
+            "Resets the orbit/2D camera pose to its default and leaves fly mode. Leaves the document, plot state and saved scene content intact; a real reset unbinds any active saved scene. A document change is one undoable step; a no-op or fly-only reset records no document undo.",
         ),
     ];
     for (action, expected_tip) in expected {
@@ -460,20 +460,28 @@ fn reset_history_labels_and_receipts_come_from_the_ui_module() {
     for (action, label, base, document_changing) in cases {
         assert_eq!(menu::reset_history_label(action), label, "{action:?}");
         assert_eq!(
-            menu::reset_receipt_text(action, false),
+            menu::reset_receipt_text(action, false, document_changing),
             Some(base.to_owned()),
             "{action:?} receipt base wording"
         );
         if document_changing {
             assert_eq!(
-                menu::reset_receipt_text(action, true),
+                menu::reset_receipt_text(action, true, true),
                 Some(format!("{base} Saved scene unbound.")),
                 "{action:?} receipt discloses an actual saved-scene unbind"
+            );
+            assert_eq!(
+                menu::reset_receipt_text(action, false, false),
+                Some(format!("{base} Document unchanged; no undo entry.")),
+                "{action:?} receipt states a document no-op/runtime-only scope change"
             );
         }
     }
     assert_eq!(menu::reset_history_label(MenuAction::Undo), None);
-    assert_eq!(menu::reset_receipt_text(MenuAction::Undo, false), None);
+    assert_eq!(
+        menu::reset_receipt_text(MenuAction::Undo, false, false),
+        None
+    );
 }
 
 #[test]
