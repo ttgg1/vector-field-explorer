@@ -42,8 +42,10 @@ native OpenCode interface that carries it out.
    tasks complete; they do not push or merge unless expressly assigned. The
    controller pushes task branches as work progresses under the standing owner
    integration authority.
-5. Prepare the actual base-to-head diff package inside the authorized worktree
-   (for example: `git diff --no-ext-diff --binary BASE..HEAD > .review/round-1.diff`).
+5. Apply [Workflow's complex-scope triggers](../references/workflow.md#complex-scope-review)
+   when deciding design depth and review needs. Prepare the actual base-to-head
+   diff package inside the authorized worktree (for example:
+   `git diff --no-ext-diff --binary BASE..HEAD > .review/round-1.diff`).
    Dispatch a fresh, read-only implementer-independent reviewer on task diffs
    and then the whole branch using the `code-review` skill (Standards + Spec).
    Supply the diff path, acceptance criteria, constraints, and verification

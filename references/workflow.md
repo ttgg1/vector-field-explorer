@@ -111,6 +111,32 @@ with the reason when waived. A waiver never counts as passed evidence.
 Unit-test success is not proof of visible interaction unless the test exercises
 the normal entry point and asserts the user-observable state.
 
+### UI heuristics
+
+Optional interaction heuristics may come from `ui-ux-pro-max` when available.
+It is a heuristic source only, not an app or build dependency and not a
+mandatory tool; its web-specific layout advice does not override this project's
+egui, physics, platform or bounded-model constraints.
+
+## Complex-scope review
+
+A change is complex scope when it does either of these:
+
+- changes a **cross-mode user workflow or shared workspace surface** (mode
+  chooser, experiment bar, pane layout, navigation or cross-mode state), because
+  a local edit can break another mode's reachable path, visible state or
+  recovery; or
+- changes a **shared document or edit schema** (`SceneDocument`, `SceneStore`,
+  notebook entries or history transactions), because one change affects file
+  compatibility, validation or migration, undo/redo and multiple modes at once.
+
+Complex-scope work needs just-in-time design and independent Standards + Spec
+review of the task and whole branch. Complex-scope fixes require scoped
+re-review rather than the simple-fix waiver. Record the trigger and why the
+change is complex in the brief, review package and acceptance evidence.
+Single-mode or single-surface local edits remain standard scope unless another
+trigger applies.
+
 ## Dispatch and evidence
 
 1. Record BASE, brief, accepted scope, dependencies, exclusive file ownership,
@@ -151,7 +177,8 @@ the normal entry point and asserts the user-observable state.
    runtime-equivalent enforcement.
 4. Use [the fix loop](fix-loop.md) for actionable findings. Simple, low-risk fixes
    with passing applicable tests may skip independent re-review with closure
-   evidence; complex/high-risk fixes require scoped re-review. Limit a task to
+   evidence; complex-scope (see above) and other high-risk fixes require scoped
+   re-review. Limit a task to
    three implementation attempts and three review rounds; the finding fix loop
    stops after five rounds. Unresolved work remains failed/blocked, not accepted
    or parked. Preserve failed edits and usage evidence.
