@@ -14,7 +14,6 @@ use crate::camera::OrbitCamera;
 use crate::edit_history::EditScope;
 use crate::fly_camera::{FlyCamera, toggle_fly};
 use crate::interaction::{Bindings, InteractionAction, KeyChord};
-use crate::plot::PlotKind;
 use crate::render::Camera;
 use crate::sim_clock::SimClock;
 use crate::source_scene::FieldMode;
@@ -537,7 +536,7 @@ pub const COPY_FORMULA_UNAVAILABLE_REASON: &str =
 /// active source can be copied. One decision feeds the menu item, the
 /// interaction shortcut and any future command-palette entry.
 pub fn copy_formula_reason(state: &State) -> Option<&'static str> {
-    (state.plot.kind == PlotKind::VectorField && state.field_mode != FieldMode::Formula)
+    (state.is_vector_mode() && state.field_mode != FieldMode::Formula)
         .then_some(COPY_FORMULA_UNAVAILABLE_REASON)
 }
 

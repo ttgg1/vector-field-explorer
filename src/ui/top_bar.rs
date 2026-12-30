@@ -300,40 +300,58 @@ pub fn github_icon_texture(ctx: &egui::Context) -> egui::TextureHandle {
     t
 }
 
+/// Render-time menu availability and labels shared by the wide and compact
+/// bars. Keeping them together stops the two call stacks from drifting and
+/// keeps [`add_menu_item`] to one availability context.
+#[derive(Clone, Copy)]
+pub struct MenuContext<'a> {
+    pub bindings: &'a crate::interaction::Bindings,
+    pub mode_3d: bool,
+    pub kind: PlotKind,
+    pub animation_reason: Option<&'static str>,
+    pub copy_formula_reason: Option<&'static str>,
+    pub undo_label: Option<&'a str>,
+    pub redo_label: Option<&'a str>,
+}
+
+impl<'a> MenuContext<'a> {
+    /// Plain context for a view with no disabled-action or history labels.
+    pub fn new(mode_3d: bool, kind: PlotKind, bindings: &'a crate::interaction::Bindings) -> Self {
+        Self {
+            bindings,
+            mode_3d,
+            kind,
+            animation_reason: None,
+            copy_formula_reason: None,
+            undo_label: None,
+            redo_label: None,
+        }
+    }
+}
+
 /// Add one menu item and close the current dropdown when it is picked. Shared
 /// by the wide menu bar and the compact hamburger so the two cannot drift.
-#[allow(clippy::too_many_arguments)]
-fn add_menu_item(
-    ui: &mut egui::Ui,
-    item: &menu::MenuItem,
-    bindings: &crate::interaction::Bindings,
-    mode_3d: bool,
-    kind: PlotKind,
-    animation_reason: Option<&'static str>,
-    copy_formula_reason: Option<&'static str>,
-    undo_label: Option<&str>,
-    redo_label: Option<&str>,
-) -> bool {
+fn add_menu_item(ui: &mut egui::Ui, item: &menu::MenuItem, context: &MenuContext<'_>) -> bool {
     style_panel::restore_menu_button_padding(ui);
     // Ticket 65: no menu item is a toggle any more; the fly control lives in
     // the sidebar Camera section.
     let named = match item.action {
-        MenuAction::Undo => undo_label.map(|label| format!("Undo {label}")),
-        MenuAction::Redo => redo_label.map(|label| format!("Redo {label}")),
+        MenuAction::Undo => context.undo_label.map(|label| format!("Undo {label}")),
+        MenuAction::Redo => context.redo_label.map(|label| format!("Redo {label}")),
         _ => None,
     };
     let text = named.as_deref().unwrap_or(item.label);
-    let shortcut = menu::item_shortcut_label(item, bindings);
+    let shortcut = menu::item_shortcut_label(item, context.bindings);
     let mut button = egui::Button::new(text);
     if let Some(label) = &shortcut {
         button = button.shortcut_text(label.clone());
     }
     let reason = match item.action {
-        MenuAction::ExportScreenshotSvg => svg_disabled_reason(kind, mode_3d),
-        MenuAction::ExportAnimation => animation_reason,
-        MenuAction::CopyFormula => copy_formula_reason,
-        MenuAction::Undo if undo_label.is_none() => Some("Nothing to undo"),
-        MenuAction::Redo if redo_label.is_none() => Some("Nothing to redo"),
+        MenuAction::ExportScreenshotSvg => svg_disabled_reason(context.kind, context.mode_3d),
+        MenuAction::ExportAnimation => context.animation_reason,
+        MenuAction::CopyFormula => context.copy_formula_reason,
+        MenuAction::Undo if context.undo_label.is_none() => Some("Nothing to undo"),
+        MenuAction::Redo if context.redo_label.is_none() => Some("Nothing to redo"),
         _ => None,
     };
     let scope_tip = menu::action_tooltip(item.action);
@@ -473,13 +491,16 @@ pub fn show(
     appearance_open: &mut bool,
     mode_3d: bool,
 ) -> (Option<MenuAction>, bool) {
-    show_with_bindings(
+    show_with_context(
         ui,
         style,
         screenshot,
         appearance_open,
-        mode_3d,
-        &crate::interaction::Bindings::default_bindings(),
+        MenuContext::new(
+            mode_3d,
+            PlotKind::VectorField,
+            &crate::interaction::Bindings::default_bindings(),
+        ),
     )
 }
 
@@ -492,15 +513,12 @@ pub fn show_with_bindings(
     mode_3d: bool,
     bindings: &crate::interaction::Bindings,
 ) -> (Option<MenuAction>, bool) {
-    show_with_plot_kind_bindings(
+    show_with_context(
         ui,
         style,
         screenshot,
         appearance_open,
-        mode_3d,
-        PlotKind::VectorField,
-        None,
-        bindings,
+        MenuContext::new(mode_3d, PlotKind::VectorField, bindings),
     )
 }
 
@@ -515,17 +533,10 @@ pub fn show_with_plot_kind(
     kind: PlotKind,
     animation_reason: Option<&'static str>,
 ) -> (Option<MenuAction>, bool) {
-    show_with_plot_kind_history(
-        ui,
-        style,
-        screenshot,
-        appearance_open,
-        mode_3d,
-        kind,
-        animation_reason,
-        None,
-        None,
-    )
+    let bindings = crate::interaction::Bindings::default_bindings();
+    let mut context = MenuContext::new(mode_3d, kind, &bindings);
+    context.animation_reason = animation_reason;
+    show_with_context(ui, style, screenshot, appearance_open, context)
 }
 
 /// [`show_with_plot_kind`] with the active interaction bindings.
@@ -540,19 +551,9 @@ pub fn show_with_plot_kind_bindings(
     animation_reason: Option<&'static str>,
     bindings: &crate::interaction::Bindings,
 ) -> (Option<MenuAction>, bool) {
-    show_with_plot_kind_history_bindings(
-        ui,
-        style,
-        screenshot,
-        appearance_open,
-        mode_3d,
-        kind,
-        animation_reason,
-        None,
-        None,
-        None,
-        bindings,
-    )
+    let mut context = MenuContext::new(mode_3d, kind, bindings);
+    context.animation_reason = animation_reason;
+    show_with_context(ui, style, screenshot, appearance_open, context)
 }
 
 /// Wide menu bar with explicit edit-history availability. Undo/Redo stay in
@@ -570,19 +571,12 @@ pub fn show_with_plot_kind_history(
     undo_label: Option<&str>,
     redo_label: Option<&str>,
 ) -> (Option<MenuAction>, bool) {
-    show_with_plot_kind_history_bindings(
-        ui,
-        style,
-        screenshot,
-        appearance_open,
-        mode_3d,
-        kind,
-        animation_reason,
-        None,
-        undo_label,
-        redo_label,
-        &crate::interaction::Bindings::default_bindings(),
-    )
+    let bindings = crate::interaction::Bindings::default_bindings();
+    let mut context = MenuContext::new(mode_3d, kind, &bindings);
+    context.animation_reason = animation_reason;
+    context.undo_label = undo_label;
+    context.redo_label = redo_label;
+    show_with_context(ui, style, screenshot, appearance_open, context)
 }
 
 /// [`show_with_plot_kind_history`] with the active interaction bindings.
@@ -600,26 +594,37 @@ pub fn show_with_plot_kind_history_bindings(
     redo_label: Option<&str>,
     bindings: &crate::interaction::Bindings,
 ) -> (Option<MenuAction>, bool) {
+    let mut context = MenuContext::new(mode_3d, kind, bindings);
+    context.animation_reason = animation_reason;
+    context.copy_formula_reason = copy_formula_reason;
+    context.undo_label = undo_label;
+    context.redo_label = redo_label;
+    show_with_context(ui, style, screenshot, appearance_open, context)
+}
+
+/// Wide menu bar rendered from one [`MenuContext`]. The app passes the live
+/// copy, export and edit-history availability here; the wrappers above supply
+/// plain defaults for tests and legacy callers.
+pub fn show_with_context(
+    ui: &mut egui::Ui,
+    style: &mut AppStyle,
+    screenshot: &Screenshot,
+    appearance_open: &mut bool,
+    context: MenuContext<'_>,
+) -> (Option<MenuAction>, bool) {
     let mut action = None;
     let mut style_changed = false;
     let mut appearance_button = None;
+    let bindings = context.bindings;
+    let mode_3d = context.mode_3d;
+    let kind = context.kind;
 
     egui::MenuBar::new().ui(ui, |ui| {
         style_panel::restore_menu_button_padding(ui);
         for menu in MENUS {
             ui.menu_button(menu.title, |ui| {
                 for item in menu.items {
-                    if add_menu_item(
-                        ui,
-                        item,
-                        bindings,
-                        mode_3d,
-                        kind,
-                        animation_reason,
-                        copy_formula_reason,
-                        undo_label,
-                        redo_label,
-                    ) {
+                    if add_menu_item(ui, item, &context) {
                         action = Some(item.action);
                     }
                 }
@@ -667,7 +672,15 @@ pub fn show_compact(
     screenshot: &Screenshot,
     mode_3d: bool,
 ) -> (Option<MenuAction>, bool) {
-    show_compact_with_plot_kind(ui, screenshot, mode_3d, PlotKind::VectorField, None)
+    show_compact_with_context(
+        ui,
+        screenshot,
+        MenuContext::new(
+            mode_3d,
+            PlotKind::VectorField,
+            &crate::interaction::Bindings::default_bindings(),
+        ),
+    )
 }
 
 /// [`show_compact`] with the active interaction bindings.
@@ -677,13 +690,10 @@ pub fn show_compact_with_bindings(
     mode_3d: bool,
     bindings: &crate::interaction::Bindings,
 ) -> (Option<MenuAction>, bool) {
-    show_compact_with_plot_kind_bindings(
+    show_compact_with_context(
         ui,
         screenshot,
-        mode_3d,
-        PlotKind::VectorField,
-        None,
-        bindings,
+        MenuContext::new(mode_3d, PlotKind::VectorField, bindings),
     )
 }
 
@@ -695,7 +705,10 @@ pub fn show_compact_with_plot_kind(
     kind: PlotKind,
     animation_reason: Option<&'static str>,
 ) -> (Option<MenuAction>, bool) {
-    show_compact_with_plot_kind_history(ui, screenshot, mode_3d, kind, animation_reason, None, None)
+    let bindings = crate::interaction::Bindings::default_bindings();
+    let mut context = MenuContext::new(mode_3d, kind, &bindings);
+    context.animation_reason = animation_reason;
+    show_compact_with_context(ui, screenshot, context)
 }
 
 /// [`show_compact_with_plot_kind`] with the active interaction bindings.
@@ -707,17 +720,9 @@ pub fn show_compact_with_plot_kind_bindings(
     animation_reason: Option<&'static str>,
     bindings: &crate::interaction::Bindings,
 ) -> (Option<MenuAction>, bool) {
-    show_compact_with_plot_kind_history_bindings(
-        ui,
-        screenshot,
-        mode_3d,
-        kind,
-        animation_reason,
-        None,
-        None,
-        None,
-        bindings,
-    )
+    let mut context = MenuContext::new(mode_3d, kind, bindings);
+    context.animation_reason = animation_reason;
+    show_compact_with_context(ui, screenshot, context)
 }
 
 /// Compact bar with explicit edit-history availability (same disabled rule as
@@ -732,17 +737,12 @@ pub fn show_compact_with_plot_kind_history(
     undo_label: Option<&str>,
     redo_label: Option<&str>,
 ) -> (Option<MenuAction>, bool) {
-    show_compact_with_plot_kind_history_bindings(
-        ui,
-        screenshot,
-        mode_3d,
-        kind,
-        animation_reason,
-        None,
-        undo_label,
-        redo_label,
-        &crate::interaction::Bindings::default_bindings(),
-    )
+    let bindings = crate::interaction::Bindings::default_bindings();
+    let mut context = MenuContext::new(mode_3d, kind, &bindings);
+    context.animation_reason = animation_reason;
+    context.undo_label = undo_label;
+    context.redo_label = redo_label;
+    show_compact_with_context(ui, screenshot, context)
 }
 
 /// [`show_compact_with_plot_kind_history`] with the active interaction bindings.
@@ -758,9 +758,24 @@ pub fn show_compact_with_plot_kind_history_bindings(
     redo_label: Option<&str>,
     bindings: &crate::interaction::Bindings,
 ) -> (Option<MenuAction>, bool) {
+    let mut context = MenuContext::new(mode_3d, kind, bindings);
+    context.animation_reason = animation_reason;
+    context.copy_formula_reason = copy_formula_reason;
+    context.undo_label = undo_label;
+    context.redo_label = redo_label;
+    show_compact_with_context(ui, screenshot, context)
+}
+
+/// Compact bar rendered from one [`MenuContext`].
+pub fn show_compact_with_context(
+    ui: &mut egui::Ui,
+    screenshot: &Screenshot,
+    context: MenuContext<'_>,
+) -> (Option<MenuAction>, bool) {
     let mut action = None;
     let style_changed = false;
     let touch = crate::ui::layout::TOUCH_TARGET;
+    let bindings = context.bindings;
 
     ui.spacing_mut().interact_size.y = touch;
     ui.horizontal_wrapped(|ui| {
@@ -779,17 +794,7 @@ pub fn show_compact_with_plot_kind_history_bindings(
                     if item.action == MenuAction::OpenAppearance {
                         continue;
                     }
-                    if add_menu_item(
-                        ui,
-                        item,
-                        bindings,
-                        mode_3d,
-                        kind,
-                        animation_reason,
-                        copy_formula_reason,
-                        undo_label,
-                        redo_label,
-                    ) {
+                    if add_menu_item(ui, item, &context) {
                         action = Some(item.action);
                     }
                 }

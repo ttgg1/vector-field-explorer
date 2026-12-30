@@ -117,31 +117,24 @@ impl VfApp {
         };
         let copy_formula_reason = menu::copy_formula_reason(&self.state);
         let top_response = egui::Panel::top("top_bar").show(ui, |ui| {
+            let menu_context = top_bar::MenuContext {
+                bindings: &self.interaction.bindings,
+                mode_3d: self.state.mode_3d,
+                kind: self.state.plot.kind,
+                animation_reason,
+                copy_formula_reason,
+                undo_label: self.history.undo_label(),
+                redo_label: self.history.redo_label(),
+            };
             let (action, changed) = if plan.compact_top_bar {
-                top_bar::show_compact_with_plot_kind_history_bindings(
-                    ui,
-                    &self.screenshot,
-                    self.state.mode_3d,
-                    self.state.plot.kind,
-                    animation_reason,
-                    copy_formula_reason,
-                    self.history.undo_label(),
-                    self.history.redo_label(),
-                    &self.interaction.bindings,
-                )
+                top_bar::show_compact_with_context(ui, &self.screenshot, menu_context)
             } else {
-                top_bar::show_with_plot_kind_history_bindings(
+                top_bar::show_with_context(
                     ui,
                     &mut self.style,
                     &self.screenshot,
                     &mut self.appearance_open,
-                    self.state.mode_3d,
-                    self.state.plot.kind,
-                    animation_reason,
-                    copy_formula_reason,
-                    self.history.undo_label(),
-                    self.history.redo_label(),
-                    &self.interaction.bindings,
+                    menu_context,
                 )
             };
             style_changed = changed;

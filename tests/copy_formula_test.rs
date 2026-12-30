@@ -1,6 +1,7 @@
 //! Issue #423: Copy formula copies the active model source or disables with a
-//! clear reason. Every field mode, plot kind, and normal entry point is pinned
-//! here through the real app, menu, and shortcut paths.
+//! clear reason. Every `FieldMode` × `PlotKind` combination is exercised through
+//! the real app menu (wide and compact) and shortcut paths, plus the disabled
+//! tooltip/toast and empty-draft states. No command palette exists on BASE.
 
 use eframe::egui;
 
@@ -12,6 +13,8 @@ use vector_field_explorer::source_scene::FieldMode;
 use vector_field_explorer::ui::layout::COMPACT_WIDTH;
 use vector_field_explorer::ui::top_bar::HAMBURGER_LABEL;
 
+// Deliberately pinned independently of the production constant so any
+// user-facing wording drift fails the UX-text tests.
 const COPY_REASON: &str =
     "No formula source in this mode; switch to Formula or a Curve/Surface plot to copy.";
 
@@ -206,37 +209,39 @@ fn painted_text(output: &egui::FullOutput) -> String {
 
 #[test]
 fn shortcut_copies_formula_draft_curve_and_surface_sources() {
-    let mut h = Harness::new(1200.0);
-    h.idle();
+    for width in [1200.0, 390.0] {
+        let mut h = Harness::new(width);
+        h.idle();
 
-    assert!(h.app.state.set_formula("(-y, x)".into()));
-    h.clear_clipboard();
-    let out = h.press_copy_shortcut();
-    assert_eq!(h.clipboard, vec!["(-y, x)"]);
-    assert!(h.app.screenshot.toast_text().is_none());
-    assert!(!painted_text(&out).contains(COPY_REASON));
+        assert!(h.app.state.set_formula("(-y, x)".into()));
+        h.clear_clipboard();
+        let out = h.press_copy_shortcut();
+        assert_eq!(h.clipboard, vec!["(-y, x)"]);
+        assert!(h.app.screenshot.toast_text().is_none());
+        assert!(!painted_text(&out).contains(COPY_REASON));
 
-    let draft = ")( not a formula";
-    assert!(h.app.state.set_formula(draft.into()));
-    h.clear_clipboard();
-    let _ = h.press_copy_shortcut();
-    assert_eq!(
-        h.clipboard,
-        vec![draft],
-        "Copy formula copies the current draft text even when it does not parse"
-    );
+        let draft = ")( not a formula";
+        assert!(h.app.state.set_formula(draft.into()));
+        h.clear_clipboard();
+        let _ = h.press_copy_shortcut();
+        assert_eq!(
+            h.clipboard,
+            vec![draft],
+            "Copy formula copies the current draft text even when it does not parse"
+        );
 
-    assert!(h.app.state.set_plot_kind(PlotKind::Curve2D));
-    assert!(h.app.state.set_active_source("sin(2*x)+0.5".into()));
-    h.clear_clipboard();
-    let _ = h.press_copy_shortcut();
-    assert_eq!(h.clipboard, vec!["sin(2*x)+0.5"]);
+        assert!(h.app.state.set_plot_kind(PlotKind::Curve2D));
+        assert!(h.app.state.set_active_source("sin(2*x)+0.5".into()));
+        h.clear_clipboard();
+        let _ = h.press_copy_shortcut();
+        assert_eq!(h.clipboard, vec!["sin(2*x)+0.5"]);
 
-    assert!(h.app.state.set_plot_kind(PlotKind::Surface3D));
-    assert!(h.app.state.set_active_source("exp(-(x^2+y^2))+0.25".into()));
-    h.clear_clipboard();
-    let _ = h.press_copy_shortcut();
-    assert_eq!(h.clipboard, vec!["exp(-(x^2+y^2))+0.25"]);
+        assert!(h.app.state.set_plot_kind(PlotKind::Surface3D));
+        assert!(h.app.state.set_active_source("exp(-(x^2+y^2))+0.25".into()));
+        h.clear_clipboard();
+        let _ = h.press_copy_shortcut();
+        assert_eq!(h.clipboard, vec!["exp(-(x^2+y^2))+0.25"]);
+    }
 }
 
 #[test]
@@ -263,70 +268,79 @@ fn copy_formula_copies_empty_active_drafts_without_falling_back() {
 
 #[test]
 fn shortcut_disables_copy_formula_for_every_non_formula_vector_mode_and_recovers() {
-    for mode in NON_FORMULA_MODES {
-        let mut h = Harness::new(1200.0);
-        assert!(h.app.state.set_formula("(y, x)".into()));
-        assert!(h.app.state.set_field_mode(mode));
-        h.idle();
+    for width in [1200.0, 390.0] {
+        for mode in NON_FORMULA_MODES {
+            let mut h = Harness::new(width);
+            assert!(h.app.state.set_formula("(y, x)".into()));
+            assert!(h.app.state.set_field_mode(mode));
+            h.idle();
 
-        h.clear_clipboard();
-        let out = h.press_copy_shortcut();
-        assert!(
-            h.clipboard.is_empty(),
-            "{mode:?} must not copy the hidden stale formula; copied {:?}",
-            h.clipboard
-        );
-        assert_eq!(
-            h.app.screenshot.toast_text(),
-            Some(COPY_REASON),
-            "{mode:?} must report why Copy formula is unavailable"
-        );
-        assert!(
-            painted_text(&out).contains(COPY_REASON),
-            "{mode:?} must show the unavailable reason in the top bar"
-        );
-        assert_eq!(h.app.state.formula, "(y, x)");
+            h.clear_clipboard();
+            let out = h.press_copy_shortcut();
+            assert!(
+                h.clipboard.is_empty(),
+                "{mode:?} at width {width} must not copy the hidden stale formula; copied {:?}",
+                h.clipboard
+            );
+            assert_eq!(
+                h.app.screenshot.toast_text(),
+                Some(COPY_REASON),
+                "{mode:?} at width {width} must report why Copy formula is unavailable"
+            );
+            assert!(
+                painted_text(&out).contains(COPY_REASON),
+                "{mode:?} at width {width} must show the unavailable reason in the top bar"
+            );
+            assert_eq!(h.app.state.formula, "(y, x)");
 
-        assert!(h.app.state.set_field_mode(FieldMode::Formula));
-        assert!(h.app.state.set_formula("(x, -y)".into()));
-        h.clear_clipboard();
-        let _ = h.press_copy_shortcut();
-        assert_eq!(
-            h.clipboard,
-            vec!["(x, -y)"],
-            "{mode:?} must recover when switching back to Formula"
-        );
+            assert!(h.app.state.set_field_mode(FieldMode::Formula));
+            assert!(h.app.state.set_formula("(x, -y)".into()));
+            h.clear_clipboard();
+            let _ = h.press_copy_shortcut();
+            assert_eq!(
+                h.clipboard,
+                vec!["(x, -y)"],
+                "{mode:?} at width {width} must recover when switching back to Formula"
+            );
+        }
     }
 }
 
 #[test]
-fn scalar_plot_source_is_copied_even_after_non_formula_field_mode() {
-    for mode in [FieldMode::Sources, FieldMode::Ode] {
-        let mut h = Harness::new(1200.0);
-        assert!(h.app.state.set_formula("(y, x)".into()));
-        assert!(h.app.state.set_field_mode(mode));
-        assert!(h.app.state.is_vector_mode());
-        assert!(h.app.state.set_plot_kind(PlotKind::Curve2D));
-        assert!(h.app.state.set_active_source("cos(x)".into()));
-        h.idle();
+fn scalar_plot_source_is_copied_for_every_non_formula_field_mode_and_plot_kind() {
+    for width in [1200.0, 390.0] {
+        for mode in NON_FORMULA_MODES {
+            for (kind, source) in [
+                (PlotKind::Curve2D, "cos(x)"),
+                (PlotKind::Surface3D, "x + y"),
+            ] {
+                let mut h = Harness::new(width);
+                assert!(h.app.state.set_formula("(y, x)".into()));
+                assert!(h.app.state.set_field_mode(mode));
+                assert!(h.app.state.set_plot_kind(kind));
+                assert!(h.app.state.set_active_source(source.into()));
+                h.idle();
 
-        h.clear_clipboard();
-        let _ = h.press_copy_shortcut();
-        assert_eq!(
-            h.clipboard,
-            vec!["cos(x)"],
-            "{mode:?} scalar plot must copy the active Curve source"
-        );
+                h.clear_clipboard();
+                let _ = h.press_copy_shortcut();
+                assert_eq!(
+                    h.clipboard,
+                    vec![source],
+                    "{mode:?} {kind:?} at width {width} must copy the active scalar source"
+                );
 
-        assert!(h.app.state.set_plot_kind(PlotKind::VectorField));
-        h.idle();
-        h.clear_clipboard();
-        let _ = h.press_copy_shortcut();
-        assert!(
-            h.clipboard.is_empty(),
-            "{mode:?} returning to its vector mode must disable Copy formula again"
-        );
-        assert_eq!(h.app.screenshot.toast_text(), Some(COPY_REASON));
+                assert!(h.app.state.set_plot_kind(PlotKind::VectorField));
+                h.idle();
+                h.clear_clipboard();
+                let out = h.press_copy_shortcut();
+                assert!(
+                    h.clipboard.is_empty(),
+                    "{mode:?} {kind:?} at width {width} returning to vector mode must disable Copy formula again"
+                );
+                assert_eq!(h.app.screenshot.toast_text(), Some(COPY_REASON));
+                assert!(painted_text(&out).contains(COPY_REASON));
+            }
+        }
     }
 }
 
@@ -402,6 +416,28 @@ fn menu_copies_or_disables_for_every_field_mode_and_plot_kind() {
                 None,
                 &format!("{mode:?} vector"),
             );
+            menu_case(
+                width,
+                |app| {
+                    assert!(app.state.set_formula("(y, x)".into()));
+                    assert!(app.state.set_field_mode(mode));
+                    assert!(app.state.set_plot_kind(PlotKind::Curve2D));
+                    assert!(app.state.set_active_source("sin(x)".into()));
+                },
+                Some("sin(x)"),
+                &format!("{mode:?} Curve2D"),
+            );
+            menu_case(
+                width,
+                |app| {
+                    assert!(app.state.set_formula("(y, x)".into()));
+                    assert!(app.state.set_field_mode(mode));
+                    assert!(app.state.set_plot_kind(PlotKind::Surface3D));
+                    assert!(app.state.set_active_source("x + y".into()));
+                },
+                Some("x + y"),
+                &format!("{mode:?} Surface3D"),
+            );
         }
     }
 }
@@ -409,21 +445,23 @@ fn menu_copies_or_disables_for_every_field_mode_and_plot_kind() {
 #[test]
 fn disabled_menu_item_tooltip_states_the_reason_and_enablement() {
     for width in [1200.0, 390.0] {
-        let mut h = Harness::new(width);
-        assert!(h.app.state.set_formula("(y, x)".into()));
-        assert!(h.app.state.set_field_mode(FieldMode::Sources));
-        let item = h.open_copy_menu();
-        assert!(item.disabled);
+        for mode in NON_FORMULA_MODES {
+            let mut h = Harness::new(width);
+            assert!(h.app.state.set_formula("(y, x)".into()));
+            assert!(h.app.state.set_field_mode(mode));
+            let item = h.open_copy_menu();
+            assert!(item.disabled, "{mode:?} at width {width} must be disabled");
 
-        let _ = h.frame(vec![egui::Event::PointerMoved(item.rect.center())]);
-        let mut text = String::new();
-        for _ in 0..60 {
-            let out = h.frame(Vec::new());
-            text.push_str(&painted_text(&out));
+            let _ = h.frame(vec![egui::Event::PointerMoved(item.rect.center())]);
+            let mut text = String::new();
+            for _ in 0..60 {
+                let out = h.frame(Vec::new());
+                text.push_str(&painted_text(&out));
+            }
+            assert!(
+                text.contains(COPY_REASON),
+                "disabled Copy formula tooltip for {mode:?} at width {width} must state the reason and enablement"
+            );
         }
-        assert!(
-            text.contains(COPY_REASON),
-            "disabled Copy formula tooltip at width {width} must state the reason and enablement"
-        );
     }
 }
