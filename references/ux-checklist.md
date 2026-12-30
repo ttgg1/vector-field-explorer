@@ -5,6 +5,12 @@ Implementer and reviewer checks for user-facing and UI work. The policy gate is
 [the investigation workspace design](../docs/superpowers/specs/2026-12-27-investigation-workspace-design.md#interaction-baseline).
 Check each applicable item and record its evidence status.
 
+## UI heuristics
+
+`ui-ux-pro-max` is an optional, advisory source of interaction heuristics, not
+a dependency, mandatory skill or override of project constraints; see the
+[UI heuristics boundary](workflow.md#ui-heuristics).
+
 ## Implementer checks
 
 - [ ] **Selection and consequence.** The UI shows what is selected and what an
