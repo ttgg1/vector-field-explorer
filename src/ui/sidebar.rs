@@ -4285,6 +4285,21 @@ fn extent_or_previous(value: f32, previous: f32) -> f32 {
 /// Plane-by-plane is deliberately absent: its index commits on slider release
 /// (ticket 23), not once per frame, so it has its own handoff in `show`.
 pub fn apply(state: &mut State, controls: &mut Controls) {
+    apply_display(state, controls);
+    // The Scalar analysis drafts belong to the vector Scalar view. A plot kind
+    // where the scalar view is inert must not rewrite the persisted gradient
+    // frame or commit display-only drafts as a side effect.
+    if state.scalar_view_applicable() {
+        controls.scalar_analysis.sync(state);
+        controls.scalar_analysis.commit_series(state);
+        controls.scalar_analysis.commit_gradient(state);
+    }
+}
+
+/// Apply only the display-side controls, leaving durable scalar-analysis
+/// overlays and other document data untouched. Shared by the normal sidebar
+/// handoff and Reset all controls.
+pub fn apply_display(state: &mut State, controls: &mut Controls) {
     state.set_density(controls.density);
     state.set_arrow_scale(controls.arrow_scale);
     state.set_arrow_opacity(controls.arrow_opacity);
@@ -4364,14 +4379,6 @@ pub fn apply(state: &mut State, controls: &mut Controls) {
         extent_or_previous(controls.domain_max.z, state.domain.max.z),
     );
     state.set_domain(domain_min, domain_max);
-    // The Scalar analysis drafts belong to the vector Scalar view. A plot kind
-    // where the scalar view is inert must not rewrite the persisted gradient
-    // frame or commit display-only drafts as a side effect.
-    if state.scalar_view_applicable() {
-        controls.scalar_analysis.sync(state);
-        controls.scalar_analysis.commit_series(state);
-        controls.scalar_analysis.commit_gradient(state);
-    }
     apply_scalar_controls(state, controls);
 
     controls.density = state.density;

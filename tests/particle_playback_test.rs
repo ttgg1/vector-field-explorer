@@ -12,6 +12,7 @@ use crate::support;
 
 use vector_field_explorer::camera::OrbitCamera;
 use vector_field_explorer::domain::Domain;
+use vector_field_explorer::edit_history::EditScope;
 use vector_field_explorer::field::FieldExpr;
 use vector_field_explorer::fly_camera::FlyCamera;
 use vector_field_explorer::particles::{AdvectSettings, Particles, advect, count, spawn};
@@ -510,11 +511,12 @@ fn the_transport_strip_shows_play_reset_time_and_speed_and_toggles() {
 }
 
 #[test]
-fn reset_all_controls_restores_a_fresh_clock() {
+fn reset_simulation_menu_action_delegates_to_the_app_reset_seam() {
     let mut clock = SimClock::default();
     clock.set_speed(2.5);
     clock.advance(0.05);
     clock.set_playing(false);
+    let before = clock;
 
     let mut layout = LayoutState::default();
     let mut orbit = OrbitCamera::default();
@@ -523,7 +525,7 @@ fn reset_all_controls_restores_a_fresh_clock() {
     let mut state = State::new(false);
     let mut controls = Controls::new();
     let effect = menu::apply_action(
-        MenuAction::ResetAllControls,
+        MenuAction::ResetSimulation,
         &mut UiState {
             layout: &mut layout,
             orbit: &mut orbit,
@@ -534,11 +536,12 @@ fn reset_all_controls_restores_a_fresh_clock() {
             clock: &mut clock,
         },
     );
-    assert_eq!(effect, menu::SideEffect::None);
-    assert_eq!(clock.time, 0.0, "reset controls returns time to zero");
-    assert!(clock.playing, "and starts playing");
-    assert_eq!(clock.speed, 1.0, "and restores 1x speed");
-    assert_eq!(clock.step_dt(), 0.0);
+    assert_eq!(effect, menu::SideEffect::ResetScope(EditScope::Simulation));
+    assert_eq!(
+        clock, before,
+        "the pure menu seam leaves the fresh clock reset to the app reset seam",
+    );
+    assert_eq!(state.time, 0.0, "and leaves the state mirror to the app");
 }
 
 #[test]

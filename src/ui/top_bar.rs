@@ -334,18 +334,25 @@ fn add_menu_item(
         MenuAction::Redo if redo_label.is_none() => Some("Nothing to redo"),
         _ => None,
     };
+    let scope_tip = menu::action_tooltip(item.action);
     let response = match reason {
         Some(reason) => ui.add_enabled(false, button).on_disabled_hover_text(reason),
         None => {
             let response = ui.add(button);
             // The menu row already carries the name; the tooltip repeats it
             // with the keyboard path so the label is readable before clicking.
-            match (named.as_deref(), shortcut) {
-                (Some(label), Some(shortcut)) => {
-                    response.on_hover_text(format!("{label} ({shortcut})"))
-                }
-                (Some(label), None) => response.on_hover_text(label),
-                _ => response,
+            // Reset actions show their explicit scope instead.
+            let tooltip =
+                scope_tip
+                    .map(str::to_owned)
+                    .or_else(|| match (named.as_deref(), shortcut) {
+                        (Some(label), Some(shortcut)) => Some(format!("{label} ({shortcut})")),
+                        (Some(label), None) => Some(label.to_owned()),
+                        _ => None,
+                    });
+            match tooltip {
+                Some(tooltip) => response.on_hover_text(tooltip),
+                None => response,
             }
         }
     };

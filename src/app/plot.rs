@@ -693,8 +693,14 @@ impl PlotAppHarness<'_> {
     }
 
     pub fn reset_all(&mut self) {
-        self.app
-            .apply_menu_action(MenuAction::ResetAllControls, &egui::Context::default());
+        let ctx = egui::Context::default();
+        for action in [
+            MenuAction::ResetWorkspace,
+            MenuAction::ResetAllControls,
+            MenuAction::ResetSimulation,
+        ] {
+            self.app.apply_menu_action(action, &ctx);
+        }
     }
 
     pub fn menu_svg_export(&mut self, ctx: &egui::Context) {

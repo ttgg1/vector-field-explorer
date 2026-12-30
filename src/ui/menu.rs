@@ -17,7 +17,7 @@ use crate::interaction::{Bindings, InteractionAction, KeyChord};
 use crate::render::Camera;
 use crate::sim_clock::SimClock;
 use crate::ui::layout::LayoutState;
-use crate::ui::sidebar::{self, Controls};
+use crate::ui::sidebar::Controls;
 use crate::view_command;
 use crate::viewmodel::State;
 
@@ -81,6 +81,7 @@ menu_actions! {
     ResetSimulation,
     ResetDocument,
     ResetAllControls,
+    ResetWorkspace,
     ToggleControls,
     #[cfg(not(target_arch = "wasm32"))]
     ToggleCas,
@@ -133,6 +134,10 @@ pub enum SideEffect {
     Redo,
     /// Run the one recorded scoped-reset seam in the app.
     ResetScope(EditScope),
+    /// Reset the sidebar's view/display controls through the app reset seam.
+    ResetAllControls,
+    /// Reset mode scenes, plot state and the CAS session through the app seam.
+    ResetWorkspace,
 }
 
 /// One entry in a dropdown. The shortcut hint (if any) is looked up in
@@ -198,12 +203,16 @@ pub const MENUS: &[Menu] = &[
                 action: MenuAction::ResetSimulation,
             },
             MenuItem {
-                label: "Reset document",
-                action: MenuAction::ResetDocument,
-            },
-            MenuItem {
                 label: "Reset all controls",
                 action: MenuAction::ResetAllControls,
+            },
+            MenuItem {
+                label: "Reset workspace",
+                action: MenuAction::ResetWorkspace,
+            },
+            MenuItem {
+                label: "Reset document",
+                action: MenuAction::ResetDocument,
             },
         ],
     },
@@ -467,7 +476,7 @@ pub struct UiState<'a> {
     pub camera: &'a mut Camera,
     pub state: &'a mut State,
     pub controls: &'a mut Controls,
-    /// The one simulation clock (ticket 26): `Reset all controls` returns it to
+    /// The one simulation clock (ticket 26): `Reset simulation` returns it to
     /// a fresh session's time 0, playing, 1x.
     pub clock: &'a mut SimClock,
 }
@@ -487,6 +496,31 @@ pub fn reset_camera_pose(
     *camera = Camera::default();
 }
 
+/// Scope text shown on hover for reset actions, matching their labels.
+pub fn action_tooltip(action: MenuAction) -> Option<&'static str> {
+    Some(match action {
+        MenuAction::ResetColorScope => {
+            "Resets only the colour mapping: palette, ramp, scale, quantity and range. Leaves the active saved scene untouched and unbinds it. One undoable step."
+        }
+        MenuAction::ResetSimulation => {
+            "Resets runtime simulation only: restarts the clock at 0, playing, 1x, clears particles and click seeds. Not undoable."
+        }
+        MenuAction::ResetAllControls => {
+            "Resets view/display controls: arrows, colour, domain, streamlines, particles and fly mode. Turning particles off clears the live particle cloud; keeps formula, mode scenes, plot, CAS, camera pose, clock and click seeds. One undoable step."
+        }
+        MenuAction::ResetWorkspace => {
+            "Clears mode scenes (Sources, Induction, ODE, Materials, Maxwell), plot state and the native CAS session, returning to Formula. Keeps formula, parameters, camera, controls, clock and runtime simulation. One undoable document step; CAS stays cleared."
+        }
+        MenuAction::ResetDocument => {
+            "Resets the whole document: all mode scenes, formula, parameters, overlays, camera, display controls and plot. Preserves the CAS session, clock and click seeds; resetting particles and streamlines off clears the live particle cloud. One undoable step."
+        }
+        MenuAction::ResetCamera => {
+            "Resets the camera pose to its default and leaves fly mode. One undoable step."
+        }
+        _ => return None,
+    })
+}
+
 /// Apply `action` to the UI state and report what the app must still do.
 pub fn apply_action(action: MenuAction, ui: &mut UiState<'_>) -> SideEffect {
     match action {
@@ -500,23 +534,8 @@ pub fn apply_action(action: MenuAction, ui: &mut UiState<'_>) -> SideEffect {
         MenuAction::ResetColorScope => SideEffect::ResetScope(EditScope::Color),
         MenuAction::ResetSimulation => SideEffect::ResetScope(EditScope::Simulation),
         MenuAction::ResetDocument => SideEffect::ResetScope(EditScope::All),
-        MenuAction::ResetAllControls => {
-            // The Controls panel's knobs, not the field itself: the formula is
-            // the document, the controls are how it is displayed.
-            *ui.controls = Controls::new();
-            // Ticket 65: the Camera section's fly toggle is also a control.
-            // Clear the real camera too, otherwise the app's pre-sidebar
-            // mirror sync would silently restore it from the still-active fly
-            // mode and the reset would look undone.
-            *ui.fly = None;
-            sidebar::apply(ui.state, ui.controls);
-            // The transport is session state, not part of the Controls panel,
-            // but "Reset all controls" means a fresh session: time 0, playing,
-            // 1x. The particle cloud itself is left alone.
-            *ui.clock = SimClock::default();
-            ui.state.set_time(0.0);
-            SideEffect::None
-        }
+        MenuAction::ResetAllControls => SideEffect::ResetAllControls,
+        MenuAction::ResetWorkspace => SideEffect::ResetWorkspace,
         #[cfg(not(target_arch = "wasm32"))]
         MenuAction::ToggleCas => {
             ui.layout.toggle_cas();

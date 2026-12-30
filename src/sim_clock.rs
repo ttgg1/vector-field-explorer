@@ -2,7 +2,7 @@
 //!
 //! Consumers are particles (ticket 26), time-dependent vector fields, and an
 //! active time-dependent scalar plot. The clock is transient — it is never
-//! persisted — so a fresh session and `Reset all controls` both start at time
+//! persisted — so a fresh session and `Reset simulation` both start at time
 //! 0, playing, at 1x.
 //!
 //! The frame step is clamped to [`MAX_STEP`] so a long idle gap or a window
@@ -19,7 +19,7 @@ pub const MAX_STEP: f32 = 1.0 / 20.0;
 /// Slowest and fastest transport speed, a multiple of real time.
 pub const MIN_SPEED: f32 = 0.1;
 pub const MAX_SPEED: f32 = 3.0;
-/// Speed a fresh clock and `Reset all controls` use.
+/// Speed a fresh clock and `Reset simulation` use.
 pub const DEFAULT_SPEED: f32 = 1.0;
 
 /// The transport's state: elapsed simulated time, whether it runs, and its
@@ -153,7 +153,7 @@ impl SimClock {
         self.step = 0.0;
     }
 
-    /// Restore a fresh clock: time 0, playing, 1x. `Reset all controls` uses
+    /// Restore a fresh clock: time 0, playing, 1x. `Reset simulation` uses
     /// this, matching a fresh session.
     pub fn reset(&mut self) {
         *self = SimClock::default();

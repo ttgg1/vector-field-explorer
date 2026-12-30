@@ -1081,6 +1081,11 @@ scoped resets without touching persistence or the renderer.
   the Edit menu's colour/simulation/document actions and the View menu's
   `Reset camera` action. The pure menu seam only reports
   `SideEffect::ResetScope(scope)`; it does not duplicate any reset.
+- `VfApp::reset_all_controls()` — resets the sidebar display controls only and
+  records one `reset all controls` entry; `VfApp::reset_workspace()` clears
+  mode scenes, plot state and the native CAS session back to Formula and
+  records one `reset workspace` entry. The menu reports
+  `SideEffect::ResetAllControls` / `SideEffect::ResetWorkspace`.
 - App-private `capture_document(&State, &OrbitCamera) -> EditSnapshot` and
   `apply_document(&EditSnapshot, &mut State, &mut Controls, &mut OrbitCamera,
   &mut Option<FlyCamera>)`; the snapshot is `ViewRecord` + `ParameterSet` +
@@ -1129,12 +1134,24 @@ scoped resets without touching persistence or the renderer.
   bound scene with it. Only an explicit load re-binds; saving under a name
   creates a separate entry. Fly pose, time, particles and layout are never in a
   snapshot.
-- `Color`, `Camera` and `All` reset one document scope and are recorded once,
-  named `reset colour` / `reset camera` / `reset document`; `All` also unbinds
-  the active saved scene (`reset_all_document`), for the same reason as
-  undo/redo. `Simulation` resets
-  runtime state (clock time zero, particles and click bursts cleared) and is
-  undo-free because the snapshot cannot see it.
+- Reset scopes: `Color`, `Camera`, `Reset all controls`, `Reset workspace` and
+  `All` change the document, unbind the active saved scene before mutating so
+  the next sync cannot overwrite it, and record exactly one entry named
+  `reset colour` / `reset camera` / `reset all controls` / `reset workspace` /
+  `reset document`. `Color` changes only colour mapping. `Camera` resets the
+  orbit/2D pose and leaves fly. `Reset all controls` resets sidebar display
+  controls (turning streamlines/particles off, so the live particle cloud
+  clears on the next simulation frame) while keeping formula, mode scenes,
+  plot, CAS, camera pose, clock and click seeds. `Reset workspace` clears mode
+  scenes, plot state and the native CAS session, returning to Formula while
+  keeping formula, parameters, camera/fly, controls, clock and runtime
+  simulation; undo restores the document but not CAS. `All` (`Reset document`)
+  replaces the whole document with a fresh 2D session while preserving the CAS
+  session, clock, simulation time and click seeds (resetting particle display
+  off clears the live cloud). `Simulation` resets runtime state (fresh clock at
+  time zero, playing, 1x; particle cloud and click bursts cleared) and is
+  undo-free because the snapshot cannot see it; it keeps the saved-scene
+  binding.
   `State::reset_color_scope` bumps `plot.generation` once and marks dirty once;
   `State::reset_document` replaces the state with a fresh 2D session.
 
@@ -1143,6 +1160,8 @@ one entry and undo restores the value, idle/simulation frames record nothing,
 settings save and export queueing leave history and cursor alone, a rejected
 parameter commit records nothing, each scoped reset preserves the others, and
 `apply(capture(document))` is a no-op for a changed document.
+`tests/reset_scope_test.rs` pins the reset scope matrix across every field
+mode, plot kinds, CAS, clock/particles, camera and saved-scene binding.
 `tests/edit_history_named_test.rs` pins the named label through a real drag,
 undo/redo, keyboard chords, the Edit menu label/shortcut, camera navigation and
 playback staying out of history, and the named reset entries.
@@ -5205,7 +5224,7 @@ animated induction scene.
 - `clamp_time(max)` shortens time to `max` and pauses once when it clamped;
   `seek(time)` clamps non-negative, clears the step and pauses. Ode uses both
   for duration-bounded playback and its Step action.
-- The clock is transient: a fresh session and `Reset all controls` start at
+- The clock is transient: a fresh session and `Reset simulation` start at
   time 0, playing, 1×. Ode clears `loop_period` on mode entry.
 
 **Pinned by.** `tests/particle_playback_test.rs` (17 tests):
@@ -5214,7 +5233,7 @@ animated induction scene.
 `the_clock_holds_without_a_consumer_and_resumes_from_the_held_time`,
 `speed_scales_the_simulated_step`, `transport_is_visible_only_with_a_clock_consumer`,
 `space_toggles_only_when_visible_and_never_while_typing`,
-`reset_all_controls_restores_a_fresh_clock`, etc.
+`reset_simulation_menu_action_delegates_to_the_app_reset_seam`, etc.
 
 **Limitations.** One clock for everything (ADR 0002); features that need their
 own time base require a new ADR. It is not persisted.
@@ -7353,11 +7372,11 @@ them.
   only the reserved Undo/Redo pair and the display-only fly hint.
 - Shortcut matching is exact: extra modifiers do not fire a plain shortcut.
 - All shortcuts except Ctrl+Q are inert while a text field has focus.
-- `MENUS`: File (screenshot, quit), Edit (undo, redo, copy formula, colour/
-  simulation/document resets, reset all controls), View (toggle controls,
-  toggle presets, reset layout, reset camera, appearance, toggle/open
-  interaction), Help (keyboard & mouse, about). Fly is toggled by C and the
-  sidebar Camera section, not a menu item.
+- `MENUS`: File (screenshot, quit), Edit (undo, redo, copy formula, colour
+  scope, simulation, all controls, workspace and document resets), View
+  (toggle controls, toggle presets, reset layout, reset camera, appearance,
+  toggle/open interaction), Help (keyboard & mouse, about). Fly is toggled by C
+  and the sidebar Camera section, not a menu item.
 - Defaults: Ctrl+B Controls, Ctrl+P Presets, Ctrl+Shift+A Appearance panel,
   Ctrl+Shift+L Interaction panel, Ctrl+Q quit, Ctrl+Shift+S screenshot,
   Ctrl+Shift+C copy formula, C fly, F1 help. The labels are derived from the
@@ -7365,8 +7384,12 @@ them.
 - `apply_action` mutates only `UiState`; app-only work is returned as a
   `SideEffect` (open popover, show help/about, screenshot, quit, copy, reset
   ids, and `ResetScope`).
-- `ResetAllControls` resets the Controls mirror, clears fly, reapplies, and
-  resets the clock, but does not change the formula.
+- `ResetAllControls` reports `SideEffect::ResetAllControls` and the app seam
+  resets display controls without changing formula or other durable scenes.
+  `ResetWorkspace` reports `SideEffect::ResetWorkspace` and the app seam clears
+  mode scenes, plot state and native CAS back to Formula. Neither mutates
+  `UiState` directly. `action_tooltip` carries the tested scope text for every
+  reset action and the menu renders it on hover.
 - `ResetLayout` resets the persisted layout and asks for fresh panel ids.
   `ResetCamera` reports `SideEffect::ResetScope(EditScope::Camera)`; the app's
   one reset seam leaves fly, restores the default orbit/2D pose and clears the
@@ -7380,7 +7403,8 @@ them.
 `no_action_has_more_than_one_menu_home`,
 `shortcuts_stay_out_of_text_fields_except_quit`,
 `extra_modifiers_do_not_fire_the_plain_shortcuts`,
-`reset_all_controls_returns_the_sidebar_knobs_without_touching_the_formula`,
+`reset_all_controls_delegates_its_scope_to_the_app_seam`,
+`reset_menu_scopes_are_described_before_activation`,
 `the_help_menu_entry_opens_the_full_help_window`; live labels and routing by
 `tests/interaction_routing_test.rs`.
 

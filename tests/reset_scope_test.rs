@@ -1,0 +1,920 @@
+//! Issue #422: the reset menu actions must match their labels and scopes.
+//!
+//! These tests drive the real app seam and check the document/history
+//! boundaries across modes, CAS, plot kinds, runtime state and saved scenes.
+
+use eframe::egui;
+use glam::Vec3;
+
+use crate::support;
+
+use vector_field_explorer::VfApp;
+use vector_field_explorer::camera::OrbitCamera;
+use vector_field_explorer::colormap::Colormap;
+use vector_field_explorer::field_probe::{GaussianSurface, SurfaceKind};
+use vector_field_explorer::fly_camera::FlyCamera;
+use vector_field_explorer::induction::InductionScene;
+use vector_field_explorer::material::MaterialScene;
+use vector_field_explorer::maxwell::MaxwellScene;
+use vector_field_explorer::ode::OdeScene;
+use vector_field_explorer::parameters::{Parameter, ParameterSet};
+use vector_field_explorer::plot::PlotKind;
+use vector_field_explorer::plot_state::PlotState;
+use vector_field_explorer::render::Camera;
+use vector_field_explorer::scene_document::{SceneCamera, SceneDocument};
+use vector_field_explorer::sim_clock::SimClock;
+use vector_field_explorer::source_scene::FieldMode;
+use vector_field_explorer::source_scene::{SourceKindTag, SourceScene};
+use vector_field_explorer::ui::menu::MenuAction;
+use vector_field_explorer::ui::presets::PresetPanel;
+use vector_field_explorer::viewmodel::{DEFAULT_DENSITY_2D, LeftClickAction, State};
+
+const MODES: [FieldMode; 6] = [
+    FieldMode::Formula,
+    FieldMode::Sources,
+    FieldMode::Induction,
+    FieldMode::Ode,
+    FieldMode::Materials,
+    FieldMode::Maxwell,
+];
+
+fn frame(ctx: &egui::Context, app: &mut VfApp) -> egui::FullOutput {
+    let mut native = eframe::Frame::_new_kittest();
+    let mut output = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(900.0, 700.0),
+            )),
+            ..Default::default()
+        },
+        |ui| eframe::App::ui(app, ui, &mut native),
+    );
+    output.textures_delta.clear();
+    output
+}
+
+/// Run two frames so transition-owned camera mirrors and clock time settle
+/// before a test reads the observable state.
+fn idle(ctx: &egui::Context, app: &mut VfApp) {
+    let _ = frame(ctx, app);
+    let _ = frame(ctx, app);
+}
+
+fn action(ctx: &egui::Context, app: &mut VfApp, action: MenuAction) {
+    app.apply_menu_action_for_test(action, ctx);
+}
+
+fn camera_pose(camera: &Camera) -> ([f32; 2], f32) {
+    (camera.position, camera.scale)
+}
+
+fn sphere() -> GaussianSurface {
+    GaussianSurface {
+        kind: SurfaceKind::Sphere,
+        center: Vec3::new(0.5, 0.0, 0.0),
+        axis: Vec3::Z,
+        size: Vec3::splat(0.5),
+        segments: 8,
+    }
+}
+
+fn custom_parameters() -> ParameterSet {
+    ParameterSet {
+        version: 1,
+        entries: vec![Parameter {
+            name: "k".into(),
+            value: 2.0,
+            min: Some(0.1),
+            max: Some(9.0),
+            step: 0.1,
+        }],
+    }
+}
+
+/// Dirty every durable mode scene, document field, plot draft/setting, display
+/// control, camera pose and CAS input. Field mode is left at Formula so each
+/// test can enter the mode it is exercising truthfully.
+fn dirty_document(app: &mut VfApp) {
+    assert!(app.state.set_formula("x, y, z".into()));
+    assert!(app.state.commit_parameters(custom_parameters()).is_ok());
+    assert!(app.state.set_density(16));
+    assert!(app.state.set_colormap(Colormap::Turbo));
+    assert!(app.state.set_domain(Vec3::splat(-2.0), Vec3::splat(3.0)));
+    assert!(app.state.set_mode(true));
+    assert!(app.state.add_probe_surface(sphere()).is_ok());
+    assert!(app.state.set_arrow_scale(2.0));
+    assert!(
+        app.state
+            .set_left_click_action(LeftClickAction::AddParticles)
+    );
+    assert!(app.state.set_particles(true));
+    assert!(app.state.set_streamlines(true));
+    assert!(app.state.set_scalar_grid_side(32).is_ok());
+    assert!(app.state.set_scalar_contour_levels(4).is_ok());
+
+    let mut sources = SourceScene::default();
+    sources
+        .add(SourceKindTag::PointCharge.default_source())
+        .expect("source scene accepts one charge");
+    assert!(app.state.set_source_scene(sources));
+    app.state.induction.radius = 1.75;
+    app.state.ode.duration = 3.0;
+    app.state.material.radius = 2.25;
+    app.state.maxwell.elements = 64;
+
+    app.state
+        .restore_plot_drafts("cos(x)".into(), "sin(x) * cos(y)".into());
+    assert!(app.state.set_plot_kind(PlotKind::Surface3D));
+    assert!(app.state.set_plot_samples(512));
+    assert!(app.state.set_plot_resolution(80));
+    assert!(app.state.set_plot_width(0.05));
+    assert!(app.state.set_plot_auto_height(false));
+    assert!(app.state.set_plot_height_range(0.0, 2.0));
+
+    app.controls.density = 16;
+    app.controls.colormap = Colormap::Turbo;
+    app.controls.domain_min = Vec3::splat(-2.0);
+    app.controls.domain_max = Vec3::splat(3.0);
+    app.controls.arrow_scale = 2.0;
+    app.controls.left_click_action = LeftClickAction::AddParticles;
+    app.controls.particles = true;
+    app.controls.streamlines = true;
+    app.controls.scalar_grid_side = 32;
+    app.controls.scalar_contour_levels = 4;
+    app.orbit.yaw = 1.1;
+    app.orbit.pitch = 0.4;
+    app.orbit.target = Vec3::new(1.0, 2.0, 3.0);
+    app.camera.position = [4.0, -2.0];
+    app.camera.scale = 0.5;
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        app.cas.input = "z^2".into();
+    }
+}
+
+fn dirty_clock(app: &mut VfApp) {
+    app.clock.set_speed(2.5);
+    app.clock.advance(0.5);
+    app.clock.set_playing(false);
+    app.clock.loop_period = Some(3.0);
+    app.state.set_time(app.clock.time);
+}
+
+/// Prime live 3D Formula runtime state: particles, trails, a click seed and a
+/// non-default clock. Live runtime particles exist only in Formula/vector view,
+/// so this fixture asserts that truthful precondition. Controls mirror the
+/// toggles so a frame does not overwrite them.
+fn prime_runtime(app: &mut VfApp) -> (usize, usize) {
+    assert_eq!(
+        app.state.field_mode,
+        FieldMode::Formula,
+        "live runtime particles require Formula mode"
+    );
+    assert_eq!(
+        app.state.plot.kind,
+        PlotKind::VectorField,
+        "live runtime particles require the vector view"
+    );
+    app.state.set_particles(true);
+    app.state.set_streamlines(true);
+    app.controls.particles = true;
+    app.controls.streamlines = true;
+    let (particles, seeds) = {
+        let mut harness = app.test_harness();
+        harness.advance_clock(0.5);
+        harness.advance_simulation();
+        let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(200.0, 200.0));
+        harness.apply_click(
+            LeftClickAction::SeedStreamline,
+            rect.center(),
+            rect,
+            1.0,
+            0.0,
+        );
+        (harness.particle_snapshot().3, harness.click_seed_count())
+    };
+    app.clock.set_speed(2.5);
+    app.clock.set_playing(false);
+    app.clock.loop_period = Some(3.0);
+    assert!(particles > 0, "runtime fixture needs live particles");
+    assert!(seeds > 0, "runtime fixture needs a click seed");
+    (particles, seeds)
+}
+
+fn loaded_scene_app() -> (tempfile::TempDir, VfApp, SceneDocument) {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut app = VfApp::new();
+    app.presets = PresetPanel::new_with_dir(dir.path().to_path_buf()).expect("panel");
+    let document = SceneDocument::capture(
+        "Saved experiment",
+        vector_field_explorer::persistence::ViewRecord::capture(&app.state),
+        app.state.parameters.clone(),
+        SceneCamera::default(),
+    );
+    app.presets
+        .insert_scene(document.clone())
+        .expect("saved scene stores");
+    app.presets.bind_active_scene(document.clone());
+    (dir, app, document)
+}
+
+#[test]
+fn reset_simulation_is_runtime_only_and_undo_free_in_every_mode() {
+    let ctx = support::context();
+    for mode in MODES {
+        let mut app = VfApp::new();
+        dirty_document(&mut app);
+        app.state.set_field_mode(mode);
+        let live = if mode == FieldMode::Formula {
+            assert!(app.state.set_plot_kind(PlotKind::VectorField));
+            Some(prime_runtime(&mut app))
+        } else {
+            dirty_clock(&mut app);
+            None
+        };
+        idle(&ctx, &mut app);
+        let history = app.history_len();
+        let document_before = app.capture_document_for_test();
+        let formula = app.state.formula.clone();
+        let parameters = app.state.parameters.clone();
+        let plot_kind = app.state.plot.kind;
+        let controls_density = app.controls.density;
+        let orbit = app.orbit;
+        let camera = camera_pose(&app.camera);
+        #[cfg(not(target_arch = "wasm32"))]
+        let cas_input = app.cas.input.clone();
+
+        action(&ctx, &mut app, MenuAction::ResetSimulation);
+
+        assert_eq!(
+            app.history_len(),
+            history,
+            "{mode:?}: runtime reset is not undoable"
+        );
+        assert_eq!(app.capture_document_for_test(), document_before, "{mode:?}");
+        assert_eq!(app.clock, SimClock::default(), "{mode:?}: fresh clock");
+        assert_eq!(app.state.time, 0.0, "{mode:?}");
+        let snapshot = app.test_harness().particle_snapshot();
+        assert_eq!(snapshot.3, 0, "{mode:?}: particle cloud clears");
+        assert!(snapshot.0.is_empty(), "{mode:?}");
+        assert_eq!(
+            app.test_harness().click_seed_count(),
+            0,
+            "{mode:?}: seeds clear"
+        );
+        if let Some((particles, seeds)) = live {
+            assert!(particles > 0 && seeds > 0, "{mode:?}");
+        }
+        assert_eq!(app.state.formula, formula, "{mode:?}");
+        assert_eq!(app.state.parameters, parameters, "{mode:?}");
+        assert_eq!(app.state.field_mode, mode, "{mode:?}");
+        assert_eq!(app.state.plot.kind, plot_kind, "{mode:?}");
+        assert_eq!(app.controls.density, controls_density, "{mode:?}");
+        assert_eq!(app.orbit, orbit, "{mode:?}");
+        assert_eq!(camera_pose(&app.camera), camera, "{mode:?}");
+        #[cfg(not(target_arch = "wasm32"))]
+        assert_eq!(
+            app.cas.input, cas_input,
+            "{mode:?}: CAS session is unrelated to runtime"
+        );
+    }
+}
+
+#[test]
+fn reset_all_controls_resets_display_only_once_per_mode() {
+    let ctx = support::context();
+    for mode in MODES {
+        let mut app = VfApp::new();
+        dirty_document(&mut app);
+        app.state.set_field_mode(mode);
+        let live = if mode == FieldMode::Formula {
+            assert!(app.state.set_plot_kind(PlotKind::VectorField));
+            Some(prime_runtime(&mut app))
+        } else {
+            dirty_clock(&mut app);
+            None
+        };
+        idle(&ctx, &mut app);
+        let history = app.history_len();
+        let formula = app.state.formula.clone();
+        let parameters = app.state.parameters.clone();
+        let sources = app.state.sources.clone();
+        let induction = app.state.induction.clone();
+        let ode = app.state.ode.clone();
+        let material = app.state.material.clone();
+        let maxwell = app.state.maxwell.clone();
+        let plot_kind = app.state.plot.kind;
+        let curve_source = app.state.plot.curve.source.clone();
+        let surface_source = app.state.plot.surface.source.clone();
+        let plot_settings = (
+            app.state.plot.settings.curve_samples,
+            app.state.plot.settings.surface_resolution,
+            app.state.plot.settings.line_width,
+            app.state.plot.settings.auto_height,
+            app.state.plot.settings.height_min,
+            app.state.plot.settings.height_max,
+        );
+        let probes = app.state.probe_surfaces().len();
+        let orbit = app.orbit;
+        let camera = camera_pose(&app.camera);
+        let clock = app.clock;
+        let time = app.state.time;
+        let pre_density = app.state.density;
+        let pre_colormap = app.state.colormap;
+        let seeds = app.test_harness().click_seed_count();
+        #[cfg(not(target_arch = "wasm32"))]
+        let cas_input = app.cas.input.clone();
+        let (pre_particles, pre_seeds) = live.unwrap_or((0, 0));
+        let expected_density = if mode == FieldMode::Induction {
+            vector_field_explorer::induction::MAX_INDUCTION_DENSITY_3D
+        } else {
+            DEFAULT_DENSITY_2D
+        };
+        if live.is_some() {
+            assert!(pre_particles > 0 && pre_seeds > 0, "{mode:?}");
+            assert_eq!(
+                app.test_harness().particle_snapshot().3,
+                pre_particles,
+                "{mode:?}: live cloud exists before reset"
+            );
+            assert_eq!(
+                app.test_harness().click_seed_count(),
+                pre_seeds,
+                "{mode:?}: live seed exists before reset"
+            );
+        }
+
+        action(&ctx, &mut app, MenuAction::ResetAllControls);
+        idle(&ctx, &mut app);
+
+        assert_eq!(
+            app.state.density, expected_density,
+            "{mode:?}: density returns to the mode-capped default"
+        );
+        assert_eq!(app.state.colormap, Colormap::Viridis, "{mode:?}");
+        assert_eq!(app.state.domain.min, Vec3::splat(-1.0), "{mode:?}");
+        assert_eq!(app.controls.density, expected_density, "{mode:?}");
+        assert_eq!(app.controls.colormap, Colormap::Viridis, "{mode:?}");
+        assert_eq!(app.controls.arrow_scale, 1.0, "{mode:?}");
+        assert_eq!(
+            app.controls.left_click_action,
+            LeftClickAction::SeedStreamline,
+            "{mode:?}"
+        );
+        assert!(
+            !app.controls.particles,
+            "{mode:?}: particle display resets off"
+        );
+        assert!(!app.controls.streamlines, "{mode:?}: streams reset off");
+        assert!(!app.state.particles, "{mode:?}");
+        assert!(!app.state.streamlines, "{mode:?}");
+        assert_eq!(app.history_len(), history + 1, "{mode:?}: one undo entry");
+        assert_eq!(
+            app.next_undo_label(),
+            Some("reset all controls"),
+            "{mode:?}"
+        );
+        assert_eq!(app.state.formula, formula, "{mode:?}");
+        assert_eq!(app.state.parameters, parameters, "{mode:?}");
+        assert_eq!(
+            app.state.field_mode, mode,
+            "{mode:?}: mode scene and mode survive"
+        );
+        assert_eq!(app.state.sources, sources, "{mode:?}");
+        assert_eq!(app.state.induction, induction, "{mode:?}");
+        assert_eq!(app.state.ode, ode, "{mode:?}");
+        assert_eq!(app.state.material, material, "{mode:?}");
+        assert_eq!(app.state.maxwell, maxwell, "{mode:?}");
+        assert_eq!(app.state.plot.kind, plot_kind, "{mode:?}");
+        assert_eq!(app.state.plot.curve.source, curve_source, "{mode:?}");
+        assert_eq!(app.state.plot.surface.source, surface_source, "{mode:?}");
+        assert_eq!(
+            (
+                app.state.plot.settings.curve_samples,
+                app.state.plot.settings.surface_resolution,
+                app.state.plot.settings.line_width,
+                app.state.plot.settings.auto_height,
+                app.state.plot.settings.height_min,
+                app.state.plot.settings.height_max,
+            ),
+            plot_settings,
+            "{mode:?}: plot settings survive"
+        );
+        assert_eq!(
+            app.state.probe_surfaces().len(),
+            probes,
+            "{mode:?}: overlays survive"
+        );
+        assert_eq!(app.orbit, orbit, "{mode:?}: camera pose survives");
+        assert_eq!(camera_pose(&app.camera), camera, "{mode:?}");
+        assert_eq!(app.clock, clock, "{mode:?}: clock survives");
+        assert_eq!(app.state.time, time, "{mode:?}: simulation time survives");
+        assert_eq!(
+            app.test_harness().click_seed_count(),
+            seeds,
+            "{mode:?}: click seeds survive"
+        );
+        if live.is_some() {
+            assert!(pre_particles > 0 && pre_seeds > 0, "{mode:?}");
+            let snapshot = app.test_harness().particle_snapshot();
+            assert_eq!(
+                snapshot.3, 0,
+                "{mode:?}: resetting Particles off clears the live cloud"
+            );
+            assert!(snapshot.0.is_empty(), "{mode:?}");
+        } else {
+            assert_eq!(
+                app.test_harness().particle_snapshot().3,
+                0,
+                "{mode:?}: no runtime cloud existed"
+            );
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        assert_eq!(app.cas.input, cas_input, "{mode:?}: CAS session survives");
+        assert!(app.undo_document(&ctx), "{mode:?}: undo is available");
+        assert_eq!(
+            app.state.density, pre_density,
+            "{mode:?}: undo restores controls state"
+        );
+        assert_eq!(app.state.colormap, pre_colormap, "{mode:?}");
+        assert!(
+            app.state.particles,
+            "{mode:?}: undo restores particle toggle"
+        );
+        assert!(
+            app.state.streamlines,
+            "{mode:?}: undo restores stream toggle"
+        );
+    }
+}
+
+#[test]
+fn reset_workspace_clears_scenes_plot_and_cas_once() {
+    let ctx = support::context();
+    let mut app = VfApp::new();
+    dirty_document(&mut app);
+    app.state.set_field_mode(FieldMode::Formula);
+    assert!(app.state.set_plot_kind(PlotKind::VectorField));
+    let (particles, seeds) = prime_runtime(&mut app);
+    // Dirty a scalar plot kind and pause there so the reset must also restore
+    // the vector view while preserving the live runtime cloud and seeds.
+    assert!(app.state.set_plot_kind(PlotKind::Surface3D));
+    idle(&ctx, &mut app);
+    let history = app.history_len();
+    let formula = app.state.formula.clone();
+    let parameters = app.state.parameters.clone();
+    let controls_density = app.controls.density;
+    let controls_colormap = app.controls.colormap;
+    let controls_particles = app.controls.particles;
+    let controls_streamlines = app.controls.streamlines;
+    let orbit = app.orbit;
+    let camera = camera_pose(&app.camera);
+    let clock = app.clock;
+    let time = app.state.time;
+    let probes = app.state.probe_surfaces().len();
+    let fly = FlyCamera::from_orbit(&app.orbit, 1.0);
+    app.fly = Some(fly);
+    let surface_dirty = app.state.plot.surface.source.clone();
+    assert_ne!(surface_dirty, "exp(-(x^2+y^2))");
+
+    action(&ctx, &mut app, MenuAction::ResetWorkspace);
+    idle(&ctx, &mut app);
+
+    assert_eq!(app.history_len(), history + 1);
+    assert_eq!(app.next_undo_label(), Some("reset workspace"));
+    assert_eq!(app.state.field_mode, FieldMode::Formula);
+    assert!(app.state.sources.entries.is_empty());
+    assert_eq!(app.state.induction, InductionScene::default());
+    assert_eq!(app.state.ode, OdeScene::default());
+    assert_eq!(app.state.material, MaterialScene::default());
+    assert_eq!(app.state.maxwell, MaxwellScene::default());
+    assert_eq!(app.state.plot.kind, PlotKind::VectorField);
+    let defaults = PlotState::default();
+    assert_eq!(app.state.plot.curve.source, defaults.curve.source);
+    assert_eq!(app.state.plot.surface.source, defaults.surface.source);
+    assert_eq!(
+        app.state.plot.settings.curve_samples,
+        defaults.settings.curve_samples
+    );
+    assert_eq!(
+        app.state.plot.settings.surface_resolution,
+        defaults.settings.surface_resolution
+    );
+    assert_eq!(
+        app.state.plot.settings.line_width,
+        defaults.settings.line_width
+    );
+    assert_eq!(
+        app.state.plot.settings.auto_height,
+        defaults.settings.auto_height
+    );
+    assert_eq!(
+        app.state.plot.settings.height_min,
+        defaults.settings.height_min
+    );
+    assert_eq!(
+        app.state.plot.settings.height_max,
+        defaults.settings.height_max
+    );
+    assert_eq!(app.bar.text, formula);
+    assert_eq!(
+        app.state.formula, formula,
+        "workspace reset preserves formula"
+    );
+    assert_eq!(app.state.parameters, parameters);
+    assert_eq!(app.controls.density, controls_density, "controls survive");
+    assert_eq!(app.controls.colormap, controls_colormap);
+    assert_eq!(app.controls.particles, controls_particles);
+    assert_eq!(app.controls.streamlines, controls_streamlines);
+    assert_eq!(app.orbit, orbit, "camera survives");
+    assert_eq!(camera_pose(&app.camera), camera);
+    assert_eq!(app.fly, Some(fly), "fly mode survives workspace reset");
+    assert_eq!(app.clock, clock, "runtime clock survives workspace reset");
+    assert_eq!(
+        app.state.time, time,
+        "simulation time survives workspace reset"
+    );
+    assert_eq!(app.state.probe_surfaces().len(), probes, "overlays survive");
+    assert_eq!(app.test_harness().particle_snapshot().3, particles);
+    assert_eq!(app.test_harness().click_seed_count(), seeds);
+    assert!(particles > 0 && seeds > 0);
+    #[cfg(not(target_arch = "wasm32"))]
+    assert_eq!(app.cas.input, "x", "native CAS session clears");
+
+    assert!(app.undo_document(&ctx));
+    assert_eq!(app.state.plot.kind, PlotKind::Surface3D);
+    assert_eq!(app.state.plot.surface.source, surface_dirty);
+    assert!(!app.state.sources.entries.is_empty());
+    assert_eq!(app.state.formula, formula);
+    #[cfg(not(target_arch = "wasm32"))]
+    assert_eq!(app.cas.input, "x", "undo restores the document, not CAS");
+}
+
+#[test]
+fn reset_workspace_returns_to_formula_from_every_mode_once() {
+    let ctx = support::context();
+    for mode in MODES {
+        let mut app = VfApp::new();
+        dirty_document(&mut app);
+        app.state.set_field_mode(mode);
+        dirty_clock(&mut app);
+        idle(&ctx, &mut app);
+        let history = app.history_len();
+        let formula = app.state.formula.clone();
+        let parameters = app.state.parameters.clone();
+        let controls_density = app.controls.density;
+        let controls_colormap = app.controls.colormap;
+        let orbit = app.orbit;
+        let camera = camera_pose(&app.camera);
+        let clock = app.clock;
+        let time = app.state.time;
+        let plot_kind = app.state.plot.kind;
+        let sources = app.state.sources.clone();
+        let surface_dirty = app.state.plot.surface.source.clone();
+        let probes = app.state.probe_surfaces().len();
+
+        action(&ctx, &mut app, MenuAction::ResetWorkspace);
+        idle(&ctx, &mut app);
+
+        assert_eq!(app.history_len(), history + 1, "{mode:?}: one undo entry");
+        assert_eq!(app.next_undo_label(), Some("reset workspace"), "{mode:?}");
+        assert_eq!(app.state.field_mode, FieldMode::Formula, "{mode:?}");
+        assert!(app.state.sources.entries.is_empty(), "{mode:?}");
+        assert_eq!(app.state.induction, InductionScene::default(), "{mode:?}");
+        assert_eq!(app.state.ode, OdeScene::default(), "{mode:?}");
+        assert_eq!(app.state.material, MaterialScene::default(), "{mode:?}");
+        assert_eq!(app.state.maxwell, MaxwellScene::default(), "{mode:?}");
+        assert_eq!(app.state.plot.kind, PlotKind::VectorField, "{mode:?}");
+        assert_eq!(
+            app.state.plot.surface.source,
+            PlotState::default().surface.source,
+            "{mode:?}"
+        );
+        assert_eq!(app.state.formula, formula, "{mode:?}");
+        assert_eq!(app.state.parameters, parameters, "{mode:?}");
+        assert_eq!(app.controls.density, controls_density, "{mode:?}");
+        assert_eq!(app.controls.colormap, controls_colormap, "{mode:?}");
+        assert_eq!(app.state.probe_surfaces().len(), probes, "{mode:?}");
+        assert_eq!(app.orbit, orbit, "{mode:?}");
+        assert_eq!(camera_pose(&app.camera), camera, "{mode:?}");
+        assert_eq!(app.clock, clock, "{mode:?}");
+        assert_eq!(app.state.time, time, "{mode:?}");
+        #[cfg(not(target_arch = "wasm32"))]
+        assert_eq!(app.cas.input, "x", "{mode:?}: native CAS clears");
+
+        assert!(app.undo_document(&ctx), "{mode:?}: undo restores workspace");
+        assert_eq!(app.state.field_mode, mode, "{mode:?}: mode returns");
+        assert_eq!(
+            app.state.plot.kind, plot_kind,
+            "{mode:?}: plot kind returns"
+        );
+        assert_eq!(app.state.plot.surface.source, surface_dirty, "{mode:?}");
+        assert_eq!(app.state.sources, sources, "{mode:?}");
+        #[cfg(not(target_arch = "wasm32"))]
+        assert_eq!(app.cas.input, "x", "{mode:?}: CAS stays cleared after undo");
+    }
+}
+
+#[test]
+fn reset_document_resets_durable_state_once_and_keeps_cas_clock_and_seeds() {
+    let ctx = support::context();
+    for mode in MODES {
+        let mut app = VfApp::new();
+        dirty_document(&mut app);
+        app.state.set_field_mode(mode);
+        let live = if mode == FieldMode::Formula {
+            assert!(app.state.set_plot_kind(PlotKind::VectorField));
+            let live = prime_runtime(&mut app);
+            // Dirty a scalar plot kind before resetting the document; the live
+            // runtime cloud is paused in scalar view, then clears after reset
+            // turns the Particles toggle off.
+            assert!(app.state.set_plot_kind(PlotKind::Surface3D));
+            Some(live)
+        } else {
+            dirty_clock(&mut app);
+            None
+        };
+        idle(&ctx, &mut app);
+        assert_eq!(
+            app.state.plot.kind,
+            if mode == FieldMode::Formula
+                || matches!(mode, FieldMode::Sources | FieldMode::Induction)
+            {
+                PlotKind::Surface3D
+            } else {
+                PlotKind::VectorField
+            },
+            "{mode:?}: fixture plot kind"
+        );
+        let history = app.history_len();
+        let orbit = app.orbit;
+        let camera = camera_pose(&app.camera);
+        let clock = app.clock;
+        let time = app.state.time;
+        let seeds = app.test_harness().click_seed_count();
+        let pre_plot_kind = app.state.plot.kind;
+        let pre_surface = app.state.plot.surface.source.clone();
+        let pre_curve = app.state.plot.curve.source.clone();
+        let pre_probes = app.state.probe_surfaces().len();
+        #[cfg(not(target_arch = "wasm32"))]
+        let cas_input = app.cas.input.clone();
+        if let Some((particles, live_seeds)) = live {
+            assert!(particles > 0 && live_seeds > 0, "{mode:?}");
+            assert_eq!(
+                app.test_harness().particle_snapshot().3,
+                particles,
+                "{mode:?}: live cloud exists before reset"
+            );
+            assert_eq!(
+                app.test_harness().click_seed_count(),
+                live_seeds,
+                "{mode:?}: live seed exists before reset"
+            );
+        }
+
+        action(&ctx, &mut app, MenuAction::ResetDocument);
+        idle(&ctx, &mut app);
+
+        assert_eq!(app.history_len(), history + 1, "{mode:?}: one undo entry");
+        assert_eq!(app.next_undo_label(), Some("reset document"), "{mode:?}");
+        let fresh = State::new(false);
+        assert_eq!(app.state.formula, fresh.formula, "{mode:?}");
+        assert_eq!(app.state.parameters, fresh.parameters, "{mode:?}");
+        assert_eq!(app.state.field_mode, FieldMode::Formula, "{mode:?}");
+        assert!(app.state.sources.entries.is_empty(), "{mode:?}");
+        assert_eq!(app.state.induction, InductionScene::default(), "{mode:?}");
+        assert_eq!(app.state.ode, OdeScene::default(), "{mode:?}");
+        assert_eq!(app.state.material, MaterialScene::default(), "{mode:?}");
+        assert_eq!(app.state.maxwell, MaxwellScene::default(), "{mode:?}");
+        assert_eq!(app.state.plot.kind, PlotKind::VectorField, "{mode:?}");
+        assert_eq!(
+            app.state.plot.surface.source,
+            PlotState::default().surface.source,
+            "{mode:?}"
+        );
+        assert_eq!(
+            app.state.plot.curve.source,
+            PlotState::default().curve.source,
+            "{mode:?}"
+        );
+        assert!(
+            app.state.probe_surfaces().is_empty(),
+            "{mode:?}: overlays reset"
+        );
+        assert_eq!(app.state.probe_loops().len(), 0, "{mode:?}");
+        assert_eq!(app.controls.density, DEFAULT_DENSITY_2D, "{mode:?}");
+        assert_eq!(app.controls.colormap, Colormap::Viridis, "{mode:?}");
+        assert!(!app.state.particles, "{mode:?}");
+        assert!(!app.state.streamlines, "{mode:?}");
+        assert_eq!(app.orbit, OrbitCamera::default(), "{mode:?}");
+        assert_eq!(
+            camera_pose(&app.camera),
+            camera_pose(&Camera::default()),
+            "{mode:?}"
+        );
+        assert_ne!(orbit, app.orbit, "{mode:?}");
+        assert_ne!(camera, camera_pose(&app.camera), "{mode:?}");
+        assert_eq!(app.clock, clock, "{mode:?}: clock is runtime, not document");
+        assert_eq!(app.clock.time, clock.time, "{mode:?}");
+        assert_eq!(app.state.time, time, "{mode:?}: state time mirrors runtime");
+        assert_eq!(
+            app.test_harness().click_seed_count(),
+            seeds,
+            "{mode:?}: click seeds are runtime and survive"
+        );
+        if let Some((particles, live_seeds)) = live {
+            assert!(particles > 0 && live_seeds > 0, "{mode:?}");
+            let snapshot = app.test_harness().particle_snapshot();
+            assert_eq!(
+                snapshot.3, 0,
+                "{mode:?}: resetting the document turns Particles off, clearing the cloud"
+            );
+            assert!(snapshot.0.is_empty(), "{mode:?}");
+        } else {
+            assert_eq!(app.test_harness().particle_snapshot().3, 0, "{mode:?}");
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        assert_eq!(
+            app.cas.input, cas_input,
+            "{mode:?}: CAS session is preserved"
+        );
+
+        assert!(app.undo_document(&ctx), "{mode:?}: undo is available");
+        assert_eq!(app.state.formula, "x, y, z", "{mode:?}");
+        assert_eq!(app.state.parameters, custom_parameters(), "{mode:?}");
+        assert_eq!(app.state.field_mode, mode, "{mode:?}");
+        assert_eq!(app.state.plot.kind, pre_plot_kind, "{mode:?}");
+        assert_eq!(app.state.plot.surface.source, pre_surface, "{mode:?}");
+        assert_eq!(app.state.plot.curve.source, pre_curve, "{mode:?}");
+        assert_eq!(app.state.probe_surfaces().len(), pre_probes, "{mode:?}");
+    }
+}
+
+#[test]
+fn reset_colour_scope_changes_colour_only_once_across_plot_kinds() {
+    let ctx = support::context();
+    for kind in [
+        PlotKind::VectorField,
+        PlotKind::Curve2D,
+        PlotKind::Surface3D,
+    ] {
+        let mut app = VfApp::new();
+        dirty_document(&mut app);
+        app.state.set_plot_kind(kind);
+        dirty_clock(&mut app);
+        idle(&ctx, &mut app);
+        let history = app.history_len();
+        let formula = app.state.formula.clone();
+        let parameters = app.state.parameters.clone();
+        let density = app.state.density;
+        let domain = app.state.domain;
+        let probes = app.state.probe_surfaces().len();
+        let orbit = app.orbit;
+        let clock = app.clock;
+        #[cfg(not(target_arch = "wasm32"))]
+        let cas_input = app.cas.input.clone();
+
+        action(&ctx, &mut app, MenuAction::ResetColorScope);
+        idle(&ctx, &mut app);
+
+        assert_eq!(app.state.colormap, Colormap::Viridis, "{kind:?}");
+        assert_eq!(app.history_len(), history + 1, "{kind:?}: one undo entry");
+        assert_eq!(app.next_undo_label(), Some("reset colour"), "{kind:?}");
+        assert_eq!(app.state.plot.kind, kind, "{kind:?}");
+        assert_eq!(app.state.formula, formula, "{kind:?}");
+        assert_eq!(app.state.parameters, parameters, "{kind:?}");
+        assert_eq!(app.state.density, density, "{kind:?}");
+        assert_eq!(app.state.domain, domain, "{kind:?}");
+        assert_eq!(app.state.probe_surfaces().len(), probes, "{kind:?}");
+        assert_eq!(app.orbit, orbit, "{kind:?}");
+        assert_eq!(app.clock, clock, "{kind:?}");
+        #[cfg(not(target_arch = "wasm32"))]
+        assert_eq!(app.cas.input, cas_input, "{kind:?}");
+        assert!(app.undo_document(&ctx), "{kind:?}");
+        assert_eq!(app.state.colormap, Colormap::Turbo, "{kind:?}");
+    }
+}
+
+#[test]
+fn reset_camera_resets_only_the_camera_pose_once() {
+    let ctx = support::context();
+    let mut app = VfApp::new();
+    dirty_document(&mut app);
+    let fly = FlyCamera::from_orbit(&app.orbit, 1.0);
+    app.fly = Some(fly);
+    assert!(app.state.set_plot_kind(PlotKind::VectorField));
+    dirty_clock(&mut app);
+    idle(&ctx, &mut app);
+    let changed_orbit = app.orbit;
+    let changed_camera = camera_pose(&app.camera);
+    let history = app.history_len();
+    let formula = app.state.formula.clone();
+    let parameters = app.state.parameters.clone();
+    let density = app.state.density;
+    let colormap = app.state.colormap;
+    let probes = app.state.probe_surfaces().len();
+    let clock = app.clock;
+    #[cfg(not(target_arch = "wasm32"))]
+    let cas_input = app.cas.input.clone();
+
+    action(&ctx, &mut app, MenuAction::ResetCamera);
+    idle(&ctx, &mut app);
+
+    assert_eq!(app.orbit, OrbitCamera::default());
+    assert_eq!(camera_pose(&app.camera), camera_pose(&Camera::default()));
+    assert!(app.fly.is_none(), "camera reset leaves fly mode");
+    assert_eq!(app.history_len(), history + 1);
+    assert_eq!(app.next_undo_label(), Some("reset camera"));
+    assert_eq!(app.state.formula, formula);
+    assert_eq!(app.state.parameters, parameters);
+    assert_eq!(app.state.density, density);
+    assert_eq!(app.state.colormap, colormap);
+    assert_eq!(app.state.probe_surfaces().len(), probes);
+    assert_eq!(app.clock, clock);
+    #[cfg(not(target_arch = "wasm32"))]
+    assert_eq!(app.cas.input, cas_input);
+    assert!(app.undo_document(&ctx));
+    assert_eq!(app.orbit, changed_orbit);
+    assert_eq!(camera_pose(&app.camera), changed_camera);
+}
+
+#[test]
+fn document_resets_unbind_saved_scene_and_leave_it_untouched() {
+    let ctx = support::context();
+    for action_kind in [
+        MenuAction::ResetColorScope,
+        MenuAction::ResetCamera,
+        MenuAction::ResetAllControls,
+        MenuAction::ResetWorkspace,
+        MenuAction::ResetDocument,
+    ] {
+        for synced_before_reset in [false, true] {
+            let (_dir, mut app, document) = loaded_scene_app();
+            let saved_formula = document.view.formula.clone();
+            // Make the live document differ from the bound baseline and dirty
+            // the scope the action resets.
+            assert!(app.state.set_formula("x + y".into()));
+            assert!(app.state.set_colormap(Colormap::Turbo));
+            app.controls.colormap = Colormap::Turbo;
+            app.controls.density = 48;
+            assert!(app.state.set_density(48));
+            app.orbit.yaw = 1.2;
+            app.state.set_field_mode(FieldMode::Sources);
+            if synced_before_reset {
+                // Normal autosave: the live edit becomes the saved scene's
+                // content. Reset must still not write its own defaults back.
+                idle(&ctx, &mut app);
+            }
+            assert_eq!(app.presets.active_scene(), Some("Saved experiment"));
+            let expected_saved = app
+                .presets
+                .scenes()
+                .get("Saved experiment")
+                .cloned()
+                .expect("saved scene exists before reset");
+            if !synced_before_reset {
+                assert_eq!(
+                    expected_saved.view.formula, saved_formula,
+                    "unsynced fixture keeps the original saved formula"
+                );
+            } else {
+                assert_eq!(
+                    expected_saved.view.formula, "x + y",
+                    "autosaved fixture records the live edit"
+                );
+            }
+
+            action(&ctx, &mut app, action_kind);
+            assert_eq!(
+                app.presets.active_scene(),
+                None,
+                "{action_kind:?} must unbind the saved scene (synced={synced_before_reset})"
+            );
+            idle(&ctx, &mut app);
+
+            assert_eq!(
+                app.presets.scenes().get("Saved experiment"),
+                Some(&expected_saved),
+                "{action_kind:?} must not overwrite the saved scene (synced={synced_before_reset})"
+            );
+        }
+    }
+}
+
+#[test]
+fn simulation_reset_keeps_saved_scene_binding() {
+    let ctx = support::context();
+    let (_dir, mut app, document) = loaded_scene_app();
+    let saved_formula = document.view.formula.clone();
+    action(&ctx, &mut app, MenuAction::ResetSimulation);
+    idle(&ctx, &mut app);
+    assert_eq!(app.presets.active_scene(), Some("Saved experiment"));
+    assert_eq!(
+        app.presets
+            .scenes()
+            .get("Saved experiment")
+            .map(|s| s.view.formula.clone()),
+        Some(saved_formula)
+    );
+}

@@ -19,7 +19,7 @@ use vector_field_explorer::ui::menu::{
     self, ABOUT_COPYRIGHT, ABOUT_LICENSE, ABOUT_SITE_URL, ABOUT_TAGLINE, ABOUT_URL, ABOUT_VERSION,
     MenuAction, SHORTCUTS, SideEffect, apply_action,
 };
-use vector_field_explorer::viewmodel::{ArrowLengthMode, DEFAULT_DENSITY_2D, State};
+use vector_field_explorer::viewmodel::State;
 
 /// Run one egui pass with one key press and report what the real shortcut loop
 /// fires. `run_pass` may run more than one pass; only the first sees the key,
@@ -78,8 +78,9 @@ fn the_bar_carries_the_v1_menu_table() {
                     "Copy formula",
                     "Reset colour scope",
                     "Reset simulation",
-                    "Reset document",
                     "Reset all controls",
+                    "Reset workspace",
+                    "Reset document",
                 ]
             ),
             (
@@ -166,7 +167,8 @@ fn every_action_maps_to_its_side_effect() {
             MenuAction::CopyFormula,
             SideEffect::CopyText(State::new(false).formula),
         ),
-        (MenuAction::ResetAllControls, SideEffect::None),
+        (MenuAction::ResetAllControls, SideEffect::ResetAllControls),
+        (MenuAction::ResetWorkspace, SideEffect::ResetWorkspace),
         (MenuAction::ToggleControls, SideEffect::None),
         #[cfg(not(target_arch = "wasm32"))]
         (MenuAction::ToggleCas, SideEffect::None),
@@ -315,57 +317,96 @@ fn copy_formula_copies_even_an_unparseable_edit() {
 }
 
 #[test]
-fn reset_all_controls_returns_the_sidebar_knobs_without_touching_the_formula() {
+fn reset_all_controls_delegates_its_scope_to_the_app_seam() {
     let mut fixture = MenuFixture::new();
     assert!(fixture.state.set_formula("(-y, x)".to_string()));
     assert!(fixture.state.set_density(99));
-    assert!(fixture.state.set_colormap(Colormap::Turbo));
-    assert!(fixture.state.set_streamlines(true));
     fixture.controls.density = 99;
-    fixture.controls.arrow_scale = 3.0;
-    fixture.controls.arrow_length_mode = ArrowLengthMode::Magnitude;
-    fixture.controls.magnitude_scale = 4.0;
     fixture.controls.colormap = Colormap::Turbo;
-    fixture.controls.streamlines = true;
-    fixture.controls.domain_min = Vec3::splat(-3.0);
 
     assert_eq!(
         apply_action(MenuAction::ResetAllControls, &mut fixture.ui()),
-        SideEffect::None,
+        SideEffect::ResetAllControls,
+        "the app seam owns the scope, saved-scene protection and history entry",
     );
     assert_eq!(
-        fixture.controls.density, DEFAULT_DENSITY_2D,
-        "the mirror returns"
+        fixture.state.density, 99,
+        "the pure menu seam does not mutate document state directly",
     );
-    assert_eq!(
-        fixture.state.density, DEFAULT_DENSITY_2D,
-        "and the state follows it"
-    );
-    assert_eq!(fixture.controls.colormap, Colormap::Viridis);
-    assert_eq!(fixture.state.colormap, Colormap::Viridis);
-    assert_eq!(
-        fixture.state.arrow_length_mode,
-        ArrowLengthMode::Proportional,
-        "the default length mode returns",
-    );
-    assert_eq!(
-        fixture.state.arrow_scale, 1.0,
-        "the default arrow scale returns"
-    );
-    assert_eq!(
-        fixture.state.magnitude_scale, 1.0,
-        "the default magnitude scale returns"
-    );
-    assert!(!fixture.state.streamlines, "traces are off at the defaults");
-    assert_eq!(
-        fixture.state.domain.min,
-        Vec3::splat(-1.0),
-        "the unit cube returns"
-    );
-    assert_eq!(
-        fixture.state.formula, "(-y, x)",
-        "the field itself is not a control"
-    );
+    assert_eq!(fixture.state.formula, "(-y, x)");
+}
+
+#[test]
+fn reset_menu_scopes_are_described_before_activation() {
+    let expected: [(MenuAction, &[&str]); 6] = [
+        (
+            MenuAction::ResetColorScope,
+            &["colour mapping", "saved scene", "One undoable step"],
+        ),
+        (
+            MenuAction::ResetSimulation,
+            &[
+                "runtime simulation only",
+                "clock",
+                "particles",
+                "click seeds",
+                "Not undoable",
+            ],
+        ),
+        (
+            MenuAction::ResetAllControls,
+            &[
+                "view/display controls",
+                "particle cloud",
+                "camera pose",
+                "clock",
+                "click seeds",
+                "One undoable step",
+            ],
+        ),
+        (
+            MenuAction::ResetWorkspace,
+            &[
+                "mode scenes",
+                "plot state",
+                "CAS session",
+                "runtime simulation",
+                "One undoable",
+                "CAS stays cleared",
+            ],
+        ),
+        (
+            MenuAction::ResetDocument,
+            &[
+                "whole document",
+                "mode scenes",
+                "parameters",
+                "overlays",
+                "camera",
+                "plot",
+                "CAS session",
+                "clock",
+                "click seeds",
+                "particle cloud",
+                "One undoable step",
+            ],
+        ),
+        (
+            MenuAction::ResetCamera,
+            &["camera pose", "One undoable step"],
+        ),
+    ];
+    for (action, boundaries) in expected {
+        let tip = menu::action_tooltip(action)
+            .unwrap_or_else(|| panic!("{action:?} needs a scope tooltip"));
+        for boundary in boundaries {
+            assert!(
+                tip.contains(boundary),
+                "{action:?}: {tip:?} states {boundary}"
+            );
+        }
+    }
+    assert_eq!(menu::action_tooltip(MenuAction::Undo), None);
 }
 
 #[test]
