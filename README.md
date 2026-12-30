@@ -638,11 +638,14 @@ the requested count.
 
 The top menu bar contains:
 
-- **File**: Export screenshot…, Export animation…, Quit.
-- **Edit**: Copy formula, Reset all controls.
-- **View**: Toggle Controls, Toggle Presets, Reset layout, Reset camera,
-  Appearance….
-- **Help**: Keyboard & mouse, Download desktop app, About Vector Field Explorer.
+- **File**: Export screenshot…, Export screenshot (SVG)…, Export animation…,
+  Quit.
+- **Edit**: Undo, Redo, Copy formula, Reset colour scope, Reset simulation,
+  Reset all controls, Reset workspace, Reset document.
+- **View**: Toggle Controls, Toggle CAS (native), Toggle Presets, Reset layout,
+  Reset camera, Appearance…, Toggle Interaction, Interaction….
+- **Help**: Keyboard & mouse, Start or restart tour, Download desktop app,
+  About Vector Field Explorer.
 
 Appearance (the gear in the top bar or **View → Appearance…**) edits the theme,
 accent colour, rounding, spacing, and font size. The same popover is available

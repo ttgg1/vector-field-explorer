@@ -152,6 +152,44 @@ fn plot_round_trip_restores_drafts_not_cache() {
 }
 
 #[test]
+fn scalar_plot_kind_round_trips_over_non_formula_adapters() {
+    for mode in [FieldMode::Ode, FieldMode::Materials, FieldMode::Maxwell] {
+        for kind in [PlotKind::Curve2D, PlotKind::Surface3D] {
+            let mut state = State::new(false);
+            state.set_field_mode(mode);
+            assert!(state.set_plot_kind(kind));
+            assert_eq!(state.field_mode, mode);
+            assert_eq!(state.plot.kind, kind);
+            assert_eq!(state.mode_3d, kind == PlotKind::Surface3D);
+
+            let mut storage = MemoryStorage::default();
+            save(
+                &mut storage,
+                &AppSettings {
+                    view: ViewRecord::capture(&state),
+                    ..Default::default()
+                },
+            );
+            let loaded = load(Some(&storage));
+            let mut restored = State::new(true);
+            loaded.view.restore(&mut restored, &mut Controls::new());
+
+            assert_eq!(restored.field_mode, mode, "{mode:?}/{kind:?}");
+            assert_eq!(restored.plot.kind, kind, "{mode:?}/{kind:?}");
+            assert_eq!(
+                restored.mode_3d,
+                kind == PlotKind::Surface3D,
+                "{mode:?}/{kind:?}: projection follows the scalar kind"
+            );
+            assert_eq!(
+                restored.plot.vector_mode_3d, state.plot.vector_mode_3d,
+                "{mode:?}/{kind:?}: saved vector projection is preserved"
+            );
+        }
+    }
+}
+
+#[test]
 fn invalid_restored_draft_has_no_plot() {
     let mut state = State::new(false);
     state.set_plot_kind(PlotKind::Curve2D);

@@ -15,6 +15,7 @@ impl VfApp {
     /// the clock, camera keys, and the help keys. Captures the domain before
     /// anything can edit it so the camera can follow a moved box this frame.
     pub(super) fn frame_input(&mut self, ctx: &egui::Context) -> Domain {
+        self.formula_commit_id_this_frame = None;
         // Clicking outside the formula editor ends the typing session before a
         // menu, mode change or panel widget can mutate the document, so the
         // typed edit and that action become separate undo entries.
@@ -84,10 +85,11 @@ impl VfApp {
         // view state is already persisted, so there is no save prompt.
         //
         // Ticket 47: every domain change this frame starts here. The Controls
-        // panel's extent editor (and `Edit > Reset all controls`, which lands
-        // during menu handling) can move the sampled box; remember it before
+        // panel's extent editor can move the sampled box; remember it before
         // any of that runs so the camera can follow the new centre once the
-        // sidebar's `apply` has committed the change below.
+        // sidebar's `apply` has committed the change below. `Edit > Reset all
+        // controls` also resets the domain during menu handling, but marks its
+        // resulting domain so `recentre_domain` preserves the camera pose.
         let domain_before = self.state.domain;
 
         // Ticket 65: a window that loses focus leaves fly immediately so the
@@ -366,7 +368,6 @@ impl VfApp {
                 camera: &mut self.camera,
                 state: &mut self.state,
                 controls: &mut self.controls,
-                clock: &mut self.clock,
             },
         );
         match effect {

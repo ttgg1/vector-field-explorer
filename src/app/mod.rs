@@ -54,7 +54,7 @@ use crate::ui::presets::PresetPanel;
 use crate::ui::presets::default_preset_dir;
 use crate::ui::sidebar::Controls;
 use crate::ui::sources_panel::SourcesPanelState;
-use crate::ui::status_bar::{FpsMeter, advance_hint, restart_hint};
+use crate::ui::status_bar::{FpsMeter, ResetReceipt, advance_hint, advance_receipt, restart_hint};
 use crate::ui::style_panel::{self, AppStyle};
 use crate::ui::top_bar;
 use crate::ui::tour_overlay::TourFrameRects;
@@ -148,6 +148,10 @@ pub struct StatusBarState {
     /// fresh 2.5 s frame-time lifetime when the text changes, so re-setting the
     /// same message each frame would make it flicker instead of expiring once.
     pub hint: Option<String>,
+    /// Post-reset scope receipt with an Undo affordance for undoable resets.
+    /// The app clears it when its named undo entry is no longer current or
+    /// after [`crate::ui::status_bar::RECEIPT_LIFETIME`]; the parse error wins.
+    pub receipt: Option<ResetReceipt>,
     /// Live animation export progress, e.g. `Animation 12/48 frames`.
     pub animation_status: Option<String>,
 }
@@ -210,6 +214,25 @@ pub struct VfApp {
     hint_elapsed: f32,
     /// The hint text observed last frame, so a new hint restarts its lifetime.
     hint_seen: Option<String>,
+    /// Frame time accumulated while the current reset receipt is live.
+    receipt_elapsed: f32,
+    /// The receipt observed last frame, so a new receipt restarts its lifetime.
+    receipt_seen: Option<ResetReceipt>,
+    /// Last painted receipt Undo button rect, used to recognize the click that
+    /// causes a formula typing session to commit on its press frame.
+    receipt_undo_rect: Option<egui::Rect>,
+    /// Whether a primary press landed on the receipt Undo button and the click
+    /// has not resolved yet.
+    receipt_undo_pressed: bool,
+    /// Receipt token temporarily kept alive across the press/release pair when
+    /// a formula typing commit lands above it as part of the click.
+    receipt_undo_formula_override: Option<u64>,
+    /// History entry id committed by the formula session in this frame, if any.
+    formula_commit_id_this_frame: Option<u64>,
+    /// Domain produced by a reset or history apply that preserves/restores the
+    /// camera pose; the frame's domain recentre consumes it once so it does not
+    /// overwrite the preserved or restored camera.
+    preserve_camera_domain: Option<Domain>,
     /// The 2D camera record the preset panel saves/applies; the live view is
     /// the shared [`OrbitCamera`] (its ortho mode is the 2D view).
     pub camera: Camera,
@@ -655,6 +678,13 @@ impl VfApp {
             present: present.map(present::PresentRun::new),
             hint_elapsed: 0.0,
             hint_seen: None,
+            receipt_elapsed: 0.0,
+            receipt_seen: None,
+            receipt_undo_rect: None,
+            receipt_undo_pressed: false,
+            receipt_undo_formula_override: None,
+            formula_commit_id_this_frame: None,
+            preserve_camera_domain: None,
             camera: Camera::default(),
             orbit,
             fly: None,

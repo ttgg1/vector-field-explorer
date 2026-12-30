@@ -494,6 +494,24 @@ impl CasPanelState {
     pub fn reset(&mut self) {
         *self = Self::default();
     }
+
+    /// Whether any user-relevant CAS session field differs from a fresh
+    /// session. Derived fields (`preview`, parse `error`/`action`, and internal
+    /// refresh caches) are excluded so merely opening the default CAS panel
+    /// does not look like a session change. Used by Reset workspace to detect a
+    /// CAS-only reset even when the durable document snapshot is at defaults.
+    pub(crate) fn differs_from_default(&self) -> bool {
+        let defaults = Self::default();
+        self.input != defaults.input
+            || self.operation != defaults.operation
+            || self.variable != defaults.variable
+            || self.action_message != defaults.action_message
+            || self.action_rejection != defaults.action_rejection
+            || self.scene_message != defaults.scene_message
+            || self.scene_error != defaults.scene_error
+            || self.scene_edit != defaults.scene_edit
+            || self.typeset_output != defaults.typeset_output
+    }
 }
 
 /// The one refusal shown when the CAS has no editable formula field.

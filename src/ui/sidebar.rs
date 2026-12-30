@@ -4285,21 +4285,34 @@ fn extent_or_previous(value: f32, previous: f32) -> f32 {
 /// Plane-by-plane is deliberately absent: its index commits on slider release
 /// (ticket 23), not once per frame, so it has its own handoff in `show`.
 pub fn apply(state: &mut State, controls: &mut Controls) {
-    apply_display(state, controls);
+    apply_display_fields(state, controls);
     // The Scalar analysis drafts belong to the vector Scalar view. A plot kind
     // where the scalar view is inert must not rewrite the persisted gradient
-    // frame or commit display-only drafts as a side effect.
+    // frame or commit display-only drafts as a side effect. Keep this before
+    // the scalar controls and mirror handoff, matching the historical order.
     if state.scalar_view_applicable() {
         controls.scalar_analysis.sync(state);
         controls.scalar_analysis.commit_series(state);
         controls.scalar_analysis.commit_gradient(state);
     }
+    apply_scalar_controls(state, controls);
+    sync_display_mirror(state, controls);
 }
 
 /// Apply only the display-side controls, leaving durable scalar-analysis
 /// overlays and other document data untouched. Shared by the normal sidebar
 /// handoff and Reset all controls.
 pub fn apply_display(state: &mut State, controls: &mut Controls) {
+    apply_display_fields(state, controls);
+    apply_scalar_controls(state, controls);
+    sync_display_mirror(state, controls);
+}
+
+/// Apply the display widget values through the viewmodel setters. Split out so
+/// `apply` can keep scalar-analysis sync between the display fields and the
+/// scalar-control/mirror handoff while `apply_display` shares the same work
+/// without committing scalar-analysis drafts.
+fn apply_display_fields(state: &mut State, controls: &mut Controls) {
     state.set_density(controls.density);
     state.set_arrow_scale(controls.arrow_scale);
     state.set_arrow_opacity(controls.arrow_opacity);
@@ -4379,8 +4392,11 @@ pub fn apply_display(state: &mut State, controls: &mut Controls) {
         extent_or_previous(controls.domain_max.z, state.domain.max.z),
     );
     state.set_domain(domain_min, domain_max);
-    apply_scalar_controls(state, controls);
+}
 
+/// Refresh the sidebar display mirror from the effective committed state after
+/// the display and scalar-control setters have run.
+fn sync_display_mirror(state: &State, controls: &mut Controls) {
     controls.density = state.density;
     controls.arrow_scale = state.arrow_scale;
     controls.arrow_opacity = state.arrow_opacity;

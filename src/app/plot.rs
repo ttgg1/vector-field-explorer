@@ -271,9 +271,10 @@ impl VfApp {
         }
     }
 
-    /// Global reset's app-owned half: cancel captures, restore vector mode and
-    /// scalar defaults, empty plot caches/errors and ask the renderer to drop
-    /// plot targets. Called after the menu's pure control/clock reset.
+    /// App-owned plot reset: cancel pending captures, restore the vector plot
+    /// kind and scalar plot defaults, empty plot caches/errors and ask the
+    /// renderer to drop plot targets. Fly mode and display controls are outside
+    /// this helper; callers whose scope includes them clear them explicitly.
     pub(super) fn reset_plot_state(&mut self) {
         self.screenshot.cancel_pending();
         let plot_defaults = crate::plot_state::PlotState::default();
@@ -287,8 +288,6 @@ impl VfApp {
         self.state.set_plot_auto_height(settings.auto_height);
         self.state
             .set_plot_height_range(settings.height_min, settings.height_max);
-        self.fly = None;
-        self.fly_keys.clear();
         self.plot_camera = PlotCamera::default();
         self.plot_scene_generation = 0;
         self.scene = ViewportScene::Vector(self.empty_vector_scene());
@@ -692,6 +691,9 @@ impl PlotAppHarness<'_> {
         self.app.fit_plot(aspect)
     }
 
+    /// Test-only legacy composite for older whole-reset regressions. It is not
+    /// a single reachable user action; new coverage dispatches the specific
+    /// reset action whose scope it is asserting.
     pub fn reset_all(&mut self) {
         let ctx = egui::Context::default();
         for action in [

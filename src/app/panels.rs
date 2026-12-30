@@ -1068,6 +1068,14 @@ impl VfApp {
     }
 
     fn recentre_domain(&mut self, domain_before: Domain) {
+        // A reset or history apply that preserves/restores the camera pose also
+        // changes the domain (Reset all controls resets the domain; undo/redo
+        // restores it). Consume that marker once so this frame's domain-follow
+        // rule does not overwrite the preserved or restored camera. A different
+        // domain value means an ordinary edit happened too, so it still follows.
+        if self.preserve_camera_domain.take() == Some(self.state.domain) {
+            return;
+        }
         // Ticket 47: a domain edit moves the view with the box. The orbit record
         // follows unconditionally — 3D to the full new centre, 2D in x/y with
         // its depth kept — so exiting fly mode can never restore a target that
@@ -2635,10 +2643,97 @@ impl VfApp {
             }
         }
 
-        let status_response = egui::Panel::bottom("status_bar").show(ui, |ui| {
-            crate::ui::status_bar::show(ui, &self.status, self.layout_mode);
+        // Track a primary press on the receipt Undo button using the rect
+        // painted last frame. This lets a formula typing session that commits
+        // on the press frame keep its receipt alive through the release click.
+        let press_inside = ui
+            .ctx()
+            .input(|input| input.pointer.button_pressed(egui::PointerButton::Primary))
+            && ui.ctx().pointer_latest_pos().is_some_and(|pos| {
+                self.receipt_undo_rect
+                    .is_some_and(|rect| rect.contains(pos))
+            });
+        if press_inside {
+            self.receipt_undo_pressed = true;
+        }
+        let receipt_token = self
+            .status
+            .receipt
+            .as_ref()
+            .and_then(|receipt| receipt.undo_token);
+        let top_id = self.history.undo_id();
+        if self.receipt_undo_pressed
+            && let Some(token) = receipt_token
+            && self.history.can_undo_to(token)
+            && self.formula_commit_id_this_frame.is_some()
+            && self.formula_commit_id_this_frame == top_id
+            && top_id != Some(token)
+        {
+            self.receipt_undo_formula_override = Some(token);
+        }
+        let formula_click_override = receipt_token.is_some_and(|token| {
+            self.receipt_undo_pressed
+                && self.receipt_undo_formula_override == Some(token)
+                && self.history.can_undo_to(token)
         });
+        // A reset receipt's Undo targets the reset entry that is the next undo.
+        // Any later committed entry makes the receipt stale so its Undo cannot
+        // silently revert later edits; an active typing session is not yet
+        // committed, and a click-induced typing commit is allowed only through
+        // the press/release override above.
+        let stale_receipt = self.status.receipt.as_ref().is_some_and(|receipt| {
+            receipt
+                .undo_token
+                .is_some_and(|token| top_id != Some(token) && !formula_click_override)
+        });
+        if stale_receipt {
+            self.clear_reset_receipt();
+        }
+        if self.status.receipt != self.receipt_seen {
+            self.receipt_seen = self.status.receipt.clone();
+            self.receipt_elapsed = 0.0;
+        }
+        if self.status.receipt.is_some() {
+            if dt.is_finite() && dt > 0.0 {
+                self.receipt_elapsed += dt;
+            }
+            advance_receipt(&mut self.status.receipt, self.receipt_elapsed);
+            if self.status.receipt.is_none() {
+                self.clear_reset_receipt();
+            }
+        } else if self.receipt_seen.is_some() {
+            self.clear_reset_receipt();
+        }
+
+        let undo_token = self
+            .status
+            .receipt
+            .as_ref()
+            .and_then(|receipt| receipt.undo_token);
+        let status_response = egui::Panel::bottom("status_bar").show(ui, |ui| {
+            crate::ui::status_bar::show_with_response(ui, &self.status, self.layout_mode)
+        });
+        let status_result = status_response.inner;
+        self.receipt_undo_rect = status_result.undo_rect;
         self.record_tour_panel(PanelId::StatusBar, status_response.response.rect);
+        if status_result.undo_clicked {
+            if let Some(token) = undo_token
+                && !self.undo_reset_receipt(ui.ctx(), token)
+            {
+                log::warn!("reset receipt Undo could not find its history entry");
+            }
+            self.clear_reset_receipt();
+        }
+        let pointer_released = ui
+            .ctx()
+            .input(|input| input.pointer.button_released(egui::PointerButton::Primary));
+        let any_down = ui.ctx().input(|input| input.pointer.any_down());
+        if !any_down || pointer_released {
+            self.receipt_undo_pressed = false;
+            if !status_result.undo_clicked {
+                self.receipt_undo_formula_override = None;
+            }
+        }
 
         // Ticket 53: compact bottom chrome registers after the status bar and
         // before the central viewport, so the viewport reflows above it and the
