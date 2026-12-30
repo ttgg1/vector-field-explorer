@@ -4075,6 +4075,75 @@ fn app_wire_control_opens_and_closes_the_panel() {
 }
 
 #[test]
+fn default_help_overlay_does_not_block_show_equation_and_keeps_undo_redo_rows() {
+    let ctx = context();
+    let mut app = VfApp::new();
+    assert!(
+        app.layout.help_visible,
+        "first launch shows the viewport help overlay"
+    );
+    let size = vec2(1280.0, 1000.0);
+    app_idle(&ctx, &mut app, size, 3);
+    let out = app_output(&ctx, &mut app, size, Vec::new());
+    let show_equation = node_rect(&out, "Show equation").expect("Show equation is reachable");
+    let overlay_title =
+        node_rect(&out, "Mouse & keyboard").expect("the default help overlay is visible");
+    assert!(
+        overlay_title.min.x > show_equation.max.x,
+        "the help overlay must stay clear of the Controls sidebar: overlay={overlay_title:?}, control={show_equation:?}",
+    );
+    let labels = texts(&out);
+    for expected in [
+        "Ctrl+Z",
+        "Undo document edit (not while typing in a text field)",
+        "Ctrl+Shift+Z",
+        "Redo document edit (not while typing in a text field)",
+    ] {
+        assert!(
+            labels.iter().any(|label| label == expected),
+            "the default overlay must list {expected:?}: {labels:?}"
+        );
+    }
+
+    click_app_label(&ctx, &mut app, size, "Show equation");
+    assert!(
+        app.formula_typeset.open,
+        "the default-visible help overlay must not intercept Show equation"
+    );
+    app_idle(&ctx, &mut app, size, 3);
+    let out = app_output(&ctx, &mut app, size, Vec::new());
+    assert!(
+        nodes(&out).iter().any(|(_, t)| t == "Typeset formula"),
+        "Show equation opens the formula panel under the default help overlay"
+    );
+    assert!(
+        app.layout.help_visible,
+        "opening the panel leaves the help overlay visible"
+    );
+    let labels = texts(&out);
+    for expected in [
+        "Undo document edit (not while typing in a text field)",
+        "Redo document edit (not while typing in a text field)",
+    ] {
+        assert!(
+            labels.iter().any(|label| label == expected),
+            "the help overlay still lists {expected:?} after opening the panel: {labels:?}"
+        );
+    }
+
+    click_app_button(&ctx, &mut app, "Close typeset formula");
+    let out = app_output(&ctx, &mut app, size, Vec::new());
+    assert!(
+        !app.formula_typeset.open,
+        "closing the formula panel recovers the starting state"
+    );
+    assert!(
+        texts(&out).iter().any(|text| text == "Mouse & keyboard"),
+        "the default help overlay remains visible after recovery"
+    );
+}
+
+#[test]
 fn controls_equation_preference_survives_scalar_plot_in_wide_and_compact() {
     for (size, compact) in [(vec2(1280.0, 1000.0), false), (vec2(640.0, 900.0), true)] {
         let ctx = context();

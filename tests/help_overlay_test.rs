@@ -4,14 +4,19 @@
 // and reject the stale "right-drag pans" copy.
 
 use eframe::egui;
-use vector_field_explorer::interaction::Bindings;
+use vector_field_explorer::interaction::{Bindings, ChordModifiers, InteractionAction, KeyChord};
 use vector_field_explorer::ui::help_overlay::{
     FLY_HELP_ACTION, HELP_ROW_SIZE, HELP_SECTION_TITLE_SIZE, HELP_SECTIONS, HELP_WINDOW_TITLE_SIZE,
     HelpRow, LEFT_CLICK_HELP_ACTION, LEFT_CLICK_HELP_INPUT, LEFT_CLICK_HELP_TOOLTIP, LiveRow,
     OVERLAY_HEADING_COLOR, SEED_HELP_ACTION, SEED_HELP_INPUT, SEED_HELP_TOOLTIP,
-    SOURCES_HELP_SECTION, all_rows, help_window, live_global_rows, rows_for, section_heading_style,
-    sections_for, sources_help_rows, window_heading_color,
+    SOURCES_HELP_SECTION, all_rows, help_window, help_window_with_bindings, live_global_rows,
+    rows_for, section_heading_style, sections_for, show_with_bindings, sources_help_rows,
+    window_heading_color,
 };
+use vector_field_explorer::ui::menu::{self, MenuAction};
+
+const UNDO_ACTION: &str = "Undo document edit (not while typing in a text field)";
+const REDO_ACTION: &str = "Redo document edit (not while typing in a text field)";
 
 const VIEW_3D_BINDINGS: &[(&str, &str)] = &[
     ("Left-drag", "Orbit"),
@@ -63,6 +68,8 @@ const GLOBAL_BINDINGS: &[(&str, &str)] = &[
     ),
     ("Ctrl+Shift+S", "Export screenshot"),
     ("Ctrl+Shift+C", "Copy formula"),
+    ("Ctrl+Z", UNDO_ACTION),
+    ("Ctrl+Shift+Z", REDO_ACTION),
     ("Ctrl+Q", "Quit"),
     ("Esc", "Close dialogs / dismiss help"),
 ];
@@ -578,4 +585,206 @@ fn the_help_window_renders_the_sources_section() {
         }),
         "the Help window must render the Sources rows: {labels:?}"
     );
+}
+
+/// Every painted text run, recursively through shape groups.
+fn painted_texts(output: &egui::FullOutput) -> Vec<String> {
+    fn collect(shape: &egui::Shape, out: &mut Vec<String>) {
+        match shape {
+            egui::Shape::Text(text) => out.push(text.galley.text().to_owned()),
+            egui::Shape::Vec(shapes) => {
+                for shape in shapes {
+                    collect(shape, out);
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    for clipped in &output.shapes {
+        collect(&clipped.shape, &mut out);
+    }
+    out
+}
+
+fn render_texts(mut draw: impl FnMut(&mut egui::Ui)) -> Vec<String> {
+    let ctx = egui::Context::default();
+    ctx.enable_accesskit();
+    ctx.all_styles_mut(|style| style.animation_time = 0.0);
+    let raw = || egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(900.0, 6000.0),
+        )),
+        ..Default::default()
+    };
+    let mut output = ctx.run_ui(raw(), |ui| draw(ui));
+    output.textures_delta.clear();
+    for _ in 0..3 {
+        let mut next = ctx.run_ui(raw(), |ui| draw(ui));
+        next.textures_delta.clear();
+        output = next;
+    }
+    painted_texts(&output)
+}
+
+fn render_help_window_texts(bindings: &Bindings) -> Vec<String> {
+    let mut open = true;
+    render_texts(|ui| {
+        help_window_with_bindings(ui.ctx(), &mut open, bindings);
+    })
+}
+
+fn render_overlay_texts(bindings: &Bindings, mode_3d: bool) -> Vec<String> {
+    render_texts(|ui| {
+        show_with_bindings(ui.ctx(), egui::pos2(20.0, 5900.0), mode_3d, bindings);
+    })
+}
+
+fn painted_text_positions(output: &egui::FullOutput) -> Vec<(String, egui::Pos2)> {
+    fn collect(shape: &egui::Shape, out: &mut Vec<(String, egui::Pos2)>) {
+        match shape {
+            egui::Shape::Text(text) => {
+                out.push((text.galley.text().to_owned(), text.pos));
+            }
+            egui::Shape::Vec(shapes) => {
+                for shape in shapes {
+                    collect(shape, out);
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    for clipped in &output.shapes {
+        collect(&clipped.shape, &mut out);
+    }
+    out
+}
+
+#[test]
+fn the_overlay_stays_anchored_instead_of_expanding_across_the_sidebar() {
+    let ctx = egui::Context::default();
+    ctx.enable_accesskit();
+    ctx.all_styles_mut(|style| style.animation_time = 0.0);
+    let anchor = egui::pos2(314.0, 953.0);
+    let bindings = Bindings::default_bindings();
+    let raw = || egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(1280.0, 1000.0),
+        )),
+        ..Default::default()
+    };
+    let mut output = ctx.run_ui(raw(), |ui| {
+        show_with_bindings(ui.ctx(), anchor, true, &bindings);
+    });
+    output.textures_delta.clear();
+    for _ in 0..3 {
+        let mut next = ctx.run_ui(raw(), |ui| {
+            show_with_bindings(ui.ctx(), anchor, true, &bindings);
+        });
+        next.textures_delta.clear();
+        output = next;
+    }
+    let positions = painted_text_positions(&output);
+    assert!(
+        positions.iter().any(|(text, _)| text == "Mouse & keyboard"),
+        "the overlay is painted: {positions:?}"
+    );
+    for (text, pos) in positions {
+        assert!(
+            pos.x >= anchor.x,
+            "the overlay must stay anchored at x={} instead of shifting across the sidebar; {text:?} was painted at x={}",
+            anchor.x,
+            pos.x,
+        );
+    }
+}
+
+fn assert_listed(surface: &str, texts: &[String], expected: &str) {
+    assert!(
+        texts.iter().any(|text| text == expected),
+        "{surface} must list {expected:?}: {texts:?}"
+    );
+}
+
+#[test]
+fn undo_and_redo_rows_use_the_menu_shortcut_labels() {
+    let bindings = Bindings::default_bindings();
+    let rows = live_global_rows(&bindings);
+    for (menu_action, expected_action) in [
+        (MenuAction::Undo, UNDO_ACTION),
+        (MenuAction::Redo, REDO_ACTION),
+    ] {
+        let shortcut = menu::shortcut_label(menu_action, &bindings)
+            .expect("reserved undo/redo chords have static labels");
+        let row = rows
+            .iter()
+            .find(|row| row.action == expected_action)
+            .unwrap_or_else(|| panic!("missing help row for {menu_action:?}: {rows:?}"));
+        assert_eq!(
+            row.input, shortcut,
+            "the help row must read the menu shortcut label for {menu_action:?}",
+        );
+    }
+}
+
+#[test]
+fn undo_and_redo_are_listed_in_both_help_surfaces() {
+    let bindings = Bindings::default_bindings();
+    let surfaces = [
+        ("Help window", render_help_window_texts(&bindings)),
+        ("3D overlay", render_overlay_texts(&bindings, true)),
+        ("2D overlay", render_overlay_texts(&bindings, false)),
+    ];
+    for (surface, texts) in surfaces {
+        assert_listed(surface, &texts, "Ctrl+Z");
+        assert_listed(surface, &texts, UNDO_ACTION);
+        assert_listed(surface, &texts, "Ctrl+Shift+Z");
+        assert_listed(surface, &texts, REDO_ACTION);
+    }
+}
+
+#[test]
+fn remapped_bindings_appear_in_both_help_surfaces_without_stale_chords() {
+    let plain = |key| KeyChord {
+        key,
+        modifiers: ChordModifiers::default(),
+    };
+    let mut bindings = Bindings::default_bindings();
+    bindings
+        .assign(InteractionAction::ToggleHelp, plain(egui::Key::F2))
+        .unwrap();
+    bindings
+        .assign(InteractionAction::PlayPause, plain(egui::Key::F3))
+        .unwrap();
+    bindings
+        .assign(InteractionAction::CopyFormula, plain(egui::Key::F4))
+        .unwrap();
+
+    let rows = live_global_rows(&bindings);
+    assert!(rows.iter().any(|row| row.input == "F2 / ?"));
+    assert!(rows.iter().any(|row| row.input == "F3"));
+    assert!(rows.iter().any(|row| row.input == "F4"));
+    assert!(!rows.iter().any(|row| row.input == "F1 / ?"));
+    assert!(!rows.iter().any(|row| row.input == "Space"));
+    assert!(!rows.iter().any(|row| row.input == "Ctrl+Shift+C"));
+
+    let surfaces = [
+        ("Help window", render_help_window_texts(&bindings)),
+        ("3D overlay", render_overlay_texts(&bindings, true)),
+        ("2D overlay", render_overlay_texts(&bindings, false)),
+    ];
+    for (surface, texts) in surfaces {
+        assert_listed(surface, &texts, "F2 / ?");
+        assert_listed(surface, &texts, "F3");
+        assert_listed(surface, &texts, "F4");
+        for old in ["F1 / ?", "Ctrl+Shift+C"] {
+            assert!(
+                !texts.iter().any(|text| text == old),
+                "{surface} must not keep the old {old:?} chord: {texts:?}"
+            );
+        }
+    }
 }

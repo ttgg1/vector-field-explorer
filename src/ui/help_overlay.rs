@@ -255,6 +255,8 @@ pub fn live_global_rows(bindings: &Bindings) -> Vec<LiveRow> {
     let presets = label(MenuAction::TogglePresets);
     let screenshot = label(MenuAction::ExportScreenshot);
     let copy = label(MenuAction::CopyFormula);
+    let undo = label(MenuAction::Undo);
+    let redo = label(MenuAction::Redo);
     let quit = label(MenuAction::Quit);
     let interaction = label(MenuAction::ToggleInteractionPanel);
     vec![
@@ -281,6 +283,14 @@ pub fn live_global_rows(bindings: &Bindings) -> Vec<LiveRow> {
         LiveRow {
             input: copy,
             action: "Copy formula",
+        },
+        LiveRow {
+            input: undo,
+            action: "Undo document edit (not while typing in a text field)",
+        },
+        LiveRow {
+            input: redo,
+            action: "Redo document edit (not while typing in a text field)",
         },
         LiveRow {
             input: quit,
@@ -626,19 +636,19 @@ pub fn show_with_bindings(
                 .corner_radius(egui::CornerRadius::same(6))
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
-                        // The help table can be wider than a phone. Keep its
-                        // dismiss button on-screen without rescaling that table.
-                        ui.set_max_width((ui.ctx().content_rect().width() - 16.0).max(0.0));
+                        // Keep the header at its natural width so the Area
+                        // stays anchored in the viewport instead of expanding
+                        // across the sidebar. The table below sets the overlay
+                        // width.
                         ui.label(title_text("Mouse & keyboard", OVERLAY_HEADING_COLOR));
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            dismissed = ui
-                                .add(
-                                    egui::Button::new("×")
-                                        .min_size(super::style_panel::button_min_size(ui)),
-                                )
-                                .on_hover_text("Hide the help overlay (F1)")
-                                .clicked();
-                        });
+                        ui.add_space(4.0);
+                        dismissed = ui
+                            .add(
+                                egui::Button::new("×")
+                                    .min_size(super::style_panel::button_min_size(ui)),
+                            )
+                            .on_hover_text("Hide the help overlay (F1)")
+                            .clicked();
                     });
                     let sections = sections_for(mode_3d);
                     table(ui, &sections, &global_rows, OVERLAY_HEADING_COLOR);
