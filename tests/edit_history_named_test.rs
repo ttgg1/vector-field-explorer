@@ -410,6 +410,51 @@ fn the_edit_menu_shows_the_next_named_undo_and_its_shortcut() {
     );
 }
 
+fn text_input_rect(output: &egui::FullOutput, value: &str) -> Option<egui::Rect> {
+    let update = output.platform_output.accesskit_update.as_ref()?;
+    update.nodes.iter().find_map(|(_, node)| {
+        if node.role() != egui::Role::TextInput || node.value() != Some(value) {
+            return None;
+        }
+        let bounds = node.bounds()?;
+        Some(egui::Rect::from_min_max(
+            egui::pos2(bounds.x0 as f32, bounds.y0 as f32),
+            egui::pos2(bounds.x1 as f32, bounds.y1 as f32),
+        ))
+    })
+}
+
+fn focus_formula_field(ctx: &egui::Context, app: &mut VfApp) -> egui::Rect {
+    let out = settle(ctx, app);
+    let field = text_input_rect(&out, app.state.active_source())
+        .expect("the formula bar exposes its active text field");
+    let pos = field.center();
+    frame(ctx, app, vec![moved(pos), button(pos, true)]);
+    frame(ctx, app, vec![button(pos, false)]);
+    field
+}
+
+fn replace_selected_text(text: &str) -> Vec<egui::Event> {
+    vec![
+        egui::Event::ModifiersChanged(egui::Modifiers::COMMAND),
+        egui::Event::Key {
+            key: egui::Key::A,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::COMMAND,
+        },
+        egui::Event::Text(text.to_owned()),
+        egui::Event::Key {
+            key: egui::Key::A,
+            physical_key: None,
+            pressed: false,
+            repeat: false,
+            modifiers: egui::Modifiers::COMMAND,
+        },
+    ]
+}
+
 #[test]
 fn keyboard_undo_and_redo_keep_the_named_entry() {
     let ctx = support::context();
@@ -1198,4 +1243,211 @@ fn loading_a_scene_from_a_scalar_plot_keeps_the_saved_camera() {
         "the explicit saved distance wins: {}",
         app.orbit.distance
     );
+}
+
+#[test]
+fn formula_typing_is_one_undo_entry_and_keeps_older_history() {
+    let ctx = support::context();
+    ctx.enable_accesskit();
+    let mut app = VfApp::new();
+    app.layout.help_visible = false;
+    settle(&ctx, &mut app);
+
+    let initial = app.state.formula.clone();
+    app.state.set_formula("(y, -x)".into());
+    settle(&ctx, &mut app);
+    assert_eq!(app.history_len(), 1, "one older edit is already recorded");
+    let before_typing = app.state.formula.clone();
+
+    focus_formula_field(&ctx, &mut app);
+    let _ = frame(&ctx, &mut app, replace_selected_text("x"));
+    assert_eq!(app.state.formula, "x", "the live preview follows typing");
+    assert_eq!(app.history_len(), 1, "typing does not commit per keystroke");
+
+    let _ = frame(
+        &ctx,
+        &mut app,
+        vec![
+            egui::Event::ModifiersChanged(egui::Modifiers::NONE),
+            egui::Event::Text(" + y".into()),
+        ],
+    );
+    assert_eq!(app.state.formula, "x + y");
+    assert_eq!(
+        app.history_len(),
+        1,
+        "a second keystroke stays in the session"
+    );
+    idle(&ctx, &mut app);
+    idle(&ctx, &mut app);
+    assert_eq!(app.history_len(), 1, "idle frames do not commit the draft");
+
+    let enter = egui::Event::Key {
+        key: egui::Key::Enter,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    };
+    let _ = frame(&ctx, &mut app, vec![enter]);
+    assert_eq!(
+        app.history_len(),
+        2,
+        "Enter commits the whole edit session once"
+    );
+    assert_eq!(app.next_undo_label(), Some("change formula"));
+
+    assert!(app.undo_document(&ctx), "one undo reverses the session");
+    assert_eq!(app.state.formula, before_typing);
+    assert_eq!(app.bar.text, before_typing, "the formula bar mirrors undo");
+    assert_eq!(app.history_len(), 1, "older history is preserved");
+    assert!(app.undo_document(&ctx), "the older edit remains undoable");
+    assert_eq!(app.state.formula, initial);
+    assert_eq!(app.bar.text, initial);
+}
+
+#[test]
+fn blurring_the_formula_field_commits_its_session_once() {
+    let ctx = support::context();
+    ctx.enable_accesskit();
+    let mut app = VfApp::new();
+    app.layout.help_visible = false;
+    settle(&ctx, &mut app);
+    let before_typing = app.state.formula.clone();
+
+    focus_formula_field(&ctx, &mut app);
+    let _ = frame(&ctx, &mut app, replace_selected_text("x + y"));
+    assert_eq!(app.state.formula, "x + y");
+    assert_eq!(
+        app.history_len(),
+        0,
+        "the open session is not committed yet"
+    );
+
+    click(&ctx, &mut app, egui::pos2(450.0, 350.0));
+    assert_eq!(
+        app.history_len(),
+        1,
+        "clicking outside ends the session with one entry"
+    );
+    assert!(app.undo_document(&ctx));
+    assert_eq!(app.state.formula, before_typing);
+    assert_eq!(app.bar.text, before_typing);
+}
+
+#[test]
+fn scalar_plot_source_typing_commits_once_and_restores_its_mirror() {
+    let ctx = support::context();
+    ctx.enable_accesskit();
+    let mut app = VfApp::new();
+    app.layout.help_visible = false;
+    app.state.set_plot_kind(PlotKind::Curve2D);
+    settle(&ctx, &mut app);
+    let before_typing = app.state.plot.curve.source.clone();
+    let history_before = app.history_len();
+
+    focus_formula_field(&ctx, &mut app);
+    let _ = frame(&ctx, &mut app, replace_selected_text("x^3"));
+    assert_eq!(app.state.plot.curve.source, "x^3");
+    assert_eq!(
+        app.state.formula,
+        vector_field_explorer::viewmodel::FORMULA_2D
+    );
+
+    let enter = egui::Event::Key {
+        key: egui::Key::Enter,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    };
+    let _ = frame(&ctx, &mut app, vec![enter]);
+    assert_eq!(app.history_len(), history_before + 1);
+    assert!(app.undo_document(&ctx));
+    assert_eq!(app.state.plot.curve.source, before_typing);
+    assert_eq!(app.bar.text, before_typing);
+}
+
+#[test]
+fn focused_formula_local_undo_never_moves_document_history() {
+    let ctx = support::context();
+    ctx.enable_accesskit();
+    let mut app = VfApp::new();
+    app.layout.help_visible = false;
+    settle(&ctx, &mut app);
+    let initial = app.state.formula.clone();
+
+    focus_formula_field(&ctx, &mut app);
+    let _ = frame(&ctx, &mut app, replace_selected_text("x + y"));
+    assert_eq!(app.state.formula, "x + y");
+    assert_eq!(app.history_len(), 0);
+
+    let _ = frame(
+        &ctx,
+        &mut app,
+        vec![
+            egui::Event::ModifiersChanged(egui::Modifiers::COMMAND),
+            egui::Event::Key {
+                key: egui::Key::Z,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::COMMAND,
+            },
+            egui::Event::Key {
+                key: egui::Key::Z,
+                physical_key: None,
+                pressed: false,
+                repeat: false,
+                modifiers: egui::Modifiers::COMMAND,
+            },
+            egui::Event::ModifiersChanged(egui::Modifiers::NONE),
+        ],
+    );
+    assert_eq!(
+        app.history_len(),
+        0,
+        "document undo does not intercept the focused field"
+    );
+    assert_eq!(app.next_redo_label(), None);
+    assert_eq!(app.state.formula, initial, "the field's local undo runs");
+    assert_eq!(app.bar.text, initial, "the live preview follows local undo");
+
+    click(&ctx, &mut app, egui::pos2(450.0, 350.0));
+    assert_eq!(
+        app.history_len(),
+        0,
+        "a local undo back to the baseline commits nothing"
+    );
+}
+
+#[test]
+fn edit_menu_undo_ends_formula_session_and_undoes_it_in_one_step() {
+    let ctx = support::context();
+    ctx.enable_accesskit();
+    let mut app = VfApp::new();
+    app.layout.help_visible = false;
+    settle(&ctx, &mut app);
+    let initial = app.state.formula.clone();
+
+    focus_formula_field(&ctx, &mut app);
+    let _ = frame(&ctx, &mut app, replace_selected_text("x + y"));
+    assert_eq!(app.state.formula, "x + y");
+    assert_eq!(app.history_len(), 0);
+
+    let out = settle(&ctx, &mut app);
+    let edit = labelled_rect(&out, "Edit").expect("the menu bar paints Edit");
+    click(&ctx, &mut app, edit.center());
+    assert_eq!(
+        app.history_len(),
+        1,
+        "opening the menu commits the typing session once"
+    );
+    let out = settle(&ctx, &mut app);
+    let undo = labelled_rect(&out, "Undo change formula")
+        .expect("the Edit menu exposes the committed formula entry");
+    click(&ctx, &mut app, undo.center());
+    assert_eq!(app.history_len(), 0);
+    assert_eq!(app.state.formula, initial);
+    assert_eq!(app.bar.text, initial);
 }

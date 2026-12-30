@@ -15,6 +15,30 @@ impl VfApp {
     /// the clock, camera keys, and the help keys. Captures the domain before
     /// anything can edit it so the camera can follow a moved box this frame.
     pub(super) fn frame_input(&mut self, ctx: &egui::Context) -> Domain {
+        // Clicking outside the formula editor ends the typing session before a
+        // menu, mode change or panel widget can mutate the document, so the
+        // typed edit and that action become separate undo entries.
+        if self.formula_edit_active {
+            let outside = match self.formula_text_rect {
+                Some(rect) => ctx.input(|input| {
+                    input.events.iter().any(|event| {
+                        matches!(
+                            event,
+                            egui::Event::PointerButton {
+                                pos,
+                                button: egui::PointerButton::Primary,
+                                pressed: true,
+                                ..
+                            } if !rect.contains(*pos)
+                        )
+                    })
+                }),
+                None => true,
+            };
+            if outside {
+                self.end_formula_edit_session(ctx);
+            }
+        }
         // Issue #208: input/picking below must use the same display basis the
         // viewport draws. The assignment is display-only and never dirties.
         self.orbit.up_axis = self.state.up_axis;
@@ -285,6 +309,9 @@ impl VfApp {
         if action == MenuAction::ToggleFly && !layout::fly_allowed(self.layout_mode) {
             return;
         }
+        // Every menu or shortcut action is a session boundary for formula
+        // typing, including Undo/Redo through the real menu.
+        self.end_formula_edit_session(ctx);
         // Ticket 53: in compact the side panels are bottom sheets, so the two
         // panel toggles must not flip the persisted wide-layout flags. Route
         // them to the transient sheet; everything else dispatches as usual.

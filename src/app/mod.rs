@@ -448,6 +448,11 @@ pub struct VfApp {
     /// The document the last frame observed, so a menu/shortcut/preset/load
     /// change can be recorded directly outside a pointer gesture.
     last_committed: EditSnapshot,
+    /// Whether formula-bar typing has an open workspace-history transaction.
+    formula_edit_active: bool,
+    /// Screen rect of the formula editor from the last frame, so a click
+    /// outside can end the open typing session before widget actions run.
+    formula_text_rect: Option<egui::Rect>,
 }
 impl VfApp {
     /// App with no persistent storage (defaults for every persisted record).
@@ -755,6 +760,8 @@ impl VfApp {
             last_restore_epoch,
             history: EditHistory::new(),
             last_committed,
+            formula_edit_active: false,
+            formula_text_rect: None,
         }
     }
 }
