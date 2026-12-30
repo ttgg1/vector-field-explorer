@@ -14,8 +14,10 @@ use crate::camera::OrbitCamera;
 use crate::edit_history::EditScope;
 use crate::fly_camera::{FlyCamera, toggle_fly};
 use crate::interaction::{Bindings, InteractionAction, KeyChord};
+use crate::plot::PlotKind;
 use crate::render::Camera;
 use crate::sim_clock::SimClock;
+use crate::source_scene::FieldMode;
 use crate::ui::layout::LayoutState;
 use crate::ui::sidebar::Controls;
 use crate::view_command;
@@ -124,6 +126,9 @@ pub enum SideEffect {
     Quit,
     /// Put `text` on the clipboard.
     CopyText(String),
+    /// The action is unavailable in this view; report `reason` and perform no
+    /// side effect.
+    Unavailable(&'static str),
     /// Open `url` in the user's browser.
     OpenUrl(String),
     /// Give the side panels fresh ids so the default widths apply again.
@@ -521,6 +526,21 @@ pub fn action_tooltip(action: MenuAction) -> Option<&'static str> {
     })
 }
 
+/// Why Copy formula is unavailable in the current view. Scalar plots always
+/// have an editable source; the vector view has one only in Formula mode.
+/// Sources, Induction, ODE, Materials and Maxwell show their own models, so
+/// copying the preserved Formula text would leak a hidden stale formula.
+pub const COPY_FORMULA_UNAVAILABLE_REASON: &str =
+    "No formula source in this mode; switch to Formula or a Curve/Surface plot to copy.";
+
+/// The reason Copy formula is unavailable for `state`, or `None` when the
+/// active source can be copied. One decision feeds the menu item, the
+/// interaction shortcut and any future command-palette entry.
+pub fn copy_formula_reason(state: &State) -> Option<&'static str> {
+    (state.plot.kind == PlotKind::VectorField && state.field_mode != FieldMode::Formula)
+        .then_some(COPY_FORMULA_UNAVAILABLE_REASON)
+}
+
 /// Apply `action` to the UI state and report what the app must still do.
 pub fn apply_action(action: MenuAction, ui: &mut UiState<'_>) -> SideEffect {
     match action {
@@ -528,7 +548,10 @@ pub fn apply_action(action: MenuAction, ui: &mut UiState<'_>) -> SideEffect {
         MenuAction::ExportScreenshotSvg => SideEffect::ScreenshotSvg,
         MenuAction::ExportAnimation => SideEffect::Animation,
         MenuAction::Quit => SideEffect::Quit,
-        MenuAction::CopyFormula => SideEffect::CopyText(ui.state.active_source().to_string()),
+        MenuAction::CopyFormula => match copy_formula_reason(ui.state) {
+            Some(reason) => SideEffect::Unavailable(reason),
+            None => SideEffect::CopyText(ui.state.active_source().to_string()),
+        },
         MenuAction::Undo => SideEffect::Undo,
         MenuAction::Redo => SideEffect::Redo,
         MenuAction::ResetColorScope => SideEffect::ResetScope(EditScope::Color),

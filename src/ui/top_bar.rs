@@ -310,6 +310,7 @@ fn add_menu_item(
     mode_3d: bool,
     kind: PlotKind,
     animation_reason: Option<&'static str>,
+    copy_formula_reason: Option<&'static str>,
     undo_label: Option<&str>,
     redo_label: Option<&str>,
 ) -> bool {
@@ -330,6 +331,7 @@ fn add_menu_item(
     let reason = match item.action {
         MenuAction::ExportScreenshotSvg => svg_disabled_reason(kind, mode_3d),
         MenuAction::ExportAnimation => animation_reason,
+        MenuAction::CopyFormula => copy_formula_reason,
         MenuAction::Undo if undo_label.is_none() => Some("Nothing to undo"),
         MenuAction::Redo if redo_label.is_none() => Some("Nothing to redo"),
         _ => None,
@@ -548,6 +550,7 @@ pub fn show_with_plot_kind_bindings(
         animation_reason,
         None,
         None,
+        None,
         bindings,
     )
 }
@@ -575,6 +578,7 @@ pub fn show_with_plot_kind_history(
         mode_3d,
         kind,
         animation_reason,
+        None,
         undo_label,
         redo_label,
         &crate::interaction::Bindings::default_bindings(),
@@ -591,6 +595,7 @@ pub fn show_with_plot_kind_history_bindings(
     mode_3d: bool,
     kind: PlotKind,
     animation_reason: Option<&'static str>,
+    copy_formula_reason: Option<&'static str>,
     undo_label: Option<&str>,
     redo_label: Option<&str>,
     bindings: &crate::interaction::Bindings,
@@ -611,6 +616,7 @@ pub fn show_with_plot_kind_history_bindings(
                         mode_3d,
                         kind,
                         animation_reason,
+                        copy_formula_reason,
                         undo_label,
                         redo_label,
                     ) {
@@ -709,6 +715,7 @@ pub fn show_compact_with_plot_kind_bindings(
         animation_reason,
         None,
         None,
+        None,
         bindings,
     )
 }
@@ -731,6 +738,7 @@ pub fn show_compact_with_plot_kind_history(
         mode_3d,
         kind,
         animation_reason,
+        None,
         undo_label,
         redo_label,
         &crate::interaction::Bindings::default_bindings(),
@@ -745,6 +753,7 @@ pub fn show_compact_with_plot_kind_history_bindings(
     mode_3d: bool,
     kind: PlotKind,
     animation_reason: Option<&'static str>,
+    copy_formula_reason: Option<&'static str>,
     undo_label: Option<&str>,
     redo_label: Option<&str>,
     bindings: &crate::interaction::Bindings,
@@ -777,6 +786,7 @@ pub fn show_compact_with_plot_kind_history_bindings(
                         mode_3d,
                         kind,
                         animation_reason,
+                        copy_formula_reason,
                         undo_label,
                         redo_label,
                     ) {

@@ -7360,7 +7360,8 @@ them.
 `interaction_action_for`, `menu_action_for`, `chord_shortcut_label`,
 `shortcut_for`, `shortcut_label(action, bindings)`,
 `item_shortcut_label(item, bindings)`, `shortcut_allowed`,
-`shortcut_actions(ctx, bindings)`, `help_key_pressed`; `UiState`;
+`shortcut_actions(ctx, bindings)`, `help_key_pressed`;
+`COPY_FORMULA_UNAVAILABLE_REASON`, `copy_formula_reason(state)`; `UiState`;
 `apply_action`.
 
 **Invariants.**
@@ -7384,6 +7385,13 @@ them.
 - `apply_action` mutates only `UiState`; app-only work is returned as a
   `SideEffect` (open popover, show help/about, screenshot, quit, copy, reset
   ids, and `ResetScope`).
+- `copy_formula_reason` is the one Copy formula availability decision for the
+  menu item, interaction shortcut and any future command-palette entry. Formula
+  vector mode copies the current draft formula text; Curve/Surface plots copy
+  the active scalar source; Sources, Induction, ODE, Materials and Maxwell
+  vector modes return `SideEffect::Unavailable(reason)` with no clipboard side
+  effect. The app reports that reason as its toast, and the menu item is
+  disabled with the same reason as its tooltip.
 - `ResetAllControls` reports `SideEffect::ResetAllControls` and the app seam
   resets display controls without changing formula or other durable scenes.
   `ResetWorkspace` reports `SideEffect::ResetWorkspace` and the app seam clears
@@ -7397,7 +7405,7 @@ them.
   the same `ResetScope` seam, never an inline duplicate.
 - `?` is a separate secondary help key; F1 remains the one table shortcut.
 
-**Pinned by.** `tests/menu_test.rs` (28):
+**Pinned by.** `tests/menu_test.rs` (30):
 `every_enum_variant_is_reachable_from_a_menu_item_or_shortcut`,
 `every_menu_item_is_backed_by_a_variant`,
 `no_action_has_more_than_one_menu_home`,
@@ -7405,8 +7413,10 @@ them.
 `extra_modifiers_do_not_fire_the_plain_shortcuts`,
 `reset_all_controls_delegates_its_scope_to_the_app_seam`,
 `reset_menu_scopes_are_described_before_activation`,
-`the_help_menu_entry_opens_the_full_help_window`; live labels and routing by
-`tests/interaction_routing_test.rs`.
+`the_help_menu_entry_opens_the_full_help_window`,
+`copy_formula_is_unavailable_without_a_formula_source`; live labels and
+routing by `tests/interaction_routing_test.rs`; the full mode/kind matrix
+through real menu and shortcut paths by `tests/copy_formula_test.rs`.
 
 **Limitations.** No user-rebindable fly keys; fly stays physical (ticket 70).
 
@@ -7816,6 +7826,9 @@ the screenshot button, and the About window.
 - About shows the 128 px mark, build version (`version::VERSION`), tagline,
   copyright, GPL-3.0-only, and both URLs.
 - The screenshot button requests the same action as File > Export screenshot.
+- Menu items render their caller-supplied disabled reason in the disabled
+  tooltip; Copy formula uses `menu::copy_formula_reason` so the Edit menu and
+  compact hamburger match the shortcut's no-clipboard decision.
 
 **Pinned by.** `tests/top_bar_test.rs` (14):
 `the_bar_carries_the_v1_menu_table`,
@@ -8034,7 +8047,10 @@ lock or a text field exits fly so a hidden cursor is never stranded.
 - Menu: File / Edit / View / Help; the compact bar replaces it with a hamburger
   listing the same commands. The screenshot button is at the right.
 - Ctrl+Shift+S screenshot, Ctrl+Shift+C copy formula, Ctrl+Q quit (global; works
-  while typing), F1 help, `?` help, Esc closes popovers/help.
+  while typing), F1 help, `?` help, Esc closes popovers/help. Copy formula
+  copies the active Formula draft or Curve/Surface source; in Sources,
+  Induction, ODE, Materials and Maxwell vector modes it is visibly disabled
+  with a reason and never copies the hidden Formula text.
 - Space toggles play/pause only when the transport is visible and no text field
   has focus.
 - Clicking outside the Appearance popover dismisses it, except when the click is

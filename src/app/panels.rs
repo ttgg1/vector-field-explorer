@@ -115,6 +115,7 @@ impl VfApp {
         } else {
             AnimationEligibility::from_state(&self.state).reason
         };
+        let copy_formula_reason = menu::copy_formula_reason(&self.state);
         let top_response = egui::Panel::top("top_bar").show(ui, |ui| {
             let (action, changed) = if plan.compact_top_bar {
                 top_bar::show_compact_with_plot_kind_history_bindings(
@@ -123,6 +124,7 @@ impl VfApp {
                     self.state.mode_3d,
                     self.state.plot.kind,
                     animation_reason,
+                    copy_formula_reason,
                     self.history.undo_label(),
                     self.history.redo_label(),
                     &self.interaction.bindings,
@@ -136,6 +138,7 @@ impl VfApp {
                     self.state.mode_3d,
                     self.state.plot.kind,
                     animation_reason,
+                    copy_formula_reason,
                     self.history.undo_label(),
                     self.history.redo_label(),
                     &self.interaction.bindings,
