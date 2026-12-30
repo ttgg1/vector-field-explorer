@@ -47,6 +47,7 @@ Help physics students and enthusiasts turn a question into an editable model, a 
      exists, every agent, including dispatched subagents, answers code questions
      and locates edits with `codegraph_explore` before grep or file reads.
    - **Rust, UI, rendering, persistence:** [engineering notes](references/rust.md).
+   - **User-facing/UI work and UX review:** [UX checklist](references/ux-checklist.md).
    - **Tests:** [layout and test-profile rationale](docs/wiki/process/test-layout-and-gates.md).
    - **Review fixes:** [fix loop](references/fix-loop.md).
    - **Product/release scope:** [constraints](references/product-scope.md).

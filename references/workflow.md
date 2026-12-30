@@ -83,6 +83,8 @@ session reruns full checks at branch integration.
 
 ## User-facing acceptance
 
+Start user-facing or UI work, and every UX review, with the
+[UX checklist](ux-checklist.md); its checkable items apply to the fields below.
 For every user-facing change, the issue or plan, dispatch brief, implementation
 verification and independent review carry the same acceptance fields:
 
