@@ -81,19 +81,50 @@ main context lean. Prefer `rg -n`, `sed -n`, `git diff --stat` and `tail` of
 logs over full-file/full-suite output; subagents run focused tests and the main
 session reruns full checks at branch integration.
 
+## User-facing acceptance
+
+For every user-facing change, the issue or plan, dispatch brief, implementation
+verification and independent review carry the same acceptance fields:
+
+1. **Question to result.** Name the user question, the observable result, the
+   normal entry point and the recovery path. For a non-user change, name the
+   reliability risk or required gate it serves instead.
+2. **States.** Cover the initial, empty, disabled, invalid, loading and error
+   states the change can produce.
+3. **Control behaviour.** Disabled controls state why they are disabled and how
+   to enable them. Multi-control edits preview before Apply, apply as one
+   undoable action and offer Undo afterward. Errors sit beside their cause and
+   state their recovery.
+4. **Normal-entry verification.** Exercise the normal entry point and at least
+   one acceptance case that changes one input, reads the observable effect and
+   recovers the starting experiment. Use an automated interaction/layout test,
+   a deterministic UI-seam test or a recorded manual check as appropriate.
+5. **Reviewer check.** The independent reviewer checks reachability, observable
+   result, legible state and recovery against the brief, not only test results.
+6. **Rejection.** Reject a change that is unreachable, unobservable or
+   irrecoverable, even when its unit tests pass.
+
+Record each acceptance item's evidence status as automated, manual or waived,
+with the reason when waived. A waiver never counts as passed evidence.
+Unit-test success is not proof of visible interaction unless the test exercises
+the normal entry point and asserts the user-observable state.
+
 ## Dispatch and evidence
 
-1. Record BASE, brief, accepted scope, dependencies, and exclusive file ownership.
-   Use one `feature/<topic>` branch/worktree per request. Clear, bounded tasks
-   need no separate plan artifact; applicable skills such as brainstorming and
-   TDD still apply. Serialize shared files; parallelize only independent,
-   file-disjoint, dependency-ready tasks when worthwhile. Use the ignored
-   `.superpowers/PROGRESS.md` as the task checkpoint and keep briefs, reports,
-   diffs and fix reports on disk.
+1. Record BASE, brief, accepted scope, dependencies, exclusive file ownership,
+   and for user-facing changes the **User-facing acceptance** fields and
+   expected evidence status. Use one `feature/<topic>` branch/worktree per
+   request. Clear, bounded tasks need no separate plan artifact; applicable
+   skills such as brainstorming and TDD still apply. Serialize shared files;
+   parallelize only independent, file-disjoint, dependency-ready tasks when
+   worthwhile. Use the ignored `.superpowers/PROGRESS.md` as the task checkpoint
+   and keep briefs, reports, diffs and fix reports on disk.
 2. The controller keeps the progress file and serializes integration. The
    implementer reads its brief, uses TDD (observe the right RED before
-   production changes), runs focused checks then applicable gates, self-reviews,
-   commits as tasks complete, and reports exact BASE/HEAD, evidence, and
+   production changes), runs focused checks then applicable gates, verifies
+   the acceptance case through its normal entry point, records the evidence
+   status for each user-facing acceptance item, self-reviews, commits as tasks
+   complete, and reports exact BASE/HEAD, evidence, and
    `DONE | DONE_WITH_CONCERNS | BLOCKED | NEEDS_CONTEXT`. Implementers do not
    merge without an explicit assignment. The controller pushes task branches as
    work progresses under the integration authority below.
@@ -105,7 +136,10 @@ session reruns full checks at branch integration.
    paths always require review. Record the reason and diff identity. Otherwise,
    a fresh read-only independent reviewer checks the original requirements and
    complete actual diff, using the `code-review` skill (Standards + Spec): once
-   per task and then on the whole branch. High-risk work still requires
+   per task and then on the whole branch. For user-facing work the reviewer
+   checks the recorded acceptance fields and evidence status, then verifies
+   reachability, observable result, legible state and recovery against the brief
+   rather than treating tests alone as proof. High-risk work still requires
    independent review; do not weaken or omit the review gate. Subagent
    reviewers are not sandboxed: read-only behaviour is a prompt instruction,
    not an enforced API or filesystem permission boundary. The controller or
@@ -182,9 +216,11 @@ before removing a worktree.
 
 **Current verification waiver:** dedicated web/wasm compatibility and browser/
 manual visual, screenshot and separate visual/painted-ink checks are owner-waived,
-not passed. Keep existing automated functional/layout tests and platform behavior.
-Native gates and applicable runtime smoke remain required. This is not a
-permanent change to accepted product/platform scope.
+not passed. A waiver is not UX verification: keep existing automated functional/
+layout tests and platform behavior, and record automated, manual or waived
+evidence for each required user-facing acceptance item. Native gates and
+applicable runtime smoke remain required. This is not a permanent change to
+accepted product/platform scope.
 
 ## Integration and handoff
 
