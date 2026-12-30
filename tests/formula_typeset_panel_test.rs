@@ -4050,6 +4050,7 @@ fn wide_and_compact_layouts_keep_panel_and_editor_inside_the_viewport() {
 fn app_wire_control_opens_and_closes_the_panel() {
     let ctx = context();
     let mut app = VfApp::new();
+    app.layout.help_visible = false;
     app_idle(&ctx, &mut app, vec2(1280.0, 1000.0), 3);
     let out = app_output(&ctx, &mut app, vec2(1280.0, 1000.0), Vec::new());
     assert!(texts(&out).iter().any(|text| text == "Show equation"));
@@ -4252,6 +4253,7 @@ fn wrapped_vector_keeps_nested_component_parentheses() {
 fn a_fraction_typesets_in_the_scrollable_equation_panel() {
     let ctx = context();
     let mut app = VfApp::new();
+    app.layout.help_visible = false;
     let formula = "(x+1)/(y+2), y, 0";
     let size = vec2(1280.0, 1000.0);
     app.bar.text = formula.to_owned();

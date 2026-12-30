@@ -255,6 +255,8 @@ pub fn live_global_rows(bindings: &Bindings) -> Vec<LiveRow> {
     let presets = label(MenuAction::TogglePresets);
     let screenshot = label(MenuAction::ExportScreenshot);
     let copy = label(MenuAction::CopyFormula);
+    let undo = label(MenuAction::Undo);
+    let redo = label(MenuAction::Redo);
     let quit = label(MenuAction::Quit);
     let interaction = label(MenuAction::ToggleInteractionPanel);
     vec![
@@ -281,6 +283,14 @@ pub fn live_global_rows(bindings: &Bindings) -> Vec<LiveRow> {
         LiveRow {
             input: copy,
             action: "Copy formula",
+        },
+        LiveRow {
+            input: undo,
+            action: "Undo document edit (not while typing in a text field)",
+        },
+        LiveRow {
+            input: redo,
+            action: "Redo document edit (not while typing in a text field)",
         },
         LiveRow {
             input: quit,
