@@ -12,6 +12,15 @@ snapshot, not the compact current `progress.md`. Archives are evidence, not poli
 
 ## Authority and scope
 
+**User experience priority.** After design and ownership gates, user experience
+is the first prioritization constraint. Prefer dependency-ready authorized work
+that removes a user-visible roadblock or joins existing workflow steps. Among
+eligible tasks, choose the strongest user-visible improvement per relative
+effort; when improvements are comparable, lower relative effort breaks the tie.
+Infrastructure or cleanup work must
+name the user roadblock, reliability risk, or required gate it serves.
+Historical phase order is not mandatory and creates no artificial dependencies.
+
 - [GitHub Issues](https://github.com/ttgg1/vector-field-explorer/issues) owns
   **all outstanding requirements, claims, status, discussion and dependencies**,
   including blocked/future work. Link the owning spec and evidence there; update
@@ -32,10 +41,8 @@ snapshot, not the compact current `progress.md`. Archives are evidence, not poli
   its later physics mapping/decisions are in `physics-ticket-publication-2026-11-14.md`
   and `physics-roadmap-decisions-2026-11-14.md`. Distinguish GitHub and local IDs.
 - The owner resumed the queue and authorized integration when ready; the former
-  stop after local ticket 76 is retired. Select the **cheapest dependency-ready**
-  authorized work by relative estimated effort, after design and ownership gates;
-  historical phase order is not mandatory and creates no artificial dependencies.
-  Physics [#17](https://github.com/ttgg1/vector-field-explorer/issues/17) owns the
+  stop after local ticket 76 is retired. Physics
+  [#17](https://github.com/ttgg1/vector-field-explorer/issues/17) owns the
   roadmap; [#24](https://github.com/ttgg1/vector-field-explorer/issues/24) is an
   evidence/design frontier, not evaluator implementation or numerical approval.
   Planning approval and evidence spikes do not approve algorithms, tolerances,
