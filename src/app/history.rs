@@ -213,6 +213,7 @@ impl VfApp {
             return;
         }
         self.formula_edit_active = false;
+        let before_id = self.history.undo_id();
         let after = capture_document(&self.state, &self.orbit);
         if self.history.is_recording() {
             if self.last_committed.document_changed(&after) {
@@ -225,6 +226,10 @@ impl VfApp {
             let before = self.last_committed.clone();
             let label = before.describe_change(&after);
             self.history.record_named(before, &after, label);
+        }
+        let after_id = self.history.undo_id();
+        if after_id != before_id {
+            self.formula_commit_id_this_frame = after_id;
         }
         self.last_committed = after;
     }
@@ -281,7 +286,14 @@ impl VfApp {
         }
         ctx.memory_mut(|memory| memory.stop_text_input());
         self.finish_formula_edit_session();
-        if !self.history.can_undo_to(token) {
+        // Only the reset itself (plus the one typing entry just committed by
+        // this click) may sit above the target. A later committed edit makes
+        // the receipt stale, so refuse rather than silently reverting it.
+        let Some(steps) = self.history.undo_steps_to(token) else {
+            self.clear_reset_receipt();
+            return false;
+        };
+        if steps > 2 {
             self.clear_reset_receipt();
             return false;
         }
@@ -300,6 +312,9 @@ impl VfApp {
         self.status.receipt = None;
         self.receipt_seen = None;
         self.receipt_elapsed = 0.0;
+        self.receipt_undo_rect = None;
+        self.receipt_undo_pressed = false;
+        self.receipt_undo_formula_override = None;
     }
 
     fn show_reset_receipt(&mut self, receipt: ResetReceipt) {

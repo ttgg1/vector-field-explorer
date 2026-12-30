@@ -15,6 +15,7 @@ impl VfApp {
     /// the clock, camera keys, and the help keys. Captures the domain before
     /// anything can edit it so the camera can follow a moved box this frame.
     pub(super) fn frame_input(&mut self, ctx: &egui::Context) -> Domain {
+        self.formula_commit_id_this_frame = None;
         // Clicking outside the formula editor ends the typing session before a
         // menu, mode change or panel widget can mutate the document, so the
         // typed edit and that action become separate undo entries.

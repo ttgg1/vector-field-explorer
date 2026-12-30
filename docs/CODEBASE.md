@@ -211,7 +211,10 @@ one recentre is skipped without suppressing a different same-frame domain edit.
 The status bar's reset receipt click routes through `frame_status_bar` and
 targets the reset's stable history-entry id after the chrome phase; any open
 formula typing session is committed first and the typing entry plus the target
-reset entry are undone together so the receipt reverts the reset itself.
+reset entry are undone together so the receipt reverts the reset itself. A
+receipt becomes stale as soon as any later history entry is the next undo
+entry, except for the press/release click frame that commits an active formula
+typing session above it.
 
 ### 2.3 Platform seam
 
@@ -1100,8 +1103,10 @@ reset actions and reset receipts without touching persistence or the renderer.
   stale receipt on a true no-op; summaries/labels come from `ui::menu`.
 - Reset receipts: `undo_reset_receipt` targets the receipt's stable
   `undo_token` (not its display label), commits an open formula typing session
-  first, and undoes through that entry; `clear_reset_receipt`/receipt show helpers
-  own the status/seen/elapsed lifecycle.
+  first, and undoes at most that typing entry plus the reset entry; any later
+  committed edit invalidates the receipt first. `clear_reset_receipt` and
+  `show_reset_receipt` own receipt clear/show transitions, while
+  `frame_status_bar` drives the seen/elapsed timer progression.
 - App-private `capture_document(&State, &OrbitCamera) -> EditSnapshot` and
   `apply_document(&EditSnapshot, &mut State, &mut Controls, &mut OrbitCamera,
   &mut Option<FlyCamera>)`; the snapshot is `ViewRecord` + `ParameterSet` +
@@ -1163,10 +1168,11 @@ reset actions and reset receipts without touching persistence or the renderer.
   `ui::menu::reset_receipt_text` (saved-scene-unbind clause only when a binding
   was actually dropped; `Document unchanged; no undo entry.` for runtime/CAS-only
   scope changes), carries the recorded entry's stable id as `undo_token` when
-  undoable, and is cleared by undo/redo, expiry or a true no-op (which publishes
-  no receipt and clears any stale one). A CAS-only `Reset workspace` and a
-  fly-only `Reset all controls`/`Reset camera`/`Reset document` publish a no-Undo
-  receipt because those effects live outside the document snapshot. `Color`
+  undoable, and is cleared by undo/redo, expiry, a later committed history
+  entry, or a true no-op (which publishes no receipt and clears any stale one).
+  A CAS-only `Reset workspace` and a fly-only `Reset all controls`/`Reset
+  camera`/`Reset document` publish a no-Undo receipt because those effects live
+  outside the document snapshot. `Color`
   changes only colour mapping. `Camera` resets the orbit/2D pose, leaves fly and
   clears the active camera preset highlight. `Reset all controls` resets sidebar
   display controls (turning streamlines/particles off, so the live particle
@@ -1192,13 +1198,14 @@ settings save and export queueing leave history and cursor alone, a rejected
 parameter commit records nothing, each scoped reset preserves the others, and
 `apply(capture(document))` is a no-op for a changed document.
 `tests/reset_scope_test.rs` pins the reset scope matrix across all 18 field-mode
-× plot-kind combinations (including Ode/Materials/Maxwell × Curve2D/Surface3D),
-CAS, clock/particles, camera, saved-scene binding/synced simulation binding,
-no-op safety, runtime-only/CAS-only receipts, receipt Undo after uncommitted
-formula typing, and the real-frame Reset all controls/Reset document paths.
-`tests/edit_history_named_test.rs` pins the named label through a real drag,
-undo/redo, keyboard chords, the Edit menu label/shortcut, camera navigation and
-playback staying out of history, and the named reset entries.
+× plot-kind combinations (including Ode/Materials/Maxwell × Curve2D/Surface3D
+post-undo and redo assertions), CAS, clock/particles, camera, saved-scene
+binding/synced simulation binding, no-op safety including a default open CAS
+panel, runtime-only/CAS-only receipts, receipt dismissal after a later
+committed edit, receipt Undo after uncommitted formula typing, and the
+real-frame Reset all controls/Reset document paths.
+`tests/persistence_test.rs::scalar_plot_kind_round_trips_over_non_formula_adapters`
+pins the direct settings round-trip for Ode/Materials/Maxwell scalar kinds.
 `tests/edit_history_named_test.rs` pins the named label through a real drag,
 undo/redo, keyboard chords, the Edit menu label/shortcut, camera navigation and
 playback staying out of history, and the named reset entries.
@@ -1409,10 +1416,13 @@ compact tab bar and bottom sheet, status-bar phase, and the overlays.
   by camera-preserving resets and undo/redo skips the recentre only when the
   resulting domain matches, so a different same-frame edit still follows.
 - `frame_status_bar` validates an undoable reset receipt against its stable
-  history-entry `undo_token` (`can_undo_to`), expires it after
-  `RECEIPT_LIFETIME`, and routes a click on its Undo affordance through
-  `undo_reset_receipt`, which commits an open formula typing session first and
-  undoes through the targeted reset entry instead of matching display prose.
+  history-entry `undo_token` being the current next undo entry; any later
+  committed edit invalidates it. It tracks the painted Undo rect for the
+  press/release pair so a formula typing session committed by pressing that
+  button keeps its receipt alive through the click, expires receipts after
+  `RECEIPT_LIFETIME`, and routes a click through `undo_reset_receipt`, which
+  commits any open typing session first and refuses to undo more than that
+  typing entry plus the target reset entry.
 - The Presets panel's camera mirror is updated before "Save current view" reads
   it; `take_applied` moves one saved camera into the live orbit camera and
   leaves fly.
@@ -4761,9 +4771,9 @@ simulation wiring in this slice.
 `new`, `document_changed` and `describe_change`; `EditHistory<S>` (private
 labelled entries with monotonic stable ids) with `new`, `len`, `redo_len`,
 `is_empty`, `can_undo`, `can_redo`, `undo_label`, `redo_label`, `undo_id`,
-`can_undo_to`, `is_recording`, `begin`, `commit`, `commit_named`, `cancel`,
-`record`, `record_named`, `undo`, `redo` and `clear`, plus a hand-written
-`Default` for every `S: Clone + PartialEq`.
+`can_undo_to`, `undo_steps_to`, `is_recording`, `begin`, `commit`,
+`commit_named`, `cancel`, `record`, `record_named`, `undo`, `redo` and `clear`,
+plus a hand-written `Default` for every `S: Clone + PartialEq`.
 
 **Contract.**
 - An entry is a document-value snapshot plus the human label and a monotonic
@@ -4771,8 +4781,8 @@ labelled entries with monotonic stable ids) with `new`, `len`, `redo_len`,
   `SceneCamera` and `AppearanceProfile`. Runtime state is never stored; the
   appearance name is a sentinel, since a snapshot carries style data only.
   `undo` / `redo` move the label and id with the snapshot, so `redo_label`
-  names the edit that was undone and `undo_id`/`can_undo_to` expose stable
-  entry identity without matching labels.
+  names the edit that was undone and `undo_id`/`can_undo_to`/`undo_steps_to`
+  expose stable entry identity and distance without matching labels.
 - `begin` keeps the first pre-edit snapshot when called again during an open
   transaction. `commit` records at most one entry, ends the transaction and
   returns `true` only when `after != before`; a commit without `begin` records
@@ -4903,7 +4913,8 @@ seed_layouts, preset_ui, object_style, up_axis, bake, pin_ui, notebook }`,
    swaps reversed corners, and keeps the previous extent for NaN. The saved
    `plot_kind` is re-applied after the final field-mode restore so scalar views
    preserved over Ode/Materials/Maxwell round-trip instead of being coerced back
-   to VectorField by mode entry.
+   to VectorField by mode entry; pinned by
+   `tests/persistence_test.rs::scalar_plot_kind_round_trips_over_non_formula_adapters`.
 6. A stored bad formula restores through `set_formula`, so the last good field
    stays and `parse_error` is reported; the app still starts.
 7. `normalize: true/false` maps to Uniform/Proportional when present; new records
@@ -6568,8 +6579,10 @@ the panel falls back to the linear editor and the weak note
 structured errors are shown verbatim, never typeset.
 
 `CasPanelState::differs_from_default` is the crate-private scope check Reset
-workspace uses to distinguish a CAS-only reset from a true no-op. Issue #214
-connects a scalar result to the active scene. `SceneTarget`
+workspace uses to distinguish a CAS-only reset from a true no-op; it compares
+user-relevant input/operation/variable/typeset/message fields and excludes
+derived `preview`/parse/action/cache fields so an opened default panel stays a
+no-op. Issue #214 connects a scalar result to the active scene. `SceneTarget`
 (`Contours`, `PotentialField`) and `CasPanelState::apply_scene` reuse only the
 shipped layers: contours replace the scalar-view source (creating eight levels
 when the user hid them) and the potential target installs an
@@ -7819,11 +7832,12 @@ mirror, so adding a state knob means updating the struct, `new`, the resets,
 density, and sim time on the right; compact stacking.
 
 **Public API.** `HINT_LIFETIME = 2.5`, `RECEIPT_LIFETIME = 6.0`, `ResetReceipt`
-(`summary`, `undo_label`, `undo_token`), `COMPACT_STATS_SIZE = 12`, `StatsMask`,
-`StatsMask::FULL`, `visible_stats`, `FpsMeter` (`fps`, `frame_ms`, `update`),
-`advance_hint`, `advance_receipt`, `#[doc(hidden)] restart_hint`,
-`compact_count`, `format_status`, `show` (returns whether the receipt's Undo
-button was clicked).
+(`summary`, `undo_label`, `undo_token`), `StatusBarResponse` (`undo_clicked`,
+`undo_rect`), `COMPACT_STATS_SIZE = 12`, `StatsMask`, `StatsMask::FULL`,
+`visible_stats`, `FpsMeter` (`fps`, `frame_ms`, `update`), `advance_hint`,
+`advance_receipt`, `#[doc(hidden)] restart_hint`, `compact_count`,
+`format_status`, `show_with_response`, `show` (returns whether the receipt's
+Undo button was clicked).
 
 **Invariants.**
 - Mask priority (drops first): sim time at < 960 pt, density < 700, trails < 520,
@@ -7838,8 +7852,9 @@ button was clicked).
   must set a hint only on the triggering event, not every frame.
 - Reset receipts live 6 s of frame time (or until replaced/cleared); an undoable
   receipt's Undo button (shown only when `undo_token` is present) returns the
-  click signal to the app status phase, which targets that stable history entry
-  via `undo_reset_receipt`.
+  click signal and painted rect to the app status phase, which targets that
+  stable history entry via `undo_reset_receipt` and uses the rect to preserve a
+  formula-typing click across its press/release frames.
 - Counts come from the painted snapshot; streamlines are the app's field
   segment count (excluding the backdrop).
 - Compact stacks the timing line above a truncated composition line; a receipt

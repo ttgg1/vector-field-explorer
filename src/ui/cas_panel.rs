@@ -495,18 +495,16 @@ impl CasPanelState {
         *self = Self::default();
     }
 
-    /// Whether any user-visible CAS session field differs from a fresh
-    /// session. Used by Reset workspace to detect a CAS-only reset even when
-    /// the durable document snapshot is already at defaults.
+    /// Whether any user-relevant CAS session field differs from a fresh
+    /// session. Derived fields (`preview`, parse `error`/`action`, and internal
+    /// refresh caches) are excluded so merely opening the default CAS panel
+    /// does not look like a session change. Used by Reset workspace to detect a
+    /// CAS-only reset even when the durable document snapshot is at defaults.
     pub(crate) fn differs_from_default(&self) -> bool {
         let defaults = Self::default();
         self.input != defaults.input
             || self.operation != defaults.operation
             || self.variable != defaults.variable
-            || self.preview != defaults.preview
-            || self.error != defaults.error
-            || self.action != defaults.action
-            || self.action_error != defaults.action_error
             || self.action_message != defaults.action_message
             || self.action_rejection != defaults.action_rejection
             || self.scene_message != defaults.scene_message

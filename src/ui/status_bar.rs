@@ -36,6 +36,15 @@ pub struct ResetReceipt {
     pub undo_token: Option<u64>,
 }
 
+/// One frame's status-bar interaction result.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct StatusBarResponse {
+    /// Whether the receipt's Undo button was clicked this frame.
+    pub undo_clicked: bool,
+    /// Screen rect of the painted receipt Undo button, when one was shown.
+    pub undo_rect: Option<egui::Rect>,
+}
+
 /// Parse-error colour, matching the old status bar's red.
 const PARSE_ERROR_COLOR: egui::Color32 = egui::Color32::from_rgb(230, 70, 70);
 
@@ -223,10 +232,17 @@ pub fn format_status(status: &StatusBarState, mask: StatsMask) -> String {
 
 /// Paints the receipt across the available row with Undo pinned to the right,
 /// so truncation never pushes the interactive button outside the panel clip.
-fn receipt_message(ui: &mut egui::Ui, receipt: &ResetReceipt, undo_clicked: &mut bool) {
+/// Returns the Undo button rect when one was painted.
+fn receipt_message(
+    ui: &mut egui::Ui,
+    receipt: &ResetReceipt,
+    undo_clicked: &mut bool,
+) -> Option<egui::Rect> {
+    let mut undo_rect = None;
     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
         if receipt.undo_token.is_some() {
             let button = ui.button(RECEIPT_UNDO_LABEL);
+            undo_rect = Some(button.rect);
             let clicked = match receipt.undo_label.as_deref() {
                 Some(label) => button.on_hover_text(format!("Undo {label}")).clicked(),
                 None => button.clicked(),
@@ -238,6 +254,7 @@ fn receipt_message(ui: &mut egui::Ui, receipt: &ResetReceipt, undo_clicked: &mut
         ui.add(egui::Label::new(egui::RichText::new(&receipt.summary).weak()).truncate())
             .on_hover_text(receipt.summary.as_str());
     });
+    undo_rect
 }
 
 /// The left slot: the parse error wins, otherwise a live transient hint, else
@@ -274,11 +291,15 @@ fn status_lines(text: &str) -> (&str, &str) {
 /// Draw the status bar: the parse error wins on the left, then a reset
 /// receipt, then a live transient hint or "ready"; the right side is the stats
 /// readout reduced to what fits the current width. Returns whether the receipt's
-/// Undo affordance was clicked.
+/// Undo affordance was clicked and the painted Undo rect for click tracking.
 ///
 /// `mode` is the frame's layout mode, passed in by the app; the readout mask
 /// still comes from the window width exactly as ticket 51 pinned it.
-pub fn show(ui: &mut egui::Ui, status: &StatusBarState, mode: LayoutMode) -> bool {
+pub fn show_with_response(
+    ui: &mut egui::Ui,
+    status: &StatusBarState,
+    mode: LayoutMode,
+) -> StatusBarResponse {
     // The mask is a window contract (ticket 53 pins the thresholds), so feed it
     // the full egui content width rather than this panel's inner budget: the
     // bottom panel's own margins make `available_width()` ~16 pt narrower and
@@ -286,7 +307,7 @@ pub fn show(ui: &mut egui::Ui, status: &StatusBarState, mode: LayoutMode) -> boo
     let width = ui.ctx().content_rect().width();
     let mask = visible_stats(width);
     let text = format_status(status, mask);
-    let mut undo_clicked = false;
+    let mut response = StatusBarResponse::default();
     let receipt = status
         .parse_message
         .is_empty()
@@ -302,7 +323,9 @@ pub fn show(ui: &mut egui::Ui, status: &StatusBarState, mode: LayoutMode) -> boo
         let (timing, composition) = status_lines(&text);
         ui.vertical(|ui| {
             if let Some(receipt) = receipt {
-                ui.horizontal(|ui| receipt_message(ui, receipt, &mut undo_clicked));
+                response.undo_rect = ui
+                    .horizontal(|ui| receipt_message(ui, receipt, &mut response.undo_clicked))
+                    .inner;
                 ui.horizontal(|ui| {
                     ui.weak(egui::RichText::new(timing).size(COMPACT_STATS_SIZE));
                     if !composition.is_empty() {
@@ -332,7 +355,7 @@ pub fn show(ui: &mut egui::Ui, status: &StatusBarState, mode: LayoutMode) -> boo
     } else {
         ui.horizontal(|ui| {
             if let Some(receipt) = receipt {
-                receipt_message(ui, receipt, &mut undo_clicked);
+                response.undo_rect = receipt_message(ui, receipt, &mut response.undo_clicked);
             } else {
                 status_message(ui, status);
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -341,5 +364,10 @@ pub fn show(ui: &mut egui::Ui, status: &StatusBarState, mode: LayoutMode) -> boo
             }
         });
     }
-    undo_clicked
+    response
+}
+
+/// Draw the status bar and report only whether the receipt Undo was clicked.
+pub fn show(ui: &mut egui::Ui, status: &StatusBarState, mode: LayoutMode) -> bool {
+    show_with_response(ui, status, mode).undo_clicked
 }

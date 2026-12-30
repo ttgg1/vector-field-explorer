@@ -374,11 +374,18 @@ impl<S: Clone + PartialEq> EditHistory<S> {
     }
 
     /// Whether `id` is still present in the undo stack, not only at its top.
-    ///
-    /// A reset receipt uses this to stay actionable after an uncommitted
-    /// typing session commits above its target entry.
     pub fn can_undo_to(&self, id: u64) -> bool {
         self.past.iter().any(|entry| entry.id == id)
+    }
+
+    /// Number of undo steps needed to undo the entry with `id`, counting that
+    /// entry itself, or `None` when it is no longer in the undo stack.
+    pub fn undo_steps_to(&self, id: u64) -> Option<usize> {
+        self.past
+            .iter()
+            .rev()
+            .position(|entry| entry.id == id)
+            .map(|index| index + 1)
     }
 
     /// The label of the next redo, when one is available.

@@ -218,6 +218,17 @@ pub struct VfApp {
     receipt_elapsed: f32,
     /// The receipt observed last frame, so a new receipt restarts its lifetime.
     receipt_seen: Option<ResetReceipt>,
+    /// Last painted receipt Undo button rect, used to recognize the click that
+    /// causes a formula typing session to commit on its press frame.
+    receipt_undo_rect: Option<egui::Rect>,
+    /// Whether a primary press landed on the receipt Undo button and the click
+    /// has not resolved yet.
+    receipt_undo_pressed: bool,
+    /// Receipt token temporarily kept alive across the press/release pair when
+    /// a formula typing commit lands above it as part of the click.
+    receipt_undo_formula_override: Option<u64>,
+    /// History entry id committed by the formula session in this frame, if any.
+    formula_commit_id_this_frame: Option<u64>,
     /// Domain produced by a reset or history apply that preserves/restores the
     /// camera pose; the frame's domain recentre consumes it once so it does not
     /// overwrite the preserved or restored camera.
@@ -669,6 +680,10 @@ impl VfApp {
             hint_seen: None,
             receipt_elapsed: 0.0,
             receipt_seen: None,
+            receipt_undo_rect: None,
+            receipt_undo_pressed: false,
+            receipt_undo_formula_override: None,
+            formula_commit_id_this_frame: None,
             preserve_camera_domain: None,
             camera: Camera::default(),
             orbit,

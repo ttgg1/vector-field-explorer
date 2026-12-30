@@ -613,6 +613,14 @@ fn reset_all_controls_resets_display_only_once_per_mode() {
             "{mode:?}: undo restores controls state"
         );
         assert_eq!(app.state.colormap, pre_colormap, "{mode:?}");
+        assert_eq!(
+            app.state.field_mode, mode,
+            "{mode:?}/{kind:?}: undo restores the mode"
+        );
+        assert_eq!(
+            app.state.plot.kind, kind,
+            "{mode:?}/{kind:?}: undo restores the plot kind"
+        );
         assert!(
             app.state.particles,
             "{mode:?}: undo restores particle toggle"
@@ -789,6 +797,23 @@ fn reset_workspace_returns_to_formula_from_every_mode_and_kind_once() {
         assert_eq!(app.state.sources, sources, "{mode:?}");
         #[cfg(not(target_arch = "wasm32"))]
         assert_eq!(app.cas.input, "x", "{mode:?}: CAS stays cleared after undo");
+        if matches!(
+            mode,
+            FieldMode::Ode | FieldMode::Materials | FieldMode::Maxwell
+        ) && kind != PlotKind::VectorField
+        {
+            assert!(
+                app.redo_document(&ctx),
+                "{mode:?}/{kind:?}: redo restores the workspace reset"
+            );
+            assert_eq!(app.state.field_mode, FieldMode::Formula);
+            assert_eq!(app.state.plot.kind, PlotKind::VectorField);
+            assert!(app.state.sources.entries.is_empty());
+            assert_eq!(
+                app.state.plot.surface.source,
+                PlotState::default().surface.source
+            );
+        }
     }
 }
 
@@ -908,6 +933,23 @@ fn reset_document_resets_durable_state_once_and_keeps_cas_clock_and_seeds() {
         assert_eq!(app.state.plot.surface.source, pre_surface, "{mode:?}");
         assert_eq!(app.state.plot.curve.source, pre_curve, "{mode:?}");
         assert_eq!(app.state.probe_surfaces().len(), pre_probes, "{mode:?}");
+        if matches!(
+            mode,
+            FieldMode::Ode | FieldMode::Materials | FieldMode::Maxwell
+        ) && kind != PlotKind::VectorField
+        {
+            assert!(
+                app.redo_document(&ctx),
+                "{mode:?}/{kind:?}: redo restores the document reset"
+            );
+            assert_eq!(app.state.field_mode, FieldMode::Formula);
+            assert_eq!(app.state.plot.kind, PlotKind::VectorField);
+            assert_eq!(app.state.formula, State::new(false).formula);
+            assert_eq!(
+                app.state.plot.surface.source,
+                PlotState::default().surface.source
+            );
+        }
     }
 }
 
@@ -964,6 +1006,8 @@ fn reset_colour_scope_changes_colour_only_once_across_modes_and_kinds() {
         assert_eq!(app.cas.input, cas_input, "{mode:?}/{kind:?}");
         assert!(app.undo_document(&ctx), "{mode:?}/{kind:?}");
         assert_eq!(app.state.colormap, Colormap::Turbo, "{mode:?}/{kind:?}");
+        assert_eq!(app.state.field_mode, mode, "{mode:?}/{kind:?}");
+        assert_eq!(app.state.plot.kind, kind, "{mode:?}/{kind:?}");
     }
 }
 
@@ -1033,6 +1077,8 @@ fn reset_camera_resets_only_the_camera_pose_once() {
             changed_camera,
             "{mode:?}/{kind:?}"
         );
+        assert_eq!(app.state.field_mode, mode, "{mode:?}/{kind:?}");
+        assert_eq!(app.state.plot.kind, kind, "{mode:?}/{kind:?}");
     }
 }
 
@@ -1268,6 +1314,69 @@ fn reset_receipts_name_the_scope_and_match_undo_availability() {
             .as_ref()
             .is_some_and(|receipt| receipt.summary.ends_with("Saved scene unbound.")),
         "receipt discloses the saved-scene unbind"
+    );
+}
+
+#[test]
+fn receipt_is_dismissed_after_a_later_committed_edit() {
+    let ctx = support::context();
+    ctx.enable_accesskit();
+    let mut app = VfApp::new();
+    app.layout.help_visible = false;
+    dirty_document(&mut app);
+    prepare_mode_kind(&mut app, FieldMode::Formula, PlotKind::VectorField);
+    settle(&ctx, &mut app);
+
+    action(&ctx, &mut app, MenuAction::ResetAllControls);
+    let out = settle(&ctx, &mut app);
+    assert!(app.status.receipt.is_some());
+    assert!(
+        labelled_rect(&out, "Undo").is_some(),
+        "the reset receipt is actionable before a later edit"
+    );
+    let history = app.history_len();
+
+    // Commit a later edit in the same scope family without touching Undo.
+    assert!(app.state.set_density(30));
+    app.controls.density = 30;
+    settle(&ctx, &mut app);
+    assert_eq!(app.history_len(), history + 1, "the later edit committed");
+    assert_eq!(app.next_undo_label(), Some("change density"));
+
+    let out = settle(&ctx, &mut app);
+    assert!(
+        app.status.receipt.is_none(),
+        "a later committed edit dismisses the reset receipt"
+    );
+    assert!(
+        labelled_rect(&out, "Undo").is_none(),
+        "the stale receipt Undo affordance is absent"
+    );
+}
+
+#[test]
+#[cfg(not(target_arch = "wasm32"))]
+fn default_open_cas_panel_is_a_true_noop_for_reset_workspace() {
+    let ctx = support::context();
+    let mut app = VfApp::new();
+    app.layout.cas_expanded = true;
+    settle(&ctx, &mut app);
+    assert!(
+        app.cas.preview.is_some(),
+        "an open default CAS panel refreshes its derived preview"
+    );
+    let history = app.history_len();
+
+    action(&ctx, &mut app, MenuAction::ResetWorkspace);
+
+    assert_eq!(
+        app.history_len(),
+        history,
+        "no document change or undo entry"
+    );
+    assert!(
+        app.status.receipt.is_none(),
+        "a default open CAS panel is not a CAS-only scope change"
     );
 }
 
