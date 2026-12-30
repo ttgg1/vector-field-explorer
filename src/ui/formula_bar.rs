@@ -28,6 +28,17 @@ impl FormulaBarState {
     }
 }
 
+/// One frame's interaction facts from the active formula editor, for the app
+/// that owns document-history transactions.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct FormulaBarOutcome {
+    pub text_editor_shown: bool,
+    pub text_changed: bool,
+    pub text_has_focus: bool,
+    pub enter_pressed: bool,
+    pub text_rect: Option<egui::Rect>,
+}
+
 /// Draw the bar and apply every edit to `state`. Typed garbage keeps the last
 /// good field (the setter's rule) and shows up in the status bar.
 ///
@@ -36,6 +47,17 @@ impl FormulaBarState {
 /// summary beneath it, so a large font cannot tower over the viewport and
 /// squeeze the bottom sheet out of existence.
 pub fn show(ui: &mut egui::Ui, state: &mut State, bar: &mut FormulaBarState, compact: bool) {
+    let _ = show_with_outcome(ui, state, bar, compact);
+}
+
+/// [`show`] plus the editor's focus/change facts for the app's undo session.
+pub fn show_with_outcome(
+    ui: &mut egui::Ui,
+    state: &mut State,
+    bar: &mut FormulaBarState,
+    compact: bool,
+) -> FormulaBarOutcome {
+    let mut outcome = FormulaBarOutcome::default();
     if compact {
         ui.spacing_mut().interact_size.y = crate::ui::layout::TOUCH_TARGET;
         ui.horizontal(|ui| {
@@ -49,15 +71,16 @@ pub fn show(ui: &mut egui::Ui, state: &mut State, bar: &mut FormulaBarState, com
                     });
                 });
         });
-        show_active_source(ui, state, bar, true);
-        return;
+        show_active_source(ui, state, bar, true, &mut outcome);
+        return outcome;
     }
     ui.horizontal_wrapped(|ui| {
         let full_width = ui.available_width();
         view_toggles(ui, state);
         adapter_selectors(ui, state);
-        show_active_source_with_width(ui, state, bar, false, full_width);
+        show_active_source_with_width(ui, state, bar, false, full_width, &mut outcome);
     });
+    outcome
 }
 
 fn view_toggles(ui: &mut egui::Ui, state: &mut State) {
@@ -145,9 +168,10 @@ fn show_active_source(
     state: &mut State,
     bar: &mut FormulaBarState,
     compact: bool,
+    outcome: &mut FormulaBarOutcome,
 ) {
     let full_width = ui.available_width();
-    show_active_source_with_width(ui, state, bar, compact, full_width);
+    show_active_source_with_width(ui, state, bar, compact, full_width, outcome);
 }
 
 fn show_active_source_with_width(
@@ -156,6 +180,7 @@ fn show_active_source_with_width(
     bar: &mut FormulaBarState,
     compact: bool,
     full_width: f32,
+    outcome: &mut FormulaBarOutcome,
 ) {
     if state.is_vector_mode() && state.field_mode == FieldMode::Sources {
         ui.label(sources_summary(state));
@@ -230,12 +255,19 @@ fn show_active_source_with_width(
     } else {
         f32::INFINITY
     };
-    ui.add(
-        egui::TextEdit::singleline(&mut bar.text)
-            .hint_text(crate::ui::plot_panel::source_hint(state.plot.kind))
-            .desired_width(field_width),
-    )
-    .on_hover_text(crate::ui::plot_panel::source_help(state.plot.kind));
+    let response = ui
+        .add(
+            egui::TextEdit::singleline(&mut bar.text)
+                .hint_text(crate::ui::plot_panel::source_hint(state.plot.kind))
+                .desired_width(field_width),
+        )
+        .on_hover_text(crate::ui::plot_panel::source_help(state.plot.kind));
+    let enter = ui.input(|input| input.key_pressed(egui::Key::Enter));
+    outcome.text_editor_shown = true;
+    outcome.text_changed = response.changed();
+    outcome.text_has_focus = response.has_focus() || response.lost_focus();
+    outcome.enter_pressed = enter && outcome.text_has_focus;
+    outcome.text_rect = Some(response.rect);
     if bar.text != state.active_source() {
         state.set_active_source(bar.text.clone());
     }

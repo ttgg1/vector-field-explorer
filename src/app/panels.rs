@@ -158,7 +158,7 @@ impl VfApp {
         // edit goes through a viewmodel setter, which owns parsing, clamping
         // and the dirty flag.
         let formula_response = egui::Panel::top("formula_bar").show(ui, |ui| {
-            crate::ui::formula_bar::show(
+            let outcome = crate::ui::formula_bar::show_with_outcome(
                 ui,
                 &mut self.state,
                 &mut self.bar,
@@ -170,7 +170,9 @@ impl VfApp {
             if crate::sim_clock::transport_visible(&self.state) {
                 crate::ui::transport::show(ui, &mut self.clock, &self.state, false);
             }
+            outcome
         });
+        self.handle_formula_bar_outcome(ui.ctx(), formula_response.inner);
         self.record_tour_panel(PanelId::FormulaBar, formula_response.response.rect);
     }
 
@@ -1436,6 +1438,7 @@ impl VfApp {
     /// the shipped Image plane case in a vertical slice; the wire route loads
     /// the shipped Infinite wire case in a transverse 2D slice.
     pub fn start_griffiths_route(&mut self, route: GriffithsRoute) {
+        self.finish_formula_edit_session();
         if !route.available() {
             self.griffiths.placeholder = Some(route);
             self.griffiths.picker_open = true;
@@ -1578,6 +1581,8 @@ impl VfApp {
             self.camera.scale = start.camera_scale;
             self.history = start.history;
             self.last_committed = start.last_committed;
+            self.formula_edit_active = false;
+            self.formula_text_rect = None;
             restore_scene = start.scene;
             // The restore replaced the whole view under any same-mode panel
             // draft; rebind it before the next edit can commit stale geometry.
@@ -1645,6 +1650,7 @@ impl VfApp {
         else {
             return;
         };
+        self.finish_formula_edit_session();
         self.griffiths_exploration = Some(GriffithsExploration {
             route,
             checkpoint,
@@ -1671,6 +1677,8 @@ impl VfApp {
             self.camera.scale = scene.camera_scale;
             self.history = scene.history;
             self.last_committed = scene.last_committed;
+            self.formula_edit_active = false;
+            self.formula_text_rect = None;
             self.griffiths = exploration.lesson_state;
             // Resuming replaces the whole view; rebind same-mode panel drafts
             // so the next edit cannot commit the exploration's stale geometry.

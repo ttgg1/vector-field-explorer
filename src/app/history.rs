@@ -12,6 +12,7 @@ use super::*;
 use crate::appearance_profile::AppearanceProfile;
 use crate::edit_history::{EditScope, EditSnapshot};
 use crate::scene_document::SceneCamera;
+use crate::ui::formula_bar::FormulaBarOutcome;
 use crate::ui::menu;
 
 /// Capture the editable document from one live state and camera pose.
@@ -107,6 +108,11 @@ impl VfApp {
     /// recorded directly. Idle frames, simulation ticks and save paths never
     /// record.
     pub(super) fn drive_history(&mut self, ctx: &egui::Context) {
+        if self.formula_edit_active {
+            // Formula typing owns one explicit transaction; pointer gestures
+            // and idle frames must not commit intermediate text.
+            return;
+        }
         let (pressed, down, released) = ctx.input(|input| {
             (
                 // Only the primary button delimits a document gesture. A
@@ -178,10 +184,64 @@ impl VfApp {
         self.move_history(ctx, true)
     }
 
+    /// Record one frame of formula-editor interaction. Typing opens a
+    /// transaction on the first change; losing focus, Enter, leaving the
+    /// editor, or any explicit action commits that session as one entry.
+    pub(super) fn handle_formula_bar_outcome(
+        &mut self,
+        ctx: &egui::Context,
+        outcome: FormulaBarOutcome,
+    ) {
+        self.formula_text_rect = outcome.text_rect;
+        if outcome.text_changed && !self.formula_edit_active {
+            // The setter already updated `state` this frame; the baseline is
+            // the pre-typing document observed by the history driver.
+            self.formula_edit_active = true;
+            self.history.begin(self.last_committed.clone());
+        }
+        if self.formula_edit_active
+            && (!outcome.text_editor_shown || outcome.enter_pressed || !outcome.text_has_focus)
+        {
+            self.end_formula_edit_session(ctx);
+        }
+    }
+
+    pub(super) fn finish_formula_edit_session(&mut self) {
+        if !self.formula_edit_active {
+            return;
+        }
+        self.formula_edit_active = false;
+        let after = capture_document(&self.state, &self.orbit);
+        if self.history.is_recording() {
+            if self.last_committed.document_changed(&after) {
+                let label = self.last_committed.describe_change(&after);
+                self.history.commit_named(&after, label);
+            } else {
+                self.history.cancel();
+            }
+        } else if self.last_committed.document_changed(&after) {
+            let before = self.last_committed.clone();
+            let label = before.describe_change(&after);
+            self.history.record_named(before, &after, label);
+        }
+        self.last_committed = after;
+    }
+
+    pub(super) fn end_formula_edit_session(&mut self, ctx: &egui::Context) {
+        if !self.formula_edit_active {
+            return;
+        }
+        ctx.memory_mut(|memory| memory.stop_text_input());
+        self.finish_formula_edit_session();
+    }
+
     fn move_history(&mut self, ctx: &egui::Context, redo: bool) -> bool {
         if ctx.text_edit_focused() {
             return false;
         }
+        // An explicit history command ends an open typing session first, then
+        // applies undo/redo to the committed entry.
+        self.end_formula_edit_session(ctx);
         // An undo/redo is not part of an open gesture.
         self.history.cancel();
         let current = capture_document(&self.state, &self.orbit);
@@ -225,6 +285,7 @@ impl VfApp {
     /// only change is the camera pose, which the idle driver deliberately
     /// leaves out as navigation.
     pub(crate) fn record_explicit_edit(&mut self, label: &str) {
+        self.finish_formula_edit_session();
         let before = self.last_committed.clone();
         let after = capture_document(&self.state, &self.orbit);
         if after == before {
@@ -245,6 +306,7 @@ impl VfApp {
     /// saved scene (see `reset_all_document`). `Simulation` touches runtime
     /// state only and is undo-free by construction: the snapshot cannot see it.
     pub fn reset_scope(&mut self, scope: EditScope) {
+        self.finish_formula_edit_session();
         let before = self.last_committed.clone();
         match scope {
             EditScope::Color => {
