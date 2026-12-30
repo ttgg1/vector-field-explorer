@@ -475,7 +475,6 @@ fn vector_only_controls_and_svg_explain_disabled_state() {
     let mut fly = None;
     let mut camera = vector_field_explorer::render::Camera::default();
     let mut controls = vector_field_explorer::ui::sidebar::Controls::new();
-    let mut clock = vector_field_explorer::sim_clock::SimClock::default();
     let effect = menu::apply_action(
         menu::MenuAction::CopyFormula,
         &mut menu::UiState {
@@ -485,7 +484,6 @@ fn vector_only_controls_and_svg_explain_disabled_state() {
             camera: &mut camera,
             state: &mut state,
             controls: &mut controls,
-            clock: &mut clock,
         },
     );
     assert_eq!(

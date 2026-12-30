@@ -4,12 +4,11 @@
 //! about, and borrow [`MenuFixture::ui`] into
 //! [`vector_field_explorer::ui::menu::apply_action`]. Keeping it here stops
 //! `tests/menu_test.rs` and `tests/download_link_test.rs` from carrying two
-//! copies of the same seven-field record.
+//! copies of the same six-field record.
 
 use vector_field_explorer::camera::OrbitCamera;
 use vector_field_explorer::fly_camera::FlyCamera;
 use vector_field_explorer::render::Camera;
-use vector_field_explorer::sim_clock::SimClock;
 use vector_field_explorer::ui::layout::LayoutState;
 use vector_field_explorer::ui::menu::{MenuAction, SideEffect, UiState, apply_action};
 use vector_field_explorer::ui::sidebar::Controls;
@@ -23,7 +22,6 @@ pub struct MenuFixture {
     pub camera: Camera,
     pub state: State,
     pub controls: Controls,
-    pub clock: SimClock,
 }
 
 impl MenuFixture {
@@ -35,7 +33,6 @@ impl MenuFixture {
             camera: Camera::default(),
             state: State::new(false),
             controls: Controls::new(),
-            clock: SimClock::default(),
         }
     }
 
@@ -47,7 +44,6 @@ impl MenuFixture {
             camera: &mut self.camera,
             state: &mut self.state,
             controls: &mut self.controls,
-            clock: &mut self.clock,
         }
     }
 }

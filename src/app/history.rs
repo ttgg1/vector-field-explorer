@@ -13,8 +13,9 @@ use crate::appearance_profile::AppearanceProfile;
 use crate::edit_history::{EditScope, EditSnapshot};
 use crate::scene_document::SceneCamera;
 use crate::ui::formula_bar::FormulaBarOutcome;
-use crate::ui::menu;
+use crate::ui::menu::{self, MenuAction};
 use crate::ui::sidebar;
+use crate::ui::status_bar::ResetReceipt;
 
 /// Capture the editable document from one live state and camera pose.
 ///
@@ -279,6 +280,12 @@ impl VfApp {
         self.camera.position = [self.orbit.target.x, self.orbit.target.y];
         self.camera.scale = self.orbit.ortho_zoom;
         self.bar.text = self.state.active_source().to_string();
+        // The snapshot restores the exact camera pose with its domain; skip the
+        // frame's domain-follow recentre once so it cannot overwrite the pose.
+        self.preserve_camera_domain = Some(self.state.domain);
+        self.status.receipt = None;
+        self.receipt_seen = None;
+        self.receipt_elapsed = 0.0;
     }
 
     /// Record the current document as one named entry when it differs from the
@@ -303,15 +310,24 @@ impl VfApp {
     /// one named entry here. Recording directly (rather than waiting for the
     /// idle driver) is what keeps the explicit `Camera` reset in history even
     /// though ordinary orbit/zoom navigation is deliberately outside the undo
-    /// stack. Document-changing resets unbind the active saved scene so the
-    /// next sync cannot overwrite it. `Simulation` touches runtime state only
-    /// and is undo-free by construction: the snapshot cannot see it.
+    /// stack. Document-changing resets unbind the active saved scene only after
+    /// confirming a real change and before the next frame sync can write to it.
+    /// `Simulation` touches runtime state only and is undo-free by construction:
+    /// the snapshot cannot see it.
     pub fn reset_scope(&mut self, scope: EditScope) {
-        self.finish_formula_edit_session();
-        let before = self.last_committed.clone();
-        if scope != EditScope::Simulation {
-            self.presets.clear_active_scene();
+        if !scope.records_history() {
+            self.finish_formula_edit_session();
+            self.reset_simulation();
+            self.announce_reset(MenuAction::ResetSimulation, false);
+            return;
         }
+        let before = self.begin_reset();
+        let action = match scope {
+            EditScope::Color => MenuAction::ResetColorScope,
+            EditScope::Camera => MenuAction::ResetCamera,
+            EditScope::All => MenuAction::ResetDocument,
+            EditScope::Simulation => unreachable!("handled above by records_history"),
+        };
         match scope {
             EditScope::Color => {
                 self.state.reset_color_scope();
@@ -324,48 +340,35 @@ impl VfApp {
                 self.fly_keys.clear();
                 self.presets.clear_active();
             }
-            EditScope::Simulation => {
-                self.reset_simulation();
-                return;
-            }
             EditScope::All => self.reset_all_document(),
+            EditScope::Simulation => unreachable!("handled above by records_history"),
         }
-        let label = match scope {
-            EditScope::Color => "reset colour",
-            EditScope::Camera => "reset camera",
-            EditScope::All => "reset document",
-            EditScope::Simulation => unreachable!("returned above"),
-        };
-        self.record_reset(before, label);
+        self.record_reset(before, action);
     }
 
     /// Reset only the sidebar's view/display controls; durable scenes, plot
     /// state, CAS session, camera pose, clock and click seeds stay untouched.
     /// The capture features reset off, so a live particle cloud clears when
-    /// the next simulation frame sees the particle toggle off.
+    /// the next simulation frame sees the particle toggle off. The domain reset
+    /// preserves the camera pose through the frame's domain-follow step. A
+    /// no-op reset leaves the saved-scene binding and history alone.
     pub fn reset_all_controls(&mut self) {
-        self.finish_formula_edit_session();
-        let before = self.last_committed.clone();
-        self.presets.clear_active_scene();
+        let before = self.begin_reset();
         self.controls = Controls::new();
         self.fly = None;
         self.fly_keys.clear();
         sidebar::apply_display(&mut self.state, &mut self.controls);
-        self.record_reset(before, "reset all controls");
+        self.preserve_camera_domain = Some(self.state.domain);
+        self.record_reset(before, MenuAction::ResetAllControls);
     }
 
     /// Clear durable mode scenes, plot state and the native CAS session,
     /// returning to Formula while keeping formula, parameters, camera (and
-    /// fly mode), controls, clock and runtime simulation.
+    /// fly mode), controls, clock and runtime simulation. A no-op reset leaves
+    /// the saved-scene binding and history alone.
     pub fn reset_workspace(&mut self) {
-        self.finish_formula_edit_session();
-        let before = self.last_committed.clone();
-        self.presets.clear_active_scene();
-        let fly = self.fly;
-        let fly_keys = self.fly_keys;
+        let before = self.begin_reset();
         self.reset_plot_state();
-        self.fly = fly;
-        self.fly_keys = fly_keys;
         self.state.reset_sources();
         self.state.reset_induction();
         self.state.reset_ode();
@@ -375,19 +378,53 @@ impl VfApp {
         #[cfg(not(target_arch = "wasm32"))]
         self.cas.reset();
         self.bar.text = self.state.active_source().to_string();
-        self.record_reset(before, "reset workspace");
+        self.record_reset(before, MenuAction::ResetWorkspace);
+    }
+
+    /// Close any open formula-editing session and capture the live document
+    /// before a reset mutates it. Recording from the live document, not a stale
+    /// baseline, keeps a no-op check truthful even for a programmatic reset.
+    fn begin_reset(&mut self) -> EditSnapshot {
+        self.finish_formula_edit_session();
+        capture_document(&self.state, &self.orbit)
     }
 
     /// Record one explicit reset transaction and keep the baseline current.
-    fn record_reset(&mut self, before: EditSnapshot, label: &str) {
+    /// The saved scene is unbound only when the document actually changed (so a
+    /// no-op reset neither unbinds nor records undo), and before the next frame
+    /// sync can write the reset document under the old scene's name.
+    fn record_reset(&mut self, before: EditSnapshot, action: MenuAction) {
         let after = capture_document(&self.state, &self.orbit);
         if after != before {
+            let saved_scene_unbound = self.presets.active_scene().is_some();
+            self.presets.clear_active_scene();
             // A reset is its own action, never a continuation of an open
             // pointer gesture.
             self.history.cancel();
+            let label = menu::reset_history_label(action)
+                .expect("a document-changing reset action has a history label");
             self.history.record_named(before, &after, label);
+            self.announce_reset(action, saved_scene_unbound);
+        } else {
+            self.status.receipt = None;
+            self.receipt_seen = None;
+            self.receipt_elapsed = 0.0;
         }
         self.last_committed = after;
+    }
+
+    /// Publish the post-action reset receipt with an Undo affordance only for
+    /// document-changing resets (runtime-only simulation has no history entry).
+    fn announce_reset(&mut self, action: MenuAction, saved_scene_unbound: bool) {
+        let Some(summary) = menu::reset_receipt_text(action, saved_scene_unbound) else {
+            return;
+        };
+        self.status.receipt = Some(ResetReceipt {
+            summary,
+            undo_label: menu::reset_history_label(action).map(str::to_owned),
+        });
+        self.receipt_seen = None;
+        self.receipt_elapsed = 0.0;
     }
 
     /// Runtime-only reset: fresh simulation clock (time 0, playing, 1x),
@@ -418,14 +455,10 @@ impl VfApp {
     /// Whole-document reset: state plus the app-owned camera and cached scalar
     /// view. Layout, profiles, the CAS session, the runtime clock, simulation
     /// time and click seeds stay untouched. Resetting the display toggles off
-    /// clears a live particle cloud on the next simulation frame.
-    ///
-    /// Like undo/redo, this is a whole-document replacement, so it unbinds the
-    /// active saved scene first. Otherwise the next per-frame sync would write
-    /// the fresh default document under the previously loaded scene's name and
-    /// overwrite the saved experiment.
+    /// clears a live particle cloud on the next simulation frame. The caller's
+    /// reset transaction unbinds the active saved scene only on a real change,
+    /// before the next per-frame sync could overwrite the saved experiment.
     fn reset_all_document(&mut self) {
-        self.presets.clear_active_scene();
         let time = self.state.time;
         self.state.reset_document();
         self.state.set_time(time);
@@ -437,6 +470,7 @@ impl VfApp {
         self.presets.clear_active();
         self.reset_plot_state();
         self.bar.text = self.state.active_source().to_string();
+        self.preserve_camera_domain = Some(self.state.domain);
     }
 }
 

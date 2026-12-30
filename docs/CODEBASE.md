@@ -194,8 +194,8 @@ Why the seam matters:
    compact sheet, domain recentre, pointer-capture transition.
 5. `frame_simulation` — dirty scene rebuild, particle retarget/advect/dot/trail
    rebuild, repaint request while animating.
-6. `frame_status_bar` — FPS, parse message, snapshot counts, sim time, hints,
-   compact tab bar/sheet.
+6. `frame_status_bar` — FPS, parse message, snapshot counts, sim time, reset
+   receipt/Undo click, hints, compact tab bar/sheet.
 7. `frame_viewport` — camera input, click/seeding, scene sort, screenshot
    capture, paint callback, fly crosshair.
 8. `frame_overlays` — help overlay, About window, Keyboard & mouse window.
@@ -205,7 +205,11 @@ Why the seam matters:
 The order is intentional: panels can change the state before the rebuild, the
 rebuild feeds the status bar counts, and the viewport always paints the scene
 built this frame. `frame_input` returning `domain_before` is what lets
-`frame_chrome` recentre the camera after a domain edit.
+`frame_chrome` recentre the camera after a domain edit; a reset/history apply
+that preserves or restores the camera pose marks its resulting domain so that
+one recentre is skipped without suppressing a different same-frame domain edit.
+The status bar's reset receipt click routes through `frame_status_bar` and
+undoes one document entry after the chrome phase.
 
 ### 2.3 Platform seam
 
@@ -1024,7 +1028,8 @@ and the helpers that belong to no single frame phase.
 - `VfApp::new_present(PresentConfig)` (native measurement entry; `None` storage)
   and the `#[doc(hidden)] present_mode_active()` test seam.
 - `StatusBarState` (parse message, fps/frame ms, arrow/streamline/particle/trail
-  counts, density, `is_3d`, sim time, flying, hint, animation progress).
+  counts, density, `is_3d`, sim time, flying, hint, reset receipt, animation
+  progress).
 - `presets_data_dir()` (native re-export of the XDG directory).
 - `Default for VfApp`.
 
@@ -1071,8 +1076,8 @@ memory-only too.
 #### `src/app/history.rs` — edit-history wiring
 
 **Purpose.** Issue #86 slice A2: capture and apply the document snapshot, drive
-the gesture/transaction frame pass, route undo/redo, and implement the four
-scoped resets without touching persistence or the renderer.
+the gesture/transaction frame pass, route undo/redo, and implement the scoped
+reset actions and reset receipts without touching persistence or the renderer.
 
 **Public API.**
 - `VfApp::undo_document(&egui::Context) -> bool` and
@@ -1081,11 +1086,14 @@ scoped resets without touching persistence or the renderer.
   the Edit menu's colour/simulation/document actions and the View menu's
   `Reset camera` action. The pure menu seam only reports
   `SideEffect::ResetScope(scope)`; it does not duplicate any reset.
+  `EditScope::records_history()` decides the document/history branch.
 - `VfApp::reset_all_controls()` — resets the sidebar display controls only and
   records one `reset all controls` entry; `VfApp::reset_workspace()` clears
   mode scenes, plot state and the native CAS session back to Formula and
   records one `reset workspace` entry. The menu reports
-  `SideEffect::ResetAllControls` / `SideEffect::ResetWorkspace`.
+  `SideEffect::ResetAllControls` / `SideEffect::ResetWorkspace`. Both share
+  the `record_reset` transaction, which unbinds only on a real change and
+  publishes a `ResetReceipt` whose summary/labels come from `ui::menu`.
 - App-private `capture_document(&State, &OrbitCamera) -> EditSnapshot` and
   `apply_document(&EditSnapshot, &mut State, &mut Controls, &mut OrbitCamera,
   &mut Option<FlyCamera>)`; the snapshot is `ViewRecord` + `ParameterSet` +
@@ -1131,27 +1139,37 @@ scoped resets without touching persistence or the renderer.
   edit. Applying a snapshot also unbinds the active saved scene
   (`clear_active_scene`): the restored document may belong to another
   experiment, and an automatic sync would otherwise overwrite the previously
-  bound scene with it. Only an explicit load re-binds; saving under a name
-  creates a separate entry. Fly pose, time, particles and layout are never in a
-  snapshot.
+  bound scene with it. It also marks the restored domain so the frame's
+  recentre cannot override the restored camera pose, and clears any stale reset
+  receipt. Only an explicit load re-binds; saving under a name creates a
+  separate entry. Fly pose, time, particles and layout are never in a snapshot.
 - Reset scopes: `Color`, `Camera`, `Reset all controls`, `Reset workspace` and
-  `All` change the document, unbind the active saved scene before mutating so
-  the next sync cannot overwrite it, and record exactly one entry named
-  `reset colour` / `reset camera` / `reset all controls` / `reset workspace` /
-  `reset document`. `Color` changes only colour mapping. `Camera` resets the
-  orbit/2D pose and leaves fly. `Reset all controls` resets sidebar display
+  `All` change the document. They capture the live document before mutating and
+  record exactly one entry when it actually changed, named from
+  `ui::menu::reset_history_label` (`reset colour` / `reset camera` /
+  `reset all controls` / `reset workspace` / `reset document`); a no-op reset
+  neither records undo nor unbinds the active saved scene. A real change
+  unbinds the active saved scene in the reset transaction before the next
+  per-frame sync can overwrite it. Every document reset publishes a concise
+  `ResetReceipt` whose summary comes from `ui::menu::reset_receipt_text` (with
+  the saved-scene-unbind clause only when a binding was actually dropped); the
+  receipt offers Undo while its history entry remains current and is invalidated
+  by undo/redo or expiry. `Color` changes only colour mapping. `Camera` resets
+  the orbit/2D pose and leaves fly. `Reset all controls` resets sidebar display
   controls (turning streamlines/particles off, so the live particle cloud
-  clears on the next simulation frame) while keeping formula, mode scenes,
-  plot, CAS, camera pose, clock and click seeds. `Reset workspace` clears mode
-  scenes, plot state and the native CAS session, returning to Formula while
-  keeping formula, parameters, camera/fly, controls, clock and runtime
-  simulation; undo restores the document but not CAS. `All` (`Reset document`)
-  replaces the whole document with a fresh 2D session while preserving the CAS
-  session, clock, simulation time and click seeds (resetting particle display
-  off clears the live cloud). `Simulation` resets runtime state (fresh clock at
-  time zero, playing, 1x; particle cloud and click bursts cleared) and is
-  undo-free because the snapshot cannot see it; it keeps the saved-scene
-  binding.
+  clears on the next simulation frame), marks its reset domain so the preserved
+  camera pose survives the frame recentre, and keeps formula, mode scenes,
+  parameters, plot, CAS, camera pose, clock and click seeds. `Reset workspace`
+  clears mode scenes, plot state and the native CAS session, returning to
+  Formula while keeping formula, parameters, camera/fly, controls, clock,
+  overlays/probes and runtime simulation; undo restores the document but not
+  CAS. `All` (`Reset document`) replaces the whole document with a fresh 2D
+  session while preserving the CAS session, clock, simulation time and click
+  seeds (resetting particle display off clears the live cloud) and marks its
+  reset domain so the default camera pose is not recentred. `Simulation` resets
+  runtime state (fresh clock at time zero, playing, 1x; particle cloud and click
+  bursts cleared), publishes a non-undoable receipt, and is undo-free because
+  the snapshot cannot see it; it keeps the saved-scene binding.
   `State::reset_color_scope` bumps `plot.generation` once and marks dirty once;
   `State::reset_document` replaces the state with a fresh 2D session.
 
@@ -1160,15 +1178,18 @@ one entry and undo restores the value, idle/simulation frames record nothing,
 settings save and export queueing leave history and cursor alone, a rejected
 parameter commit records nothing, each scoped reset preserves the others, and
 `apply(capture(document))` is a no-op for a changed document.
-`tests/reset_scope_test.rs` pins the reset scope matrix across every field
-mode, plot kinds, CAS, clock/particles, camera and saved-scene binding.
+`tests/reset_scope_test.rs` pins the reset scope matrix across every reachable
+field mode × plot kind (including Curve2D), CAS, clock/particles, camera,
+saved-scene binding/synced simulation binding, no-op safety, receipts and the
+real-frame Reset all controls camera/undo/redo path.
 `tests/edit_history_named_test.rs` pins the named label through a real drag,
 undo/redo, keyboard chords, the Edit menu label/shortcut, camera navigation and
 playback staying out of history, and the named reset entries.
 
 **Limitations.** Memory-only: history never survives a restart and is absent
-from `AppSettings`. Scalar plot navigation and the four reset menus are wired;
-open sheets, panel widths and preset-library contents are not document state.
+from `AppSettings`. Scalar plot navigation and the five Edit reset actions plus
+View > Reset camera are wired; open sheets, panel widths and preset-library
+contents are not document state.
 
 #### `src/app/plane.rs` — scene-frame transitions
 
@@ -1208,16 +1229,19 @@ routes plot navigation, and guards scalar SVG / dispatches scalar PNG capture.
 
 **Public API.** `VfApp::fit_plot`, the doc-hidden `VfApp::test_harness`
 integration seam (including `material_arrow_count`, `material_line_count`,
-`material_sampling_error`, `material_scene` and
-`test_assemble_viewport_scene`), and `SvgExportRoute` for the final SVG
-execution guard.
+`material_sampling_error`, `material_scene`, `test_assemble_viewport_scene`
+and the legacy test-only composite `reset_all`), and `SvgExportRoute` for the
+final SVG execution guard.
 
 **Invariants.** Scalar mode pauses rather than deletes vector particle/trail/
 time state; the live and captured plot share one `PlotScene` Arc and the source
 viewport's frame aspect; Reset cancels tagged capture completions and releases
-plot targets before the next vector frame. The scalar viewport pinches/drags
-through `PlotCamera::apply_gesture` with its own plot scale semantics, so the
-vector `CameraFeel` multipliers and invert flags do not apply there.
+plot targets before the next vector frame. `reset_plot_state` resets only plot
+kind, drafts/settings, plot camera and plot caches/errors; it never clears fly
+mode or display controls, so callers whose scope includes fly clear it
+explicitly. The scalar viewport pinches/drags through
+`PlotCamera::apply_gesture` with its own plot scale semantics, so the vector
+`CameraFeel` multipliers and invert flags do not apply there.
 
 **Pinned by.** `tests/plot_app_test.rs`; `tests/plot_renderer_test.rs` covers
 the renderer configuration this module installs.
@@ -1364,7 +1388,12 @@ compact tab bar and bottom sheet, status-bar phase, and the overlays.
   in this frame's snapshot and counts.
 - `recentre_domain` follows a domain change: 3D to the new centre, 2D in x/y
   only; a flying camera translates by the centre delta. Orientation, distance,
-  FOV and 2D zoom are untouched.
+  FOV and 2D zoom are untouched. A one-shot `preserve_camera_domain` marker set
+  by camera-preserving resets and undo/redo skips the recentre only when the
+  resulting domain matches, so a different same-frame edit still follows.
+- `frame_status_bar` validates an undoable reset receipt against the current
+  history label, expires it after `RECEIPT_LIFETIME`, and routes a click on its
+  Undo affordance through `undo_document`.
 - The Presets panel's camera mirror is updated before "Save current view" reads
   it; `take_applied` moves one saved camera into the live orbit camera and
   leaves fly.
@@ -7355,14 +7384,16 @@ extensibility and width allocation are pinned by `tests/panel_rails_test.rs`.
 them.
 
 **Public API.** `FLY_SHORTCUT`, `UNDO_SHORTCUT`, `REDO_SHORTCUT`, `ABOUT_*`;
-`MenuAction` (25 variants, `ToggleCas` native-only) and `ALL`; `SideEffect`;
-`MenuItem`; `Menu`; `MENUS`; `Shortcut`; `SHORTCUTS`;
+`MenuAction` (27 variants, `ToggleCas` native-only; 26 without it) and `ALL`;
+`SideEffect`; `MenuItem`; `Menu`; `MENUS`; `Shortcut`; `SHORTCUTS`;
 `interaction_action_for`, `menu_action_for`, `chord_shortcut_label`,
 `shortcut_for`, `shortcut_label(action, bindings)`,
 `item_shortcut_label(item, bindings)`, `shortcut_allowed`,
 `shortcut_actions(ctx, bindings)`, `help_key_pressed`;
-`COPY_FORMULA_UNAVAILABLE_REASON`, `copy_formula_reason(state)`; `UiState`;
-`apply_action`.
+`COPY_FORMULA_UNAVAILABLE_REASON`, `copy_formula_reason(state)`; `UiState`
+(layout, orbit, fly, camera, state, controls — the dead clock field was
+removed); `action_tooltip`, `reset_camera_pose`, `reset_history_label`,
+`reset_receipt_text`, `apply_action`.
 
 **Invariants.**
 - Every `MenuAction` is reachable from a menu item or shortcut; no action has
@@ -7385,7 +7416,8 @@ them.
 - `apply_action` mutates only `UiState`; app-only work is returned as a
   `SideEffect` (open popover/help/about/tour, screenshot/SVG/animation export,
   quit, copy or report unavailable text, open URL, undo/redo, fresh reset-layout
-  ids, `ResetScope`, `ResetAllControls`, and `ResetWorkspace`).
+  ids, and the reset effects `ResetScope(EditScope)`, `ResetAllControls`,
+  `ResetWorkspace`). The pure seam owns no simulation clock field.
 - `copy_formula_reason` is the one Copy formula availability decision for the
   menu item, interaction shortcut and any future command-palette entry. Formula
   vector mode copies the current draft formula text; Curve/Surface plots copy
@@ -7398,16 +7430,21 @@ them.
   resets display controls without changing formula or other durable scenes.
   `ResetWorkspace` reports `SideEffect::ResetWorkspace` and the app seam clears
   mode scenes, plot state and native CAS back to Formula. Neither mutates
-  `UiState` directly. `action_tooltip` carries the tested scope text for every
-  reset action and the menu renders it on hover.
+  `UiState` directly. `action_tooltip` carries the complete tested scope text
+  for every reset action (including saved-scene unbinding and simulation's
+  preserved binding), and the menu renders it on hover instead of the ordinary
+  label/shortcut tooltip. `reset_history_label` and `reset_receipt_text` are the
+  one UI-owned source for reset undo labels and post-action receipts; the app
+  reset seam imports them rather than hard-coding UI strings.
 - `ResetLayout` resets the persisted layout and asks for fresh panel ids.
   `ResetCamera` reports `SideEffect::ResetScope(EditScope::Camera)`; the app's
   one reset seam leaves fly, restores the default orbit/2D pose and clears the
-  preset highlight. The Edit menu's colour, simulation and document resets use
-  the same `ResetScope` seam, never an inline duplicate.
+  preset highlight (unbinding any active saved scene on a real change). The
+  Edit menu's colour, simulation and document resets use the same `ResetScope`
+  seam, never an inline duplicate.
 - `?` is a separate secondary help key; F1 remains the one table shortcut.
 
-**Pinned by.** `tests/menu_test.rs` (30):
+**Pinned by.** `tests/menu_test.rs` (31):
 `every_enum_variant_is_reachable_from_a_menu_item_or_shortcut`,
 `every_menu_item_is_backed_by_a_variant`,
 `no_action_has_more_than_one_menu_home`,
@@ -7415,6 +7452,7 @@ them.
 `extra_modifiers_do_not_fire_the_plain_shortcuts`,
 `reset_all_controls_delegates_its_scope_to_the_app_seam`,
 `reset_menu_scopes_are_described_before_activation`,
+`reset_history_labels_and_receipts_come_from_the_ui_module`,
 `the_help_menu_entry_opens_the_full_help_window`,
 `copy_formula_is_unavailable_without_a_formula_source`; live labels and
 routing by `tests/interaction_routing_test.rs`; every `FieldMode` × `PlotKind`
@@ -7575,14 +7613,18 @@ plus the formula's collapsed Variables editor, with a local mirror and a single
 `DIRECTION_3D_EXPLANATION`, `MIN_SIGNED_LOG_HALF_WIDTH`,
 `MAX_SIGNED_LOG_HALF_WIDTH`, `Controls` (+ `new`, per-section resets,
 `Default`), `show`, `show_with_plot_action`, `show_compact`,
-`show_compact_with_plot_action`, `apply`.
+`show_compact_with_plot_action`, `apply`, `apply_display`.
 
 **Invariants.**
 - Section order is Display → Camera → Features → Coloring → Domain; the first
   three start open. Each section has a reset button and resets only itself.
-- The widgets edit `Controls`; `apply` calls the viewmodel setters and then
-  refreshes the mirror from the effective state, so clamped/swapped values are
-  what the next frame shows.
+- The widgets edit `Controls`; `apply` calls the viewmodel display setters,
+  then syncs/commits the Scalar analysis drafts while the scalar view applies,
+  then applies scalar grid/contours and refreshes the mirror from the effective
+  state, so clamped/swapped values are what the next frame shows and the
+  historical ordering is preserved. `apply_display` shares the display-field,
+  scalar-control and mirror handoff without touching scalar-analysis drafts,
+  and is the seam Reset all controls uses.
 - Display's Show grid / Show coordinate system checkboxes default on, apply
   independently in both modes, and return to on with the Display reset.
 - Density range keys to the sampling dimension (`is_3d`): 4..=200 flat,
@@ -7733,37 +7775,45 @@ plus the formula's collapsed Variables editor, with a local mirror and a single
 **Limitations.** The panel is long; it relies on collapsing sections rather than
 a second settings page. There is no search/filter. `Controls` is a hand-written
 mirror, so adding a state knob means updating the struct, `new`, the resets,
-`apply`, and the tests.
+`apply`/`apply_display`, and the tests.
 
 #### `src/ui/status_bar.rs` — bottom readout and hints
 
-**Purpose.** Parse error/hint on the left; FPS, counts, density, and sim time on
-the right; compact stacking.
+**Purpose.** Parse error, reset receipt or hint on the left; FPS, counts,
+density, and sim time on the right; compact stacking.
 
-**Public API.** `HINT_LIFETIME = 2.5`, `COMPACT_STATS_SIZE = 12`,
-`StatsMask`, `StatsMask::FULL`, `visible_stats`, `FpsMeter` (`fps`, `frame_ms`,
-`update`), `advance_hint`, `#[doc(hidden)] restart_hint`, `compact_count`,
-`format_status`, `show`.
+**Public API.** `HINT_LIFETIME = 2.5`, `RECEIPT_LIFETIME = 6.0`, `ResetReceipt`
+(`summary`, `undo_label`), `COMPACT_STATS_SIZE = 12`, `StatsMask`,
+`StatsMask::FULL`, `visible_stats`, `FpsMeter` (`fps`, `frame_ms`, `update`),
+`advance_hint`, `advance_receipt`, `#[doc(hidden)] restart_hint`,
+`compact_count`, `format_status`, `show` (returns whether the receipt's Undo
+button was clicked).
 
 **Invariants.**
 - Mask priority (drops first): sim time at < 960 pt, density < 700, trails < 520,
   particles < 360; FPS, frame ms, arrows and streamlines are always shown.
 - The width fed to the mask is the window content width, not the panel's inner
   width, so the 960 pt full-readout case works.
-- Parse error wins over a hint; hint wins over “ready”.
+- Parse error wins over a reset receipt; a reset receipt wins over hint and
+  “ready”. The receipt row pins Undo to the right edge and truncates the summary
+  inside the panel clip, with the full summary on hover.
 - FPS is a 90/10 EMA seeded by the first valid sample; invalid dt is ignored.
 - Hints live 2.5 s of frame time; a changed text restarts the lifetime; the app
   must set a hint only on the triggering event, not every frame.
+- Reset receipts live 6 s of frame time (or until replaced/cleared); an undoable
+  receipt's Undo button calls `undo_document` through the app status phase.
 - Counts come from the painted snapshot; streamlines are the app's field
   segment count (excluding the backdrop).
-- Compact stacks the timing line above a truncated composition line.
+- Compact stacks the timing line above a truncated composition line; a receipt
+  gets its own row above the readout so its Undo button stays reachable.
 
-**Pinned by.** `tests/status_bar_test.rs` (19):
+**Pinned by.** `tests/status_bar_test.rs` (20):
 `visible_stats_is_full_at_960_and_drops_in_priority_order`,
 `format_status_labels_density_for_the_sampling_dimension`,
 `format_status_prints_zero_counts_with_plurals`,
 `fps_meter_smooths_later_samples`,
 `advance_hint_expires_after_the_frame_time_lifetime`,
+`advance_receipt_expires_after_its_lifetime`,
 `status_bar_renders_hint_until_the_parse_error_wins`,
 `compact_readout_lines_fit_a_360_point_panel_with_production_faces`.
 
@@ -7834,7 +7884,9 @@ the screenshot button, and the About window.
   projection/kind, animation/copy-formula disabled reasons and undo/redo labels;
   the app builds the live context and passes `menu::copy_formula_reason` so the
   Edit menu and compact hamburger match the shortcut's no-clipboard decision.
-  Menu items render their disabled reason in the disabled tooltip.
+  Menu items render their disabled reason in the disabled tooltip; reset
+  actions replace the ordinary label/shortcut hover with
+  `menu::action_tooltip`'s full scope text in both bars.
 
 **Pinned by.** `tests/top_bar_test.rs` (14):
 `the_bar_carries_the_v1_menu_table`,

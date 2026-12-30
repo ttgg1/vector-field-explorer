@@ -11,6 +11,7 @@ use crate::support;
 use vector_field_explorer::VfApp;
 use vector_field_explorer::camera::OrbitCamera;
 use vector_field_explorer::colormap::Colormap;
+use vector_field_explorer::domain::Domain;
 use vector_field_explorer::field_probe::{GaussianSurface, SurfaceKind};
 use vector_field_explorer::fly_camera::FlyCamera;
 use vector_field_explorer::induction::InductionScene;
@@ -25,7 +26,7 @@ use vector_field_explorer::scene_document::{SceneCamera, SceneDocument};
 use vector_field_explorer::sim_clock::SimClock;
 use vector_field_explorer::source_scene::FieldMode;
 use vector_field_explorer::source_scene::{SourceKindTag, SourceScene};
-use vector_field_explorer::ui::menu::MenuAction;
+use vector_field_explorer::ui::menu::{self, MenuAction};
 use vector_field_explorer::ui::presets::PresetPanel;
 use vector_field_explorer::viewmodel::{DEFAULT_DENSITY_2D, LeftClickAction, State};
 
@@ -38,7 +39,50 @@ const MODES: [FieldMode; 6] = [
     FieldMode::Maxwell,
 ];
 
+const PLOT_KINDS: [PlotKind; 3] = [
+    PlotKind::VectorField,
+    PlotKind::Curve2D,
+    PlotKind::Surface3D,
+];
+
+/// Every reachable field-mode × plot-kind combination. Ode, Materials and
+/// Maxwell are vector-viewport modes: their entry seam restores the vector
+/// kind because a scalar kind would hide their scenes.
+fn mode_kind_cases() -> Vec<(FieldMode, PlotKind)> {
+    MODES
+        .into_iter()
+        .flat_map(|mode| {
+            let kinds: &[PlotKind] = match mode {
+                FieldMode::Formula | FieldMode::Sources | FieldMode::Induction => &PLOT_KINDS,
+                FieldMode::Ode | FieldMode::Materials | FieldMode::Maxwell => &PLOT_KINDS[..1],
+            };
+            kinds.iter().copied().map(move |kind| (mode, kind))
+        })
+        .collect()
+}
+
+/// Enter a field mode and then select the requested plot kind. Setting the
+/// kind after the mode keeps every documented mode/kind case reachable even
+/// for modes whose entry path defaults to the vector view.
+fn prepare_mode_kind(app: &mut VfApp, mode: FieldMode, kind: PlotKind) {
+    app.state.set_field_mode(mode);
+    if app.state.plot.kind != kind {
+        assert!(
+            app.state.set_plot_kind(kind),
+            "{mode:?} {kind:?} selects its plot kind"
+        );
+    }
+}
+
 fn frame(ctx: &egui::Context, app: &mut VfApp) -> egui::FullOutput {
+    frame_events(ctx, app, Vec::new())
+}
+
+fn frame_events(
+    ctx: &egui::Context,
+    app: &mut VfApp,
+    events: Vec<egui::Event>,
+) -> egui::FullOutput {
     let mut native = eframe::Frame::_new_kittest();
     let mut output = ctx.run_ui(
         egui::RawInput {
@@ -46,12 +90,79 @@ fn frame(ctx: &egui::Context, app: &mut VfApp) -> egui::FullOutput {
                 egui::Pos2::ZERO,
                 egui::vec2(900.0, 700.0),
             )),
+            events,
             ..Default::default()
         },
         |ui| eframe::App::ui(app, ui, &mut native),
     );
     output.textures_delta.clear();
     output
+}
+
+fn moved(pos: egui::Pos2) -> egui::Event {
+    egui::Event::PointerMoved(pos)
+}
+
+fn pointer(pos: egui::Pos2, pressed: bool) -> egui::Event {
+    egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    }
+}
+
+/// The accesskit node carrying `label`, in screen coordinates. A button wins
+/// over a plain label with the same text.
+fn labelled_rect(output: &egui::FullOutput, label: &str) -> Option<egui::Rect> {
+    let update = output.platform_output.accesskit_update.as_ref()?;
+    update
+        .nodes
+        .iter()
+        .filter_map(|(_, node)| {
+            let matches = |text: &str| {
+                text == label
+                    || text
+                        .strip_prefix(label)
+                        .is_some_and(|rest| rest.starts_with(' '))
+            };
+            if !node.label().is_some_and(matches) && !node.value().is_some_and(matches) {
+                return None;
+            }
+            let bounds = node.bounds()?;
+            Some((
+                node.role() == egui::Role::Button,
+                egui::Rect::from_min_max(
+                    egui::pos2(bounds.x0 as f32, bounds.y0 as f32),
+                    egui::pos2(bounds.x1 as f32, bounds.y1 as f32),
+                ),
+            ))
+        })
+        .min_by(|a, b| b.0.cmp(&a.0).then(a.1.left().total_cmp(&b.1.left())))
+        .map(|(_, rect)| rect)
+}
+
+fn settle(ctx: &egui::Context, app: &mut VfApp) -> egui::FullOutput {
+    for _ in 0..3 {
+        let _ = frame(ctx, app);
+    }
+    frame(ctx, app)
+}
+
+fn click(ctx: &egui::Context, app: &mut VfApp, pos: egui::Pos2) {
+    let _ = frame_events(ctx, app, vec![moved(pos), pointer(pos, true)]);
+    let _ = frame_events(ctx, app, vec![pointer(pos, false)]);
+}
+
+fn menu_action(ctx: &egui::Context, app: &mut VfApp, group: &str, item: &str) {
+    let out = settle(ctx, app);
+    let group = labelled_rect(&out, group)
+        .unwrap_or_else(|| panic!("the menu bar paints the {group:?} button"));
+    click(ctx, app, group.center());
+    let out = settle(ctx, app);
+    let item =
+        labelled_rect(&out, item).unwrap_or_else(|| panic!("the {group:?} menu paints {item:?}"));
+    click(ctx, app, item.center());
 }
 
 /// Run two frames so transition-owned camera mirrors and clock time settle
@@ -118,10 +229,30 @@ fn dirty_document(app: &mut VfApp) {
         .add(SourceKindTag::PointCharge.default_source())
         .expect("source scene accepts one charge");
     assert!(app.state.set_source_scene(sources));
-    app.state.induction.radius = 1.75;
-    app.state.ode.duration = 3.0;
-    app.state.material.radius = 2.25;
-    app.state.maxwell.elements = 64;
+    assert!(app.state.set_induction_scene(InductionScene {
+        radius: 1.75,
+        ..InductionScene::default()
+    }));
+    assert!(
+        app.state
+            .set_ode_scene(OdeScene {
+                duration: 3.0,
+                ..OdeScene::default()
+            })
+            .is_ok()
+    );
+    assert!(
+        app.state
+            .set_material_scene(MaterialScene {
+                radius: 2.25,
+                ..MaterialScene::default()
+            })
+            .is_ok()
+    );
+    assert!(app.state.set_maxwell_scene(MaxwellScene {
+        elements: 64,
+        ..MaxwellScene::default()
+    }));
 
     app.state
         .restore_plot_drafts("cos(x)".into(), "sin(x) * cos(y)".into());
@@ -220,14 +351,13 @@ fn loaded_scene_app() -> (tempfile::TempDir, VfApp, SceneDocument) {
 }
 
 #[test]
-fn reset_simulation_is_runtime_only_and_undo_free_in_every_mode() {
+fn reset_simulation_is_runtime_only_and_undo_free_in_every_mode_and_kind() {
     let ctx = support::context();
-    for mode in MODES {
+    for (mode, kind) in mode_kind_cases() {
         let mut app = VfApp::new();
         dirty_document(&mut app);
-        app.state.set_field_mode(mode);
-        let live = if mode == FieldMode::Formula {
-            assert!(app.state.set_plot_kind(PlotKind::VectorField));
+        prepare_mode_kind(&mut app, mode, kind);
+        let live = if mode == FieldMode::Formula && kind == PlotKind::VectorField {
             Some(prime_runtime(&mut app))
         } else {
             dirty_clock(&mut app);
@@ -250,33 +380,41 @@ fn reset_simulation_is_runtime_only_and_undo_free_in_every_mode() {
         assert_eq!(
             app.history_len(),
             history,
-            "{mode:?}: runtime reset is not undoable"
+            "{mode:?}/{kind:?}: runtime reset is not undoable"
         );
-        assert_eq!(app.capture_document_for_test(), document_before, "{mode:?}");
-        assert_eq!(app.clock, SimClock::default(), "{mode:?}: fresh clock");
-        assert_eq!(app.state.time, 0.0, "{mode:?}");
+        assert_eq!(
+            app.capture_document_for_test(),
+            document_before,
+            "{mode:?}/{kind:?}"
+        );
+        assert_eq!(
+            app.clock,
+            SimClock::default(),
+            "{mode:?}/{kind:?}: fresh clock"
+        );
+        assert_eq!(app.state.time, 0.0, "{mode:?}/{kind:?}");
         let snapshot = app.test_harness().particle_snapshot();
-        assert_eq!(snapshot.3, 0, "{mode:?}: particle cloud clears");
-        assert!(snapshot.0.is_empty(), "{mode:?}");
+        assert_eq!(snapshot.3, 0, "{mode:?}/{kind:?}: particle cloud clears");
+        assert!(snapshot.0.is_empty(), "{mode:?}/{kind:?}");
         assert_eq!(
             app.test_harness().click_seed_count(),
             0,
-            "{mode:?}: seeds clear"
+            "{mode:?}/{kind:?}: seeds clear"
         );
         if let Some((particles, seeds)) = live {
-            assert!(particles > 0 && seeds > 0, "{mode:?}");
+            assert!(particles > 0 && seeds > 0, "{mode:?}/{kind:?}");
         }
-        assert_eq!(app.state.formula, formula, "{mode:?}");
-        assert_eq!(app.state.parameters, parameters, "{mode:?}");
-        assert_eq!(app.state.field_mode, mode, "{mode:?}");
-        assert_eq!(app.state.plot.kind, plot_kind, "{mode:?}");
-        assert_eq!(app.controls.density, controls_density, "{mode:?}");
-        assert_eq!(app.orbit, orbit, "{mode:?}");
-        assert_eq!(camera_pose(&app.camera), camera, "{mode:?}");
+        assert_eq!(app.state.formula, formula, "{mode:?}/{kind:?}");
+        assert_eq!(app.state.parameters, parameters, "{mode:?}/{kind:?}");
+        assert_eq!(app.state.field_mode, mode, "{mode:?}/{kind:?}");
+        assert_eq!(app.state.plot.kind, plot_kind, "{mode:?}/{kind:?}");
+        assert_eq!(app.controls.density, controls_density, "{mode:?}/{kind:?}");
+        assert_eq!(app.orbit, orbit, "{mode:?}/{kind:?}");
+        assert_eq!(camera_pose(&app.camera), camera, "{mode:?}/{kind:?}");
         #[cfg(not(target_arch = "wasm32"))]
         assert_eq!(
             app.cas.input, cas_input,
-            "{mode:?}: CAS session is unrelated to runtime"
+            "{mode:?}/{kind:?}: CAS session is unrelated to runtime"
         );
     }
 }
@@ -284,12 +422,11 @@ fn reset_simulation_is_runtime_only_and_undo_free_in_every_mode() {
 #[test]
 fn reset_all_controls_resets_display_only_once_per_mode() {
     let ctx = support::context();
-    for mode in MODES {
+    for (mode, kind) in mode_kind_cases() {
         let mut app = VfApp::new();
         dirty_document(&mut app);
-        app.state.set_field_mode(mode);
-        let live = if mode == FieldMode::Formula {
-            assert!(app.state.set_plot_kind(PlotKind::VectorField));
+        prepare_mode_kind(&mut app, mode, kind);
+        let live = if mode == FieldMode::Formula && kind == PlotKind::VectorField {
             Some(prime_runtime(&mut app))
         } else {
             dirty_clock(&mut app);
@@ -326,7 +463,7 @@ fn reset_all_controls_resets_display_only_once_per_mode() {
         #[cfg(not(target_arch = "wasm32"))]
         let cas_input = app.cas.input.clone();
         let (pre_particles, pre_seeds) = live.unwrap_or((0, 0));
-        let expected_density = if mode == FieldMode::Induction {
+        let expected_density = if mode == FieldMode::Induction && app.state.is_3d() {
             vector_field_explorer::induction::MAX_INDUCTION_DENSITY_3D
         } else {
             DEFAULT_DENSITY_2D
@@ -552,14 +689,15 @@ fn reset_workspace_clears_scenes_plot_and_cas_once() {
 }
 
 #[test]
-fn reset_workspace_returns_to_formula_from_every_mode_once() {
+fn reset_workspace_returns_to_formula_from_every_mode_and_kind_once() {
     let ctx = support::context();
-    for mode in MODES {
+    for (mode, kind) in mode_kind_cases() {
         let mut app = VfApp::new();
         dirty_document(&mut app);
-        app.state.set_field_mode(mode);
+        prepare_mode_kind(&mut app, mode, kind);
         dirty_clock(&mut app);
         idle(&ctx, &mut app);
+        assert_eq!(app.state.plot.kind, kind, "{mode:?}/{kind:?}");
         let history = app.history_len();
         let formula = app.state.formula.clone();
         let parameters = app.state.parameters.clone();
@@ -619,34 +757,18 @@ fn reset_workspace_returns_to_formula_from_every_mode_once() {
 #[test]
 fn reset_document_resets_durable_state_once_and_keeps_cas_clock_and_seeds() {
     let ctx = support::context();
-    for mode in MODES {
+    for (mode, kind) in mode_kind_cases() {
         let mut app = VfApp::new();
         dirty_document(&mut app);
-        app.state.set_field_mode(mode);
-        let live = if mode == FieldMode::Formula {
-            assert!(app.state.set_plot_kind(PlotKind::VectorField));
-            let live = prime_runtime(&mut app);
-            // Dirty a scalar plot kind before resetting the document; the live
-            // runtime cloud is paused in scalar view, then clears after reset
-            // turns the Particles toggle off.
-            assert!(app.state.set_plot_kind(PlotKind::Surface3D));
-            Some(live)
+        prepare_mode_kind(&mut app, mode, kind);
+        let live = if mode == FieldMode::Formula && kind == PlotKind::VectorField {
+            Some(prime_runtime(&mut app))
         } else {
             dirty_clock(&mut app);
             None
         };
         idle(&ctx, &mut app);
-        assert_eq!(
-            app.state.plot.kind,
-            if mode == FieldMode::Formula
-                || matches!(mode, FieldMode::Sources | FieldMode::Induction)
-            {
-                PlotKind::Surface3D
-            } else {
-                PlotKind::VectorField
-            },
-            "{mode:?}: fixture plot kind"
-        );
+        assert_eq!(app.state.plot.kind, kind, "{mode:?}/{kind:?}: fixture kind");
         let history = app.history_len();
         let orbit = app.orbit;
         let camera = camera_pose(&app.camera);
@@ -752,16 +874,12 @@ fn reset_document_resets_durable_state_once_and_keeps_cas_clock_and_seeds() {
 }
 
 #[test]
-fn reset_colour_scope_changes_colour_only_once_across_plot_kinds() {
+fn reset_colour_scope_changes_colour_only_once_across_modes_and_kinds() {
     let ctx = support::context();
-    for kind in [
-        PlotKind::VectorField,
-        PlotKind::Curve2D,
-        PlotKind::Surface3D,
-    ] {
+    for (mode, kind) in mode_kind_cases() {
         let mut app = VfApp::new();
         dirty_document(&mut app);
-        app.state.set_plot_kind(kind);
+        prepare_mode_kind(&mut app, mode, kind);
         dirty_clock(&mut app);
         idle(&ctx, &mut app);
         let history = app.history_len();
@@ -771,6 +889,7 @@ fn reset_colour_scope_changes_colour_only_once_across_plot_kinds() {
         let domain = app.state.domain;
         let probes = app.state.probe_surfaces().len();
         let orbit = app.orbit;
+        let camera = camera_pose(&app.camera);
         let clock = app.clock;
         #[cfg(not(target_arch = "wasm32"))]
         let cas_input = app.cas.input.clone();
@@ -778,65 +897,105 @@ fn reset_colour_scope_changes_colour_only_once_across_plot_kinds() {
         action(&ctx, &mut app, MenuAction::ResetColorScope);
         idle(&ctx, &mut app);
 
-        assert_eq!(app.state.colormap, Colormap::Viridis, "{kind:?}");
-        assert_eq!(app.history_len(), history + 1, "{kind:?}: one undo entry");
-        assert_eq!(app.next_undo_label(), Some("reset colour"), "{kind:?}");
-        assert_eq!(app.state.plot.kind, kind, "{kind:?}");
-        assert_eq!(app.state.formula, formula, "{kind:?}");
-        assert_eq!(app.state.parameters, parameters, "{kind:?}");
-        assert_eq!(app.state.density, density, "{kind:?}");
-        assert_eq!(app.state.domain, domain, "{kind:?}");
-        assert_eq!(app.state.probe_surfaces().len(), probes, "{kind:?}");
-        assert_eq!(app.orbit, orbit, "{kind:?}");
-        assert_eq!(app.clock, clock, "{kind:?}");
+        assert_eq!(app.state.colormap, Colormap::Viridis, "{mode:?}/{kind:?}");
+        assert_eq!(
+            app.history_len(),
+            history + 1,
+            "{mode:?}/{kind:?}: one undo entry"
+        );
+        assert_eq!(
+            app.next_undo_label(),
+            Some("reset colour"),
+            "{mode:?}/{kind:?}"
+        );
+        assert_eq!(app.state.field_mode, mode, "{mode:?}/{kind:?}");
+        assert_eq!(app.state.plot.kind, kind, "{mode:?}/{kind:?}");
+        assert_eq!(app.state.formula, formula, "{mode:?}/{kind:?}");
+        assert_eq!(app.state.parameters, parameters, "{mode:?}/{kind:?}");
+        assert_eq!(app.state.density, density, "{mode:?}/{kind:?}");
+        assert_eq!(app.state.domain, domain, "{mode:?}/{kind:?}");
+        assert_eq!(
+            app.state.probe_surfaces().len(),
+            probes,
+            "{mode:?}/{kind:?}"
+        );
+        assert_eq!(app.orbit, orbit, "{mode:?}/{kind:?}");
+        assert_eq!(camera_pose(&app.camera), camera, "{mode:?}/{kind:?}");
+        assert_eq!(app.clock, clock, "{mode:?}/{kind:?}");
         #[cfg(not(target_arch = "wasm32"))]
-        assert_eq!(app.cas.input, cas_input, "{kind:?}");
-        assert!(app.undo_document(&ctx), "{kind:?}");
-        assert_eq!(app.state.colormap, Colormap::Turbo, "{kind:?}");
+        assert_eq!(app.cas.input, cas_input, "{mode:?}/{kind:?}");
+        assert!(app.undo_document(&ctx), "{mode:?}/{kind:?}");
+        assert_eq!(app.state.colormap, Colormap::Turbo, "{mode:?}/{kind:?}");
     }
 }
 
 #[test]
 fn reset_camera_resets_only_the_camera_pose_once() {
     let ctx = support::context();
-    let mut app = VfApp::new();
-    dirty_document(&mut app);
-    let fly = FlyCamera::from_orbit(&app.orbit, 1.0);
-    app.fly = Some(fly);
-    assert!(app.state.set_plot_kind(PlotKind::VectorField));
-    dirty_clock(&mut app);
-    idle(&ctx, &mut app);
-    let changed_orbit = app.orbit;
-    let changed_camera = camera_pose(&app.camera);
-    let history = app.history_len();
-    let formula = app.state.formula.clone();
-    let parameters = app.state.parameters.clone();
-    let density = app.state.density;
-    let colormap = app.state.colormap;
-    let probes = app.state.probe_surfaces().len();
-    let clock = app.clock;
-    #[cfg(not(target_arch = "wasm32"))]
-    let cas_input = app.cas.input.clone();
+    for (mode, kind) in mode_kind_cases() {
+        let mut app = VfApp::new();
+        dirty_document(&mut app);
+        prepare_mode_kind(&mut app, mode, kind);
+        dirty_clock(&mut app);
+        idle(&ctx, &mut app);
+        let fly = FlyCamera::from_orbit(&app.orbit, 1.0);
+        app.fly = Some(fly);
+        let changed_orbit = app.orbit;
+        let changed_camera = camera_pose(&app.camera);
+        let changed_plot_camera = app.test_harness().plot_camera().target;
+        let history = app.history_len();
+        let formula = app.state.formula.clone();
+        let parameters = app.state.parameters.clone();
+        let density = app.state.density;
+        let colormap = app.state.colormap;
+        let probes = app.state.probe_surfaces().len();
+        let clock = app.clock;
+        #[cfg(not(target_arch = "wasm32"))]
+        let cas_input = app.cas.input.clone();
 
-    action(&ctx, &mut app, MenuAction::ResetCamera);
-    idle(&ctx, &mut app);
+        action(&ctx, &mut app, MenuAction::ResetCamera);
+        idle(&ctx, &mut app);
 
-    assert_eq!(app.orbit, OrbitCamera::default());
-    assert_eq!(camera_pose(&app.camera), camera_pose(&Camera::default()));
-    assert!(app.fly.is_none(), "camera reset leaves fly mode");
-    assert_eq!(app.history_len(), history + 1);
-    assert_eq!(app.next_undo_label(), Some("reset camera"));
-    assert_eq!(app.state.formula, formula);
-    assert_eq!(app.state.parameters, parameters);
-    assert_eq!(app.state.density, density);
-    assert_eq!(app.state.colormap, colormap);
-    assert_eq!(app.state.probe_surfaces().len(), probes);
-    assert_eq!(app.clock, clock);
-    #[cfg(not(target_arch = "wasm32"))]
-    assert_eq!(app.cas.input, cas_input);
-    assert!(app.undo_document(&ctx));
-    assert_eq!(app.orbit, changed_orbit);
-    assert_eq!(camera_pose(&app.camera), changed_camera);
+        assert_eq!(app.orbit, OrbitCamera::default(), "{mode:?}/{kind:?}");
+        assert_eq!(
+            camera_pose(&app.camera),
+            camera_pose(&Camera::default()),
+            "{mode:?}/{kind:?}"
+        );
+        assert!(app.fly.is_none(), "{mode:?}/{kind:?}: leaves fly");
+        assert_eq!(app.history_len(), history + 1, "{mode:?}/{kind:?}");
+        assert_eq!(
+            app.next_undo_label(),
+            Some("reset camera"),
+            "{mode:?}/{kind:?}"
+        );
+        assert_eq!(app.state.field_mode, mode, "{mode:?}/{kind:?}");
+        assert_eq!(app.state.plot.kind, kind, "{mode:?}/{kind:?}");
+        assert_eq!(
+            app.test_harness().plot_camera().target,
+            changed_plot_camera,
+            "{mode:?}/{kind:?}: scalar plot camera is untouched"
+        );
+        assert_eq!(app.state.formula, formula, "{mode:?}/{kind:?}");
+        assert_eq!(app.state.parameters, parameters, "{mode:?}/{kind:?}");
+        assert_eq!(app.state.density, density, "{mode:?}/{kind:?}");
+        assert_eq!(app.state.colormap, colormap, "{mode:?}/{kind:?}");
+        assert_eq!(
+            app.state.probe_surfaces().len(),
+            probes,
+            "{mode:?}/{kind:?}"
+        );
+        assert_eq!(app.clock, clock, "{mode:?}/{kind:?}");
+        #[cfg(not(target_arch = "wasm32"))]
+        assert_eq!(app.cas.input, cas_input, "{mode:?}/{kind:?}");
+        assert!(app.undo_document(&ctx), "{mode:?}/{kind:?}");
+        assert_eq!(app.orbit, changed_orbit, "{mode:?}/{kind:?}");
+        assert_eq!(
+            camera_pose(&app.camera),
+            changed_camera,
+            "{mode:?}/{kind:?}"
+        );
+    }
 }
 
 #[test]
@@ -917,4 +1076,201 @@ fn simulation_reset_keeps_saved_scene_binding() {
             .map(|s| s.view.formula.clone()),
         Some(saved_formula)
     );
+}
+
+#[test]
+fn simulation_reset_preserves_a_synced_saved_scene_binding() {
+    let ctx = support::context();
+    let (_dir, mut app, _document) = loaded_scene_app();
+    assert!(app.state.set_formula("x + y".into()));
+    idle(&ctx, &mut app);
+    assert_eq!(app.presets.active_scene(), Some("Saved experiment"));
+    let synced_before = app
+        .presets
+        .scenes()
+        .get("Saved experiment")
+        .cloned()
+        .expect("synced saved scene");
+    assert_eq!(synced_before.view.formula, "x + y");
+
+    action(&ctx, &mut app, MenuAction::ResetSimulation);
+    idle(&ctx, &mut app);
+
+    assert_eq!(app.presets.active_scene(), Some("Saved experiment"));
+    assert_eq!(
+        app.presets.scenes().get("Saved experiment"),
+        Some(&synced_before),
+        "simulation reset keeps syncing the untouched document to its scene"
+    );
+    assert_eq!(app.state.formula, "x + y");
+}
+
+#[test]
+fn noop_document_resets_keep_saved_scene_binding_and_record_nothing() {
+    let ctx = support::context();
+    for action_kind in [
+        MenuAction::ResetColorScope,
+        MenuAction::ResetCamera,
+        MenuAction::ResetAllControls,
+        MenuAction::ResetWorkspace,
+        MenuAction::ResetDocument,
+    ] {
+        let (_dir, mut app, _document) = loaded_scene_app();
+        settle(&ctx, &mut app);
+        assert_eq!(app.presets.active_scene(), Some("Saved experiment"));
+        let history = app.history_len();
+        let saved = app
+            .presets
+            .scenes()
+            .get("Saved experiment")
+            .cloned()
+            .expect("saved scene exists before reset");
+
+        action(&ctx, &mut app, action_kind);
+
+        assert_eq!(
+            app.presets.active_scene(),
+            Some("Saved experiment"),
+            "{action_kind:?}: a no-op reset must not unbind the saved scene"
+        );
+        assert_eq!(
+            app.history_len(),
+            history,
+            "{action_kind:?}: a no-op reset records no undo entry"
+        );
+        idle(&ctx, &mut app);
+        assert_eq!(app.presets.active_scene(), Some("Saved experiment"));
+        assert_eq!(
+            app.presets.scenes().get("Saved experiment"),
+            Some(&saved),
+            "{action_kind:?}: a no-op reset leaves the saved scene intact"
+        );
+    }
+}
+
+#[test]
+fn reset_receipts_name_the_scope_and_match_undo_availability() {
+    let ctx = support::context();
+    for (reset_action, undoable) in [
+        (MenuAction::ResetColorScope, true),
+        (MenuAction::ResetCamera, true),
+        (MenuAction::ResetAllControls, true),
+        (MenuAction::ResetWorkspace, true),
+        (MenuAction::ResetDocument, true),
+        (MenuAction::ResetSimulation, false),
+    ] {
+        let mut app = VfApp::new();
+        dirty_document(&mut app);
+        idle(&ctx, &mut app);
+        let history = app.history_len();
+
+        action(&ctx, &mut app, reset_action);
+
+        let receipt = app
+            .status
+            .receipt
+            .clone()
+            .expect("reset publishes a receipt");
+        assert_eq!(
+            receipt.summary,
+            menu::reset_receipt_text(reset_action, false).expect("reset has receipt text"),
+            "{reset_action:?}"
+        );
+        if undoable {
+            let label =
+                menu::reset_history_label(reset_action).expect("undoable reset has a label");
+            assert_eq!(
+                receipt.undo_label.as_deref(),
+                Some(label),
+                "{reset_action:?}"
+            );
+            assert_eq!(app.next_undo_label(), Some(label), "{reset_action:?}");
+            assert_eq!(
+                app.history_len(),
+                history + 1,
+                "{reset_action:?}: one undo entry"
+            );
+            assert!(
+                app.undo_document(&ctx),
+                "{reset_action:?}: undo is available"
+            );
+            assert!(
+                app.status.receipt.is_none(),
+                "{reset_action:?}: undo clears the receipt"
+            );
+        } else {
+            assert_eq!(receipt.undo_label, None, "{reset_action:?}: not undoable");
+            assert_eq!(
+                app.history_len(),
+                history,
+                "{reset_action:?}: no undo entry"
+            );
+        }
+    }
+
+    // A real document reset that drops an active scene names that consequence.
+    let (_dir, mut app, _document) = loaded_scene_app();
+    assert!(app.state.set_colormap(Colormap::Turbo));
+    app.controls.colormap = Colormap::Turbo;
+    assert!(app.state.set_density(48));
+    app.controls.density = 48;
+    action(&ctx, &mut app, MenuAction::ResetAllControls);
+    assert!(
+        app.status
+            .receipt
+            .as_ref()
+            .is_some_and(|receipt| receipt.summary.ends_with("Saved scene unbound.")),
+        "receipt discloses the saved-scene unbind"
+    );
+}
+
+#[test]
+fn reset_all_controls_through_a_real_frame_keeps_camera_and_redo_snapshots() {
+    let ctx = support::context();
+    ctx.enable_accesskit();
+    let mut app = VfApp::new();
+    app.layout.help_visible = false;
+    dirty_document(&mut app);
+    prepare_mode_kind(&mut app, FieldMode::Formula, PlotKind::VectorField);
+    settle(&ctx, &mut app);
+
+    let starting = app.capture_document_for_test();
+    let starting_orbit = app.orbit;
+    let starting_camera = camera_pose(&app.camera);
+    let history = app.history_len();
+    assert_ne!(app.state.domain, Domain::default());
+
+    menu_action(&ctx, &mut app, "Edit", "Reset all controls");
+    let out = settle(&ctx, &mut app);
+
+    assert_eq!(app.state.domain, Domain::default());
+    assert_eq!(
+        app.orbit, starting_orbit,
+        "Reset all controls keeps the camera pose through the real frame path"
+    );
+    assert_eq!(camera_pose(&app.camera), starting_camera);
+    assert_eq!(app.history_len(), history + 1, "one undo entry");
+    assert_eq!(app.next_undo_label(), Some("reset all controls"));
+    let after_reset = app.capture_document_for_test();
+    assert_eq!(
+        after_reset.camera.target,
+        starting_orbit.target.to_array(),
+        "the recorded reset snapshot keeps the observed camera pose"
+    );
+    let undo =
+        labelled_rect(&out, "Undo").expect("the post-reset receipt offers an Undo affordance");
+
+    click(&ctx, &mut app, undo.center());
+    let _ = settle(&ctx, &mut app);
+    assert_eq!(app.capture_document_for_test(), starting);
+    assert_eq!(app.orbit, starting_orbit, "Undo restores the starting view");
+
+    menu_action(&ctx, &mut app, "Edit", "Redo");
+    let _ = settle(&ctx, &mut app);
+    assert_eq!(
+        app.capture_document_for_test(),
+        after_reset,
+        "Redo restores the observed post-reset state"
+    );
+    assert_eq!(app.orbit, starting_orbit);
 }

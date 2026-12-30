@@ -17,6 +17,22 @@ use crate::ui::layout::LayoutMode;
 /// How long a transient hint stays live, in seconds of frame time.
 pub const HINT_LIFETIME: f32 = 2.5;
 
+/// How long a post-reset receipt stays live, in seconds of frame time.
+pub const RECEIPT_LIFETIME: f32 = 6.0;
+
+/// Button label on an undoable reset receipt.
+const RECEIPT_UNDO_LABEL: &str = "Undo";
+
+/// A concise post-action scope receipt for a reset, rendered in the status
+/// bar's left slot with an Undo affordance while its history entry is current.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResetReceipt {
+    /// Concise summary of what the reset changed and preserved.
+    pub summary: String,
+    /// The history label `Undo` reverts, or `None` for the runtime-only reset.
+    pub undo_label: Option<String>,
+}
+
 /// Parse-error colour, matching the old status bar's red.
 const PARSE_ERROR_COLOR: egui::Color32 = egui::Color32::from_rgb(230, 70, 70);
 
@@ -130,6 +146,17 @@ pub fn restart_hint(hint: &mut Option<String>, elapsed: &mut f32, text: &str) {
     *elapsed = 0.0;
 }
 
+/// Advance a post-reset receipt by `elapsed` seconds of frame time, clearing it
+/// once [`RECEIPT_LIFETIME`] has passed. Pure, like [`advance_hint`].
+pub fn advance_receipt(receipt: &mut Option<ResetReceipt>, elapsed: f32) {
+    if receipt.is_none() || !elapsed.is_finite() || elapsed < 0.0 {
+        return;
+    }
+    if elapsed >= RECEIPT_LIFETIME {
+        *receipt = None;
+    }
+}
+
 /// Compact SI-style count: `999`, `1.2k`, `12.4k`, `1.2M`.
 pub fn compact_count(count: usize) -> String {
     if count >= 1_000_000 {
@@ -191,8 +218,26 @@ pub fn format_status(status: &StatusBarState, mask: StatsMask) -> String {
     out
 }
 
+/// Paints the receipt across the available row with Undo pinned to the right,
+/// so truncation never pushes the interactive button outside the panel clip.
+fn receipt_message(ui: &mut egui::Ui, receipt: &ResetReceipt, undo_clicked: &mut bool) {
+    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        if let Some(label) = &receipt.undo_label
+            && ui
+                .button(RECEIPT_UNDO_LABEL)
+                .on_hover_text(format!("Undo {label}"))
+                .clicked()
+        {
+            *undo_clicked = true;
+        }
+        ui.add(egui::Label::new(egui::RichText::new(&receipt.summary).weak()).truncate())
+            .on_hover_text(receipt.summary.as_str());
+    });
+}
+
 /// The left slot: the parse error wins, otherwise a live transient hint, else
-/// "ready".
+/// "ready". Reset receipts are handled by [`show`] so their Undo button gets
+/// the full row width.
 fn status_message(ui: &mut egui::Ui, status: &StatusBarState) {
     if !status.parse_message.is_empty() {
         ui.colored_label(PARSE_ERROR_COLOR, status.parse_message.as_str());
@@ -221,13 +266,14 @@ fn status_lines(text: &str) -> (&str, &str) {
     (text, "")
 }
 
-/// Draw the status bar: the parse error wins on the left, otherwise a live
-/// transient hint or "ready"; the right side is the stats readout reduced to
-/// what fits the current width.
+/// Draw the status bar: the parse error wins on the left, then a reset
+/// receipt, then a live transient hint or "ready"; the right side is the stats
+/// readout reduced to what fits the current width. Returns whether the receipt's
+/// Undo affordance was clicked.
 ///
 /// `mode` is the frame's layout mode, passed in by the app; the readout mask
 /// still comes from the window width exactly as ticket 51 pinned it.
-pub fn show(ui: &mut egui::Ui, status: &StatusBarState, mode: LayoutMode) {
+pub fn show(ui: &mut egui::Ui, status: &StatusBarState, mode: LayoutMode) -> bool {
     // The mask is a window contract (ticket 53 pins the thresholds), so feed it
     // the full egui content width rather than this panel's inner budget: the
     // bottom panel's own margins make `available_width()` ~16 pt narrower and
@@ -235,21 +281,41 @@ pub fn show(ui: &mut egui::Ui, status: &StatusBarState, mode: LayoutMode) {
     let width = ui.ctx().content_rect().width();
     let mask = visible_stats(width);
     let text = format_status(status, mask);
+    let mut undo_clicked = false;
 
     if mode == LayoutMode::Compact {
         // Phone/compact: the message and the full masked readout do not fit on
         // one row at 360-390 pt, so stack the timing row above the composition
         // row. The mask is ticket 51's, not a compact re-derivation; only the
-        // layout and type size adapt.
+        // layout and type size adapt. A receipt gets its own row so its Undo
+        // button stays reachable above the readout.
         let (timing, composition) = status_lines(&text);
         ui.vertical(|ui| {
+            let receipt_visible = status.parse_message.is_empty() && status.receipt.is_some();
+            if status.parse_message.is_empty()
+                && let Some(receipt) = &status.receipt
+            {
+                ui.horizontal(|ui| receipt_message(ui, receipt, &mut undo_clicked));
+            }
             ui.horizontal(|ui| {
-                status_message(ui, status);
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if receipt_visible {
                     ui.weak(egui::RichText::new(timing).size(COMPACT_STATS_SIZE));
-                });
+                    if !composition.is_empty() {
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(composition).size(COMPACT_STATS_SIZE),
+                            )
+                            .truncate(),
+                        );
+                    }
+                } else {
+                    status_message(ui, status);
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.weak(egui::RichText::new(timing).size(COMPACT_STATS_SIZE));
+                    });
+                }
             });
-            if !composition.is_empty() {
+            if !composition.is_empty() && !receipt_visible {
                 ui.add(
                     egui::Label::new(egui::RichText::new(composition).size(COMPACT_STATS_SIZE))
                         .truncate(),
@@ -258,10 +324,17 @@ pub fn show(ui: &mut egui::Ui, status: &StatusBarState, mode: LayoutMode) {
         });
     } else {
         ui.horizontal(|ui| {
-            status_message(ui, status);
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.weak(text);
-            });
+            if status.parse_message.is_empty()
+                && let Some(receipt) = &status.receipt
+            {
+                receipt_message(ui, receipt, &mut undo_clicked);
+            } else {
+                status_message(ui, status);
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.weak(text);
+                });
+            }
         });
     }
+    undo_clicked
 }

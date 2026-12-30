@@ -1,9 +1,10 @@
-//! Task 4 ODE persistence, malformed-payload fallback and global reset.
+//! Task 4 ODE persistence, malformed-payload fallback and reset scope.
 
 use vector_field_explorer::VfApp;
 use vector_field_explorer::ode::{OdeChart, OdeScene, OdeSeed, OdeSource};
 use vector_field_explorer::persistence::ViewRecord;
 use vector_field_explorer::source_scene::FieldMode;
+use vector_field_explorer::ui::menu::MenuAction;
 use vector_field_explorer::ui::sidebar::Controls;
 use vector_field_explorer::viewmodel::State;
 
@@ -99,12 +100,20 @@ fn global_reset_clears_ode_fields() {
 }
 
 #[test]
-fn global_reset_returns_to_formula_and_clears_the_ode_loop_period() {
+fn reset_simulation_clears_the_ode_loop_period() {
+    let ctx = eframe::egui::Context::default();
     let mut app = VfApp::new();
     app.state.set_field_mode(FieldMode::Ode);
     app.clock.loop_period = Some(3.0);
-    app.test_harness().reset_all();
-    assert_eq!(app.state.field_mode, FieldMode::Formula);
+    app.apply_menu_action_for_test(MenuAction::ResetSimulation, &ctx);
+    assert_eq!(
+        app.state.field_mode,
+        FieldMode::Ode,
+        "Reset simulation is runtime-only and keeps the field mode"
+    );
     assert_eq!(app.state.ode, OdeScene::default());
-    assert_eq!(app.clock.loop_period, None);
+    assert_eq!(
+        app.clock.loop_period, None,
+        "Reset simulation owns the shared clock and clears a stale ODE loop period"
+    );
 }

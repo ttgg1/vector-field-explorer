@@ -6,7 +6,8 @@ use eframe::egui;
 use vector_field_explorer::app::StatusBarState;
 use vector_field_explorer::ui::layout::LayoutMode;
 use vector_field_explorer::ui::status_bar::{
-    COMPACT_STATS_SIZE, FpsMeter, StatsMask, advance_hint, format_status, restart_hint, visible_stats,
+    COMPACT_STATS_SIZE, FpsMeter, RECEIPT_LIFETIME, ResetReceipt, StatsMask, advance_hint,
+    advance_receipt, format_status, restart_hint, visible_stats,
 };
 
 use crate::support;
@@ -382,6 +383,27 @@ fn advance_hint_ignores_invalid_elapsed_and_none() {
 
     let mut none: Option<String> = None;
     advance_hint(&mut none, 10.0);
+    assert_eq!(none, None);
+}
+
+#[test]
+fn advance_receipt_expires_after_its_lifetime() {
+    let receipt = ResetReceipt {
+        summary: "Reset done".to_owned(),
+        undo_label: Some("reset all controls".to_owned()),
+    };
+    let mut live = Some(receipt);
+    for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, -1.0] {
+        advance_receipt(&mut live, bad);
+        assert!(live.is_some(), "invalid {bad} is ignored");
+    }
+    advance_receipt(&mut live, RECEIPT_LIFETIME - 0.1);
+    assert!(live.is_some(), "receipt stays live before its lifetime");
+    advance_receipt(&mut live, RECEIPT_LIFETIME);
+    assert_eq!(live, None, "receipt expires at its lifetime");
+
+    let mut none: Option<ResetReceipt> = None;
+    advance_receipt(&mut none, 10.0);
     assert_eq!(none, None);
 }
 

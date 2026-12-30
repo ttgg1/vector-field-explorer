@@ -1068,6 +1068,14 @@ impl VfApp {
     }
 
     fn recentre_domain(&mut self, domain_before: Domain) {
+        // A reset or history apply that preserves/restores the camera pose also
+        // changes the domain (Reset all controls resets the domain; undo/redo
+        // restores it). Consume that marker once so this frame's domain-follow
+        // rule does not overwrite the preserved or restored camera. A different
+        // domain value means an ordinary edit happened too, so it still follows.
+        if self.preserve_camera_domain.take() == Some(self.state.domain) {
+            return;
+        }
         // Ticket 47: a domain edit moves the view with the box. The orbit record
         // follows unconditionally — 3D to the full new centre, 2D in x/y with
         // its depth kept — so exiting fly mode can never restore a target that
@@ -2635,10 +2643,45 @@ impl VfApp {
             }
         }
 
-        let status_response = egui::Panel::bottom("status_bar").show(ui, |ui| {
-            crate::ui::status_bar::show(ui, &self.status, self.layout_mode);
+        // A reset receipt offers Undo only while the named entry is still the
+        // next undo target; a later edit or history move invalidates it.
+        let stale_receipt = self.status.receipt.as_ref().is_some_and(|receipt| {
+            receipt
+                .undo_label
+                .as_deref()
+                .is_some_and(|label| self.history.undo_label() != Some(label))
         });
+        if stale_receipt {
+            self.status.receipt = None;
+        }
+        if self.status.receipt != self.receipt_seen {
+            self.receipt_seen = self.status.receipt.clone();
+            self.receipt_elapsed = 0.0;
+        }
+        if self.status.receipt.is_some() {
+            if dt.is_finite() && dt > 0.0 {
+                self.receipt_elapsed += dt;
+            }
+            advance_receipt(&mut self.status.receipt, self.receipt_elapsed);
+            if self.status.receipt.is_none() {
+                self.receipt_seen = None;
+            }
+        } else if self.receipt_seen.is_some() {
+            self.receipt_seen = None;
+            self.receipt_elapsed = 0.0;
+        }
+
+        let status_response = egui::Panel::bottom("status_bar").show(ui, |ui| {
+            crate::ui::status_bar::show(ui, &self.status, self.layout_mode)
+        });
+        let undo_clicked = status_response.inner;
         self.record_tour_panel(PanelId::StatusBar, status_response.response.rect);
+        if undo_clicked {
+            self.status.receipt = None;
+            self.receipt_seen = None;
+            self.receipt_elapsed = 0.0;
+            let _ = self.undo_document(ui.ctx());
+        }
 
         // Ticket 53: compact bottom chrome registers after the status bar and
         // before the central viewport, so the viewport reflows above it and the

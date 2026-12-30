@@ -533,13 +533,12 @@ fn reset_simulation_menu_action_delegates_to_the_app_reset_seam() {
             camera: &mut camera,
             state: &mut state,
             controls: &mut controls,
-            clock: &mut clock,
         },
     );
     assert_eq!(effect, menu::SideEffect::ResetScope(EditScope::Simulation));
     assert_eq!(
         clock, before,
-        "the pure menu seam leaves the fresh clock reset to the app reset seam",
+        "the runtime clock stays outside the pure menu seam",
     );
     assert_eq!(state.time, 0.0, "and leaves the state mirror to the app");
 }
