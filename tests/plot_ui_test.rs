@@ -403,7 +403,7 @@ fn examples_and_resets_take_real_path() {
     harness.app = app;
     harness.idle();
     harness.click_label("Edit");
-    harness.click_label("Reset all controls");
+    harness.click_label("Reset workspace");
     harness.idle();
     assert_eq!(harness.app.state.plot.kind, PlotKind::VectorField);
     assert_eq!(harness.app.state.plot.surface.source, "exp(-(x^2+y^2))");

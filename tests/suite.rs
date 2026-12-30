@@ -177,6 +177,7 @@ mod prompt_model_test;
 mod reference_lines_test;
 mod renderer_sort_test;
 mod renderer_test;
+mod reset_scope_test;
 mod responsive_test;
 mod ring_lesson_test;
 mod sampling_test;

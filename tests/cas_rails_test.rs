@@ -210,7 +210,7 @@ fn cas_preview_survives_panel_and_layout_changes() {
     h.pick("CAS");
     scratch(&h, &preview);
     h.width = 1280.0;
-    menu(&mut h, "Edit", "Reset all controls");
+    menu(&mut h, "Edit", "Reset workspace");
     assert_eq!(h.app.cas.input, "x");
     assert_ne!(h.app.cas.copy_text(), Some(preview.as_str()));
     assert_eq!(h.app.state.formula, "(y,-x)");

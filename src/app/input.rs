@@ -357,10 +357,6 @@ impl VfApp {
                 _ => {}
             }
         }
-        #[cfg(not(target_arch = "wasm32"))]
-        if action == MenuAction::ResetAllControls {
-            self.cas.reset();
-        }
         let effect = menu::apply_action(
             action,
             &mut menu::UiState {
@@ -406,35 +402,11 @@ impl VfApp {
             menu::SideEffect::Redo => {
                 self.redo_document(ctx);
             }
-            // Every scoped reset (Color, Camera, Simulation, All) has one
-            // implementation: the app seam, which also clears the preset
-            // highlight the menu used to handle itself.
+            // Every reset has one implementation in the app seam, so its
+            // scope, saved-scene protection and history transaction agree.
             menu::SideEffect::ResetScope(scope) => self.reset_scope(scope),
-        }
-        if action == MenuAction::ResetAllControls {
-            // Task 6: the menu reset owns controls/clock; the app-owned half
-            // cancels captures, returns to vector mode and empties plot state.
-            self.reset_plot_state();
-            // Sources are a separate durable scene: global reset empties it,
-            // drops the cached sampling and returns to the formula adapter.
-            // Plot-section reset deliberately leaves them alone. Induction
-            // likewise restores its default scene and drops its cache; neither
-            // touch the formula or the shared clock.
-            self.state.reset_sources();
-            self.state.reset_induction();
-            // Global reset restores the default ODE scene and solution before
-            // returning to Formula; a later ODE section reset is separate.
-            self.state.reset_ode();
-            // Materials is durable too: global reset clears its scene, cache
-            // and edit error before returning to Formula.
-            self.state.reset_material();
-            // Maxwell is durable too; drop its scene, sampling, BEM cache and
-            // error before returning to Formula.
-            self.state.reset_maxwell();
-            // Ode never loops: clear any shared period left over so reset
-            // cannot leave a lingering Ode cadence behind.
-            self.clock.loop_period = None;
-            self.state.set_field_mode(FieldMode::Formula);
+            menu::SideEffect::ResetAllControls => self.reset_all_controls(),
+            menu::SideEffect::ResetWorkspace => self.reset_workspace(),
         }
     }
 
