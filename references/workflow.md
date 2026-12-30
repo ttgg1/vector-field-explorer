@@ -1,7 +1,9 @@
 # Workflow — current policy
 
-Tracked policy authority, reconciled with the owner's 2026-11-16 rulings.
-New owner rulings take precedence; update durable policy here, not across wiki pages.
+Tracked policy authority, reconciled with the owner's 2026-11-16 rulings and the
+2026-12-30 adoption of the localcas execution pipeline and context-efficient
+workflow. New owner rulings take precedence; update durable policy here, not
+across wiki pages.
 Local evidence paths below are relative to the **main checkout**,
 `/home/paul/projects/vector-field-explorer`, unless explicitly stated otherwise.
 Historical ledger citations resolve to the owning SDD workspace's
@@ -17,10 +19,13 @@ snapshot, not the compact current `progress.md`. Archives are evidence, not poli
   Before dispatch, read the issue's current assignees, explicit agent claims,
   discussion and dependencies. An empty assignee list does not cancel an active
   agent claim; coordinate ownership rather than assigning a human stand-in.
-- The controller retains the active plan ledger
-  `.superpowers/sdd/<plan-name>/progress.md`, recording progress and
-  `Ruling: <decision> — <why>` with `git rev-parse`-verifiable commits and GitHub
-  links. Git plus verified reports establish completion, not a status line.
+- The controller keeps a compact active-task progress file at
+  `.superpowers/PROGRESS.md` (template: `docs/agents/progress-template.md`),
+  recording progress and `Ruling: <decision> — <why>` with
+  `git rev-parse`-verifiable commits and GitHub links. Update it at every
+  handoff, review and merge boundary. Git plus verified reports establish
+  completion, not a status line. Plan-specific
+  `.superpowers/sdd/<plan-name>/progress.md` ledgers remain evidence/recovery.
   Preserve `.scratch/field-viewport/issues/` and `QUEUE.md` beside it as historical
   evidence/recovery aids, not a parallel tracker. Old handoffs are dated evidence.
   For legacy IDs, consult `github-issue-migration-2026-11-14.md` beside the ledger;
@@ -36,29 +41,55 @@ snapshot, not the compact current `progress.md`. Archives are evidence, not poli
   Planning approval and evidence spikes do not approve algorithms, tolerances,
   query envelopes or work limits; follow the current issue's design/review gates.
 - Before creating tickets from feedback, use the installed `grilling`; add
-  `domain-modeling` for terminology/hard-to-reverse decisions. Group/deduplicate findings, extend
-  the owning ticket for refinements, ledger rulings, and obtain confirmation of
-  the resulting ticket set. Ask the whole current frontier in rounds before
-  finalizing feedback-derived tickets. AI-created GitHub issues require the
-  `opencode` label. Approved scope still needs just-in-time design.
+  `domain-modeling` for terminology/hard-to-reverse decisions. Group/deduplicate
+  findings, extend the owning ticket for refinements, ledger rulings, and obtain
+  confirmation of the resulting ticket set. Ask the whole current frontier in
+  rounds before finalizing feedback-derived tickets. AI-created GitHub issues
+  require the `opencode` label. Approved scope still needs just-in-time design.
 - Feature work uses brainstorming/planning then SDD + TDD; bugs use systematic
-  diagnosis before fixes. Use `domain-modeling` for glossary/ADR changes and
-  `writing-for-agents` for agent-facing docs. Use `handoff` only when transferring
-  an active task to another session; do not load all skills by default.
+  diagnosis before fixes. Use `domain-modeling` for glossary/ADR changes,
+  `writing-for-agents` for agent-facing docs, and `code-review` for task and
+  branch review (Standards + Spec). Use `handoff` only when transferring an
+  active task to another session; do not load all skills by default. Project
+  skills live under `.agents/skills/`; `docs/agents/` configures the issue
+  tracker, triage labels and domain docs.
+
+## Execution pipeline
+
+Orchestrator (main session) coordinates implementer and reviewer subagents,
+using the non-fast model `opencode-go/deepseek-v4.1-flash` (DeepSeek V4.1 Flash
+1214) for all pipeline subagents per user direction. Implementers work
+ticket-by-ticket following the plan and commit branch progress as tasks
+complete; the controller pushes task branches as work progresses under the
+integration authority below. Reviewers check each task and then the whole
+branch using the `code-review` skill (Standards + Spec).
+
+Recover the active task from `.superpowers/PROGRESS.md`, the owning issue and
+the relevant disk reports. Keep one active task per main-session context:
+finish, review, merge and clean up the current task before starting the next,
+except genuinely independent work sharing the Cargo thread budget. Pass
+subagents file paths plus only the minimum interface/decision notes; they
+return status, commits, test summary, concerns and report path, keeping the
+main context lean. Prefer `rg -n`, `sed -n`, `git diff --stat` and `tail` of
+logs over full-file/full-suite output; subagents run focused tests and the main
+session reruns full checks at branch integration.
 
 ## Dispatch and evidence
 
 1. Record BASE, brief, accepted scope, dependencies, and exclusive file ownership.
-   Use one `feature/<topic>` branch/worktree per request and the explicit native
-   OpenCode entry points in [the workflow guide](../docs/agent-workflow.md).
-   Clear, bounded tasks need no separate plan artifact; applicable skills such
-   as brainstorming and TDD still apply. Serialize shared files; parallelize
-   only independent, file-disjoint, dependency-ready tasks when worthwhile.
-2. The controller keeps the ledger and serializes integration. The implementer
-   reads its brief, uses TDD (observe the right RED before production changes),
-   runs applicable gates, self-reviews, and reports exact BASE/HEAD, evidence,
-   and `DONE | DONE_WITH_CONCERNS | BLOCKED | NEEDS_CONTEXT`. It does not push
-   or merge unless expressly assigned.
+   Use one `feature/<topic>` branch/worktree per request. Clear, bounded tasks
+   need no separate plan artifact; applicable skills such as brainstorming and
+   TDD still apply. Serialize shared files; parallelize only independent,
+   file-disjoint, dependency-ready tasks when worthwhile. Use the ignored
+   `.superpowers/PROGRESS.md` as the task checkpoint and keep briefs, reports,
+   diffs and fix reports on disk.
+2. The controller keeps the progress file and serializes integration. The
+   implementer reads its brief, uses TDD (observe the right RED before
+   production changes), runs focused checks then applicable gates, self-reviews,
+   commits as tasks complete, and reports exact BASE/HEAD, evidence, and
+   `DONE | DONE_WITH_CONCERNS | BLOCKED | NEEDS_CONTEXT`. Implementers do not
+   merge without an explicit assignment. The controller pushes task branches as
+   work progresses under the integration authority below.
 3. Run every applicable deterministic validation before acceptance. A validated,
    explicitly trivial, nonbinary docs-only diff of at most 30 changed lines and
    at most two Markdown files may skip LLM review **only** when every file is
@@ -66,10 +97,15 @@ snapshot, not the compact current `progress.md`. Archives are evidence, not poli
    checks pass. ADR, architecture, executable/configuration, and agent-instruction
    paths always require review. Record the reason and diff identity. Otherwise,
    a fresh read-only independent reviewer checks the original requirements and
-   complete actual diff. High-risk work still requires independent review; effort
-   increases only through the documented task-local escalation process, except the
-   explicit owner-authorized release-review role defined in
-   [Native roles and recovery](#native-roles-and-recovery).
+   complete actual diff, using the `code-review` skill (Standards + Spec): once
+   per task and then on the whole branch. High-risk work still requires
+   independent review; do not weaken or omit the review gate. Subagent
+   reviewers are not sandboxed: read-only behaviour is a prompt instruction,
+   not an enforced API or filesystem permission boundary. The controller or
+   operator must inspect the actual diff, verify worktree/branch ownership,
+   approve dangerous commands, run trusted checks and prove integration
+   identity; if those checks cannot be established, stop rather than claiming
+   runtime-equivalent enforcement.
 4. Use [the fix loop](fix-loop.md) for actionable findings. Simple, low-risk fixes
    with passing applicable tests may skip independent re-review with closure
    evidence; complex/high-risk fixes require scoped re-review. Limit a task to
@@ -88,80 +124,16 @@ Use `scripts/task-brief` and `scripts/review-package` with the owning plan from
 workspace. Provide explicit main-root artifact output paths for worktree seats.
 Review packages use the last reviewed HEAD as round BASE; verify ancestry.
 
-## Native roles and recovery
-
-Select roles through the native Markdown agents and commands under `.opencode/`.
-Implementers do not delegate; only orchestrators dispatch approved implementer,
-reviewer, and fix roles.
-Validate configured model identifiers and variants against the enabled catalog
-when adding or changing profiles. `openai` is the default mode; use OpenCode Go
-only when explicitly selected. Complexity guides planning depth and role, but
-never automatically raises reasoning effort. Every new task/role starts at its
-profile's lowest supported effort. Escalate one supported level at a time only
-after checking requirements, context, and approach; record the failure and
-reason. Escalation is local to that task/role. A new independent task resets to
-lowest effort. More expensive model changes require explicit owner authorization.
-
-OpenAI: GPT-6.2 Sol low for orchestration, simple/standard implementation,
-routine review, and scoped fixes. GPT-6.2 Astra uses its lowest supported
-variant (`low`) for complex implementation and release-blocking/high-risk fixes,
-because the 6.2 family exposes no `none`. The explicit `reviewer-openai-release`
-role uses GPT-6.2 Sol high for the owner-authorized release/high-risk review
-gate; every other review starts at its profile's lowest configured effort.
-OpenCode Go: DeepSeek V4.1 Flash low for
-orchestration, implementation, and fixes; GLM 5.3 Flash low for independent
-review. MiMo V2.6 Flash is an explicit alternative reviewer; the current catalog
-exposes no variant for it.
-
-### Free-first lanes (opt-in)
-
-Select an entry point and record the lane before dispatch. Existing OpenAI and
-OpenCode Go modes are unchanged.
-
-| Lane | Controller | Implementer, fixer, routine reviewer |
-| --- | --- | --- |
-| `/develop-opencode-go-free` | HY4 Flash Free `none` | HY4 Flash Free `none` |
-| `/develop-opencode-go-mixed` | GPT-6.2 Sol `low` | HY4 Flash Free `none` |
-
-Use Free when the acceptance criteria, owned paths, and checks are clear. If
-design or task decomposition is the only hard part, use a bounded Sol planning
-pass and hand the approved brief to Free. Use Mixed when substantive design or
-sequencing decisions are expected between rounds. In Mixed, workers run routine
-checks; bring back decisions, blockers, and integration evidence, not progress
-recaps.
-
-Choose the reviewer before dispatching a review, after inspecting the actual
-diff and deterministic gate results. Use a fresh, read-only HY4 reviewer for
-bounded, well-tested diffs. Ask the owner to select `/review-openai` (Sol low)
-instead for material cross-module contract or persistence changes, or when
-tests leave a material behavior question unresolved. For the required
-release/high-risk gate, use `/review-openai-release` (Sol high) instead. Do not
-run a routine review before a selected Sol review. Beam Free `low` is an
-explicit optional second opinion, not a fallback or substitute for a required
-gate. Check data eligibility before sending a review package; in particular,
-[OpenCode Go lists 30-day retention for Beam Free](https://opencode.ai/docs/console/go/#privacy).
-
-Both lane controllers can dispatch only the three HY4 roles. The operator
-invokes any alternate reviewer or approved escalation in a separate session and returns
-its report to the lane controller. Escalate only the blocked role: record the
-failure, exact HEAD, expected deliverable, and owner authorization; then resume
-the chosen lane. Existing effort rules, stop conditions, verification, and
-[finding closure](fix-loop.md) still apply.
-
-### Catalog and stop conditions
+## Model, stops, and recovery
 
 Catalog discovery confirms model IDs/capabilities, not internal checkpoints,
-actual billing, or subscription allowance consumption.
-
-Do not use Kimi K3.x, NVIDIA/Nemotron, LM Studio, or Strata seats. If a configured
-model is unavailable or fails, stop and request owner direction; do not fall back.
-
-The chief-of-staff controller coordinates claims, budgets, evidence and serialized
-integration; it does not silently change the current harness session's model.
-Use the selected native role's model preference only when the OpenCode/tool
-contract permits it; this policy does not override explicit user requirements
-or higher-priority restrictions. Never silently change provider or account.
-Unavailable roles require owner resolution rather than fallback.
+actual billing, or subscription allowance consumption. All pipeline subagents
+must use the non-fast `opencode-go/deepseek-v4.1-flash` model per the user
+direction; do not substitute fast/free roles or silently change provider,
+model, or account. Do not use Kimi K3.x, NVIDIA/Nemotron, LM Studio, or Strata
+seats. If a configured model is unavailable or fails, stop and request owner
+direction; do not fall back. Higher-cost model changes require explicit owner
+authorization.
 
 **Usage/rate/quota/budget limit: save progress and STOP.** No retries or
 model/provider hopping unless the owner explicitly resumes/chooses a seat. An
@@ -225,11 +197,14 @@ work beyond an explicit stop point. Never force-push main.
 At each phase boundary (a task closes and the next is not yet dispatched), run
 a DCP compression pass (the model `compress` tool, or `/dcp-compress` from the
 TUI) and direct its focus to preserving paths, rulings, hashes, blockers,
-reviewed HEADs and open findings; re-read the plan ledger before dispatching the
-next task. DCP is configured globally as `@tarquinen/opencode-dcp`; if neither
-entry point is available, install it with
+reviewed HEADs and open findings; re-read the compact progress summary and plan
+ledger before dispatching the next task. DCP is configured globally as
+`@tarquinen/opencode-dcp`; if neither entry point is available, install it with
 `opencode plugin add @tarquinen/opencode-dcp@latest` and restart OpenCode
 rather than silently skipping compression. Compression supplements, never
-replaces, the durable plan ledger and evidence files, which remain recovery
+replaces, the durable progress file and evidence files, which remain recovery
 authority. Final handoff records verified HEAD/merge, gates and waivers, GitHub
 work/claim links, open findings, active/parked seats and the resume boundary.
+Clean up merged worktrees, branches, slice Cargo targets and ephemeral task
+scratch while preserving archived `.superpowers/sdd/<plan-name>/` evidence and
+keeping only the current task's progress file and references in active context.
