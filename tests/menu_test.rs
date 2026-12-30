@@ -317,6 +317,49 @@ fn copy_formula_copies_even_an_unparseable_edit() {
 }
 
 #[test]
+fn copy_formula_is_unavailable_without_a_formula_source() {
+    use vector_field_explorer::plot::PlotKind;
+    use vector_field_explorer::source_scene::FieldMode;
+
+    let reason = menu::COPY_FORMULA_UNAVAILABLE_REASON;
+    assert!(
+        reason.contains("No formula source") && reason.contains("Curve/Surface"),
+        "the disabled reason states why and how to enable copy: {reason:?}"
+    );
+    for mode in [
+        FieldMode::Sources,
+        FieldMode::Induction,
+        FieldMode::Ode,
+        FieldMode::Materials,
+        FieldMode::Maxwell,
+    ] {
+        let mut fixture = MenuFixture::new();
+        assert!(fixture.state.set_formula("(y, x)".into()));
+        assert!(fixture.state.set_field_mode(mode));
+        assert_eq!(
+            apply_action(MenuAction::CopyFormula, &mut fixture.ui()),
+            SideEffect::Unavailable(reason),
+            "{mode:?} must report its reason instead of copying the hidden Formula text"
+        );
+
+        // A scalar plot has its own editable source even when the preserved
+        // adapter is a non-Formula mode.
+        for (kind, source) in [
+            (PlotKind::Curve2D, "sin(x)"),
+            (PlotKind::Surface3D, "x + y"),
+        ] {
+            assert!(fixture.state.set_plot_kind(kind));
+            assert!(fixture.state.set_active_source(source.into()));
+            assert_eq!(
+                apply_action(MenuAction::CopyFormula, &mut fixture.ui()),
+                SideEffect::CopyText(source.into()),
+                "{mode:?} {kind:?} must copy the active scalar source"
+            );
+        }
+    }
+}
+
+#[test]
 fn reset_all_controls_delegates_its_scope_to_the_app_seam() {
     let mut fixture = MenuFixture::new();
     assert!(fixture.state.set_formula("(-y, x)".to_string()));

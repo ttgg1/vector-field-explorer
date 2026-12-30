@@ -64,6 +64,7 @@ mod click_seed_zoom_test;
 mod color_mapping_test;
 mod color_ramp_test;
 mod colormap_test;
+mod copy_formula_test;
 mod custom_density_test;
 mod density_state_test;
 mod domain_test;

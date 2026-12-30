@@ -385,6 +385,9 @@ impl VfApp {
             menu::SideEffect::Animation => self.open_animation_dialog(ctx),
             menu::SideEffect::Quit => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
             menu::SideEffect::CopyText(text) => ctx.copy_text(text),
+            menu::SideEffect::Unavailable(reason) => {
+                self.screenshot.notify(reason.to_string(), true);
+            }
             // Help > Download desktop app (ticket 16a): hand the static page to
             // the platform opener; on wasm this is a new browser tab.
             menu::SideEffect::OpenUrl(url) => ctx.open_url(egui::OpenUrl::new_tab(url)),
